@@ -1,14 +1,17 @@
 import Link from "next/link";
 import { getDb } from "@/lib/db";
 import { dashboard, ensureSeed } from "@/lib/services";
+import { ActionButton } from "./ui";
 
 export const dynamic = "force-dynamic";
 export default async function Home() {
   const db = getDb(); await ensureSeed(db); const d = await dashboard(db);
   const videos = (await db.list("videos")).slice(-8).reverse();
+  const notes = (await db.list("notifications")).filter((n) => !n.read).slice(-5).reverse();
   return (
     <div className="space-y-8">
       <div className="text-center py-10"><Link href="/create" className="inline-block rounded-xl bg-red-600 hover:bg-red-500 px-10 py-5 text-xl font-bold">＋ 動画を作る</Link></div>
+      {notes.length > 0 && <section className="space-y-1">{notes.map((n) => <div key={n.id} className={`rounded px-4 py-2 text-sm flex justify-between ${n.level === "error" ? "bg-red-950" : "bg-amber-950"}`}><span>{String(n.message)} {n.link ? <Link className="underline" href={String(n.link)}>開く</Link> : null}</span><ActionButton url={`/api/notifications?id=${n.id}`} method="PATCH" label="既読" /></div>)}</section>}
       <section><h2 className="font-bold mb-2">今日の動画</h2><ul className="space-y-1">
         {d.perGenre.map((g) => <li key={g.id} className="flex justify-between bg-zinc-900 rounded px-4 py-2"><span>{g.name}</span><span>{g.done}/{g.goal}</span></li>)}</ul></section>
       <section className="grid grid-cols-3 gap-3 text-center">

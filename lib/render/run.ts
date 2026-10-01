@@ -18,7 +18,7 @@ export async function whisperSegs(bin: string | undefined, model: string | undef
   try { await exec(bin, whisperArgs(model, wav, join(dir, "w"))); return parseWhisper(JSON.parse(await readFile(join(dir, "w.json"), "utf8"))); } catch { return null; }
 }
 
-export type RenderInput = { scenes: { narration: string; sec: number; path: string | null; isVideo: boolean }[]; narrationPath: string; bgm?: string; style: SubStyle; out: string; lowResource?: boolean; whisper?: { bin?: string; model?: string } };
+export type RenderInput = { scenes: { narration: string; sec: number; path: string | null; isVideo: boolean }[]; narrationPath: string; bgm?: string; sfx?: string; style: SubStyle; out: string; lowResource?: boolean; whisper?: { bin?: string; model?: string } };
 
 /** 字幕生成→FFmpeg。1080pで失敗したら720pで再試行。一時ファイルは必ず削除。 */
 export async function renderVideo(i: RenderInput): Promise<{ out: string; res: string }> {
@@ -29,7 +29,7 @@ export async function renderVideo(i: RenderInput): Promise<{ out: string; res: s
     for (const s of i.scenes) { segs.push(...allocate(splitLines(s.narration), t, t + s.sec)); t += s.sec; }
     const ass = join(dir, "s.ass"); await writeFile(ass, toAss(timed?.length ? timed : segs, i.style, i.lowResource ? 720 : 1080, i.lowResource ? 1280 : 1920));
     const visuals: Visual[] = i.scenes.map((s) => ({ path: s.path, sec: s.sec, isVideo: s.isVideo }));
-    const plan = { visuals, narration: i.narrationPath, bgm: i.bgm, assPath: ass, out: i.out };
+    const plan = { visuals, narration: i.narrationPath, bgm: i.bgm, sfx: i.sfx, assPath: ass, out: i.out };
     const first = pickResolution({ lowResource: i.lowResource });
     try { await exec("ffmpeg", buildArgs({ ...plan, res: first })); return { out: i.out, res: `${first.w}x${first.h}` }; }
     catch (e) { if (first === RES_720) throw e; await exec("ffmpeg", buildArgs({ ...plan, res: RES_720 })); return { out: i.out, res: "720x1280" }; }

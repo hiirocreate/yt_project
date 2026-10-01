@@ -5,6 +5,7 @@ import { jobStore } from "@/lib/db/stores";
 import { runDue } from "@/lib/jobs/runner";
 import { makeHandlers } from "@/lib/jobs/handlers";
 import { defaultDeps } from "@/lib/jobs/deps";
+import { periodic } from "@/lib/scheduler";
 
 export const maxDuration = 300;
 export async function POST(req: Request) {
@@ -13,5 +14,7 @@ export async function POST(req: Request) {
   if (!want || a.length !== b.length || !timingSafeEqual(a, b)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const db = getDb();
   // 注意: 動画レンダリングはWorkerではなくこのAPIを実行する「ワーカーサーバー」(FFmpegのある環境)で行う。
-  return NextResponse.json(await runDue(jobStore(db), makeHandlers(db, { dataDir: process.env.DATA_DIR ?? "./data", makeDeps: defaultDeps }), 2));
+  const sched = await periodic(db);
+  const jobs = await runDue(jobStore(db), makeHandlers(db, { dataDir: process.env.DATA_DIR ?? "./data", makeDeps: defaultDeps, whisper: { bin: process.env.WHISPER_BIN, model: process.env.WHISPER_MODEL } }), 3);
+  return NextResponse.json({ ...jobs, ...sched });
 }

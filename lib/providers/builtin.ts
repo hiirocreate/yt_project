@@ -23,9 +23,9 @@ const run = (cmd: string, args: string[], stdin?: string) => new Promise<void>((
 /** ローカルTTS(Piper等のCLI)。モデルのライセンスは呼び出し側でDB登録・確認すること。 */
 export const localTts = (bin: string, modelPath: string, license: VoiceProvider["license"]): VoiceProvider => ({
   id: "local-tts", isPaid: false, license,
-  async synthesize(text) {
+  async synthesize(text, voice) {
     const dir = await mkdtemp(join(tmpdir(), "tts-")); const out = join(dir, "o.wav");
-    try { await run(bin, ["--model", modelPath, "--output_file", out], text); return { audio: new Uint8Array(await readFile(out)), mime: "audio/wav" }; }
+    try { await run(bin, ["--model", voice && voice !== "default" ? voice : modelPath, "--output_file", out], text); return { audio: new Uint8Array(await readFile(out)), mime: "audio/wav" }; }
     finally { await rm(dir, { recursive: true, force: true }); } // 一時ファイル自動削除
   },
 });

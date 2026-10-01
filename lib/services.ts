@@ -28,7 +28,7 @@ export async function enqueueVideos(db: Db, r: CreateReq) {
     const g = r.genre === "any" ? genres[n % genres.length] : genres.find((x) => x.slug === r.genre || x.id === r.genre);
     if (!g) throw new Error("GENRE_NOT_FOUND");
     const v = await db.insert("videos", { genre_id: g.id, version: 1, status: "queued", duration_sec: resolveDuration(r.dur), width: 1080, height: 1920, contains_ai_generated_content: false, generation_log: { requested: r } });
-    await db.insert("video_jobs", { video_id: v.id, kind: "script_job", status: "PENDING", attempts: 0, max_attempts: 3, run_after: new Date().toISOString(), payload: { videoId: v.id, genreSlug: g.slug, sns: r.sns, mode: r.mode, dur: r.dur } });
+    await db.insert("video_jobs", { video_id: v.id, kind: "research_job", status: "PENDING", attempts: 0, max_attempts: 3, run_after: new Date().toISOString(), payload: {} });
     ids.push(v.id);
   }
   return ids;

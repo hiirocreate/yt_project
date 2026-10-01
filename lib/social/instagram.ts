@@ -14,7 +14,8 @@ export function instagram(token: TokenSource, signedUrl: (path: string) => Promi
         body: JSON.stringify({ media_type: "REELS", video_url: await signedUrl(i.videoPath), caption, access_token: t }) })).json()) as { id: string };
       const p = (await (await call(`${G}/${igUserId}/media_publish`, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ creation_id: c.id, access_token: t }) })).json()) as { id: string };
-      return { publishId: c.id, postId: p.id };
+      const link = await (await call(`${G}/${p.id}?fields=permalink&access_token=${encodeURIComponent(t)}`, { method: "GET" })).json().catch(() => ({})) as { permalink?: string };
+      return { publishId: c.id, postId: p.id, postUrl: link.permalink };
     },
   };
 }

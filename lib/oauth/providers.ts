@@ -40,3 +40,17 @@ export function connState(a: Record<string, unknown>, now = Date.now()): "connec
   if (!isNaN(e) && e - now < 3 * 86400_000) return "expiring";
   return "connected";
 }
+
+/** 期限切れ前のアクセストークン更新。新トークンは呼び出し側で暗号化保存する。 */
+export async function refresh(p: string, refreshToken: string, f: typeof fetch = fetch, env = process.env): Promise<Tokens> {
+  const c = OAUTH[p];
+  const body = p === "tiktok"
+    ? new URLSearchParams({ client_key: env[c.clientIdEnv] ?? "", client_secret: env[c.clientSecretEnv] ?? "", grant_type: "refresh_token", refresh_token: refreshToken })
+    : p === "instagram"
+      ? new URLSearchParams({ grant_type: "fb_exchange_token", client_id: env[c.clientIdEnv] ?? "", client_secret: env[c.clientSecretEnv] ?? "", fb_exchange_token: refreshToken })
+      : new URLSearchParams({ client_id: env[c.clientIdEnv] ?? "", client_secret: env[c.clientSecretEnv] ?? "", grant_type: "refresh_token", refresh_token: refreshToken });
+  const r = await f(c.tokenUrl, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
+  if (!r.ok) throw new Error("refresh_failed");
+  const j = (await r.json()) as { access_token: string; refresh_token?: string; expires_in?: number };
+  return { access: j.access_token, refresh: j.refresh_token ?? refreshToken, expiresAt: j.expires_in ? new Date(Date.now() + j.expires_in * 1000).toISOString() : undefined };
+}

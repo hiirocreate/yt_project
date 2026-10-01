@@ -11,7 +11,7 @@ describe.skipIf(!has)("real ffmpeg render", () => {
     const d = mkdtempSync(join(tmpdir(), "rt-")); const wav = join(d, "n.wav"), out = join(d, "o.mp4"), img = join(d, "a.png");
     execFileSync("ffmpeg", ["-y", "-f", "lavfi", "-i", "sine=frequency=300:duration=6", wav], { stdio: "ignore" });
     execFileSync("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=red:s=640x360", "-frames:v", "1", img], { stdio: "ignore" });
-    const r = await renderVideo({ scenes: [{ narration: "これはテストの字幕です、短く分割されます。", sec: 3, path: img, isVideo: false }, { narration: "二つ目のシーン。", sec: 3, path: null, isVideo: false }], narrationPath: wav, style: "plain", out, lowResource: true });
+    const r = await renderVideo({ scenes: [{ narration: "これはテストの字幕です、短く分割されます。", sec: 3, path: img, isVideo: false }, { narration: "二つ目のシーン。", sec: 3, path: null, isVideo: false }], narrationPath: wav, bgm: wav, sfx: wav, style: "plain", out, lowResource: true });
     expect(existsSync(out)).toBe(true);
     const p = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_streams", "-of", "json", out]).toString());
     const v = p.streams.find((s: any) => s.codec_type === "video");

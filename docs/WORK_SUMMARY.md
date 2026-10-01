@@ -1,64 +1,57 @@
 # 作業一覧（ショート動画 自動制作・投稿・収益化支援システム）
 
-ブランチ: `claude/short-video-automation-spec-opn4cy` ／ テスト: 47件合格（型チェック・`next build` 成功、FFmpeg実描画テスト含む）
+ブランチ: `claude/short-video-automation-spec-opn4cy`
+検証: テスト54件合格 / 型チェック・`next build` 成功 / **FFmpeg実描画**（9:16・H.264・字幕・BGM・効果音）と、**調査→台本→確認→素材→音声→描画→シーン再生成→複製** の一連をジョブ駆動で通しテスト済み
+合意した完了定義: 「ユーザー側の作業以外はすべて構築済み」→ 本書は構築済み内容と、**ユーザー側の作業**を分けて記載
 
-## 1. 技術判断の変更点
-| 項目 | 仕様書 | 実装 | 理由・影響 |
+## 1. 技術判断（仕様からの変更）
+| 項目 | 仕様書 | 実装 | 影響 |
 |---|---|---|---|
-| DB | Supabase PostgreSQL | **Google スプレッドシート**（`lib/db`） | ユーザー指示。トランザクション/行ロック/RLSなし → 書込み直列化・Worker1台運用・1セル5万字上限 |
-| 認証 | Supabase Auth | `ADMIN_PASSWORD`＋署名付きCookie（単一オーナー） | Supabase廃止に伴う |
-| RLS（仕様117） | あり | なし（単一オーナー運用で代替） | シートに行レベル権限がない |
+| DB | Supabase | **Google スプレッドシート**（`lib/db`、23タブ） | ユーザー指示。行ロック/トランザクション/RLSなし → 書込み直列化、Worker1台運用、1セル5万字上限 |
+| 認証 | Supabase Auth | `ADMIN_PASSWORD`＋署名付きCookie（単一オーナー）＋同一オリジンCSRFチェック | RLSは単一オーナー運用で代替 |
 
-## 2. 実装済み（Phase別）
-### Phase 1 基盤
-- Next.js+TS+Tailwind、ログイン、セキュリティヘッダー（HSTS等）
-- 全テーブルのシート定義（`lib/db/schema.ts`、23タブ）、`npm run setup:sheets` でタブ・ヘッダー自動作成
-- 画面: ホーム(ダッシュボード実データ)、動画を作る、ジャンル(追加/停止/論理削除)、SNS、素材、動画生成サービス、動画詳細、初期設定
-- 4ジャンル初期投入（初回アクセス時）、ジャンル追加・論理削除（過去データ保持）
-### Phase 2 調査〜台本
-- ネタ選定（出典なし/重複を除外、6項目スコア）、ジャンル別構成ID（直近と同じ構成を避ける）
-- 台本生成プロンプト（7段構成・断定回避・独自解説30%以上）
-- ファクトチェック（FACT/UNCONFIRMED/RUMOR/FICTION、出典なしFACTは失敗扱い→再生成）
-- 独自性チェック（原文類似・過去動画類似・解説量→スコア、低い場合は禁止でなく再構成、ほぼ原文はBLOCKED）
-### Phase 3 音声〜動画
-- Provider方式（LLM/Voice/Image/Video/Storage/Social）、無料優先・有料自動切替禁止・フォールバック連鎖
-- AI動画→AI画像→フリー素材→ユーザー素材→モーション背景のフォールバック
-- 字幕（短文分割、ジャンル別スタイル、安全領域）、whisper.cpp 出力パース＋失敗時は文字数配分
-- FFmpeg 9:16/H.264/MP4、1080p→720pフォールバック、一時ファイル自動削除（**実機で描画確認済**）
-- ローカルLLM(Ollama)、ローカルTTS(Piper等CLI)
-### Phase 4-6 投稿
-- YouTube / TikTok / Instagram Provider、OAuth（state=CSRF、PKCE、トークンAES-256-GCM暗号化）
-- 投稿エージェント: 二重投稿防止(冪等キー)、条件未達は「投稿待ち」保持、認証切れ→投稿待ちへ戻す、リトライ、初心者向けエラー文
-- YouTube: クォータ超過時は投稿しない／TikTok: 未審査は非公開固定、AIフラグ(is_aigc)／YouTube: containsSyntheticMedia
-- 収益化リスクチェック（PASS/WARNING/BLOCKED、自己チェック9項目、保証しない旨の注意文）
-- WARNINGは自動投稿せず確認待ち、BLOCKEDは投稿しない
-### Phase 7 分析・改善
-- ジャンル別の個別集計（ランキングなし）、改善提案（採用制・自動変更なし、サンプル5本未満は提案しない）
-### 運用
-- ジョブ実行(PENDING→RUNNING→SUCCESS/FAILED/RETRYING、指数バックオフ、ログは秘密情報マスク)
-- 制作フロー: 「動画を作る」→動画行+ジョブ→生成→シート保存(台本/シーン/出典/AI記録/コンプライアンス)→投稿ジョブ
-- Cloudflare Worker cron（5分毎に `/api/cron/tick`、Bearer認証）
+## 2. 構築済み
+**制作パイプライン（ジョブ8分割＝仕様116）**
+`research_job → script_job → factcheck_job → asset_job → voice_job → render_job → upload_job`、`analytics_job`、`scene_regen_job`。失敗は指数バックオフで再試行→FAILED→通知。画面から「再実行」可。
+- ネタ: 出典なし/重複を除外、6項目評価、ジャンル別メタ入力（SCP番号/Level/発祥/スレURL等）
+- 台本: 7段構成、構成IDを直近と被らないよう選択、断定回避、ジャンル別追加指示、プロンプト版管理（改善提案の採用時のみ新版）
+- ファクトチェック(FACT/UNCONFIRMED/RUMOR/FICTION)・独自性チェック（低ければ最大2回再構成/再調査）
+- 素材: AI動画→AI画像→フリー/ユーザー素材→モーション背景のフォールバック、AI素材は `assets`/`asset_licenses` に provider・model・prompt・生成日時を保存
+- 音声: ジャンル別Voice、商用可否未確認/自分の声で権利未確認は自動選択しない、使用量記録
+- 動画: 字幕（ジャンル別スタイル・安全領域・Whisper対応/代替）、BGM(商用OKのみ)・効果音ミックス、1080p→720pフォールバック、一時ファイル自動削除
+- 収益化リスクチェック（PASS/WARNING/BLOCKED、保証しない旨の表示）。WARNINGは自動投稿せず確認待ち、BLOCKEDは投稿不可
+**投稿**
+- YouTube/TikTok/Instagram Provider、OAuth（state・PKCE・トークンAES-GCM暗号化・自動更新）
+- 投稿前チェック画面（動画プレビュー・SNS別タイトル/説明/ハッシュタグ・出典クレジット自動挿入・素材ライセンス・AI生成フラグ）
+- 複数SNS同時、即時/予約、確認後/自動/投稿しない（アカウント別）、二重投稿防止(冪等キー)、投稿待ち保持、認証復旧後の自動再投稿
+- TikTok: Creator情報取得・公開範囲・投稿同意UI（同意なしは422）、未審査は非公開のみ、`is_aigc`、投稿後の post_id/URL 取得
+- YouTube: クォータ管理（不足時は延期）、`containsSyntheticMedia`、利用枠表示。Instagram: permalink 保存
+- エラーは「何が/原因/対応/再実行」を平易な文で表示、認証切れ・投稿失敗は通知
+**運用**
+- 完全自動モード（投稿枠ごとに自動制作・二重投入防止）、設定画面（自動運用ON/OFF・既定の尺・保存期間 7/30/90日/無期限）、保存期間超過の動画ファイル自動削除（DB履歴は保持）
+- ダッシュボード（本数/生成中/成功/失敗/通知）、動画詳細（進行状況・出典・素材ライセンス・生成履歴・版管理・複製）
+- 部分再生成: 台本/ナレーション/字幕/タイトル/説明文/シーン単位(画像・AI動画)。再描画は新バージョン(v2…)で、全体は作り直さない
+- 素材管理（アップロード: MIME/サイズ検証、ライセンス必須、要確認は自動使用不可）、Voice登録（自分の声は権利確認必須）、ネタ元登録（SSRF検証）
+- 分析: 1h/6h/24h/48h/7d の自動取得ジョブ、ジャンル別の個別集計、改善提案（採用/見送り。自動変更なし）
+- 動画生成サービス/今月のAPI使用量、無料枠超過で停止（有料への自動切替なし）、操作ログ（秘密情報はマスク）
+- Cloudflare Worker cron、`Dockerfile`（FFmpeg＋日本語フォント）、`npm run setup:sheets`
 
-## 3. 未実装・未検証（正直な一覧）
-| 区分 | 内容 |
-|---|---|
-| **実API未検証** | YouTube/TikTok/Instagram の投稿・OAuth・クォータ値(1600)は私の知識ベースの実装。公式ドキュメントでの再確認と、各社アプリ審査（YouTube監査/TikTok監査/Meta審査）が必要 |
-| 未実装(仕様) | シーン単位/要素別の再生成(101-102)、動画再生成・複製・版管理UI(166-167)、動画プレビュー再生(103)、投稿前チェック画面と **TikTok投稿前の同意UI(69,72)**、投稿予約UI(81)、SNS別タイトル/ハッシュタグ生成(79-80)、分析データの自動取得ジョブ(84-85)と分析画面、改善提案の画面(89-90)、保存期間の自動削除(122)、今月のAPI使用量表示(128)、素材/BGM/Voiceのアップロード画面と自分の声登録(27,35)、ジャンル別設定画面（Voice/BGM/字幕/プロンプト編集）、対話式の初期セットアップウィザード、ジャンル別固有メタデータ入力(129-132) |
-| 簡略化 | ネタ収集は登録URLの本文取得のみ（Wiki/RSS等の専用クローラなし）。ジョブ種別は script_job が調査〜動画生成を一括実行（仕様116の8分割は未対応）。BGM/効果音は未ミックス。Whisperは未導入環境では文字数配分で代替 |
-| 環境 | AI画像/動画Providerは未接続（素材ライブラリ→モーション背景へフォールバック）。TTSモデルのライセンスを `.env` で明示しないと商用「要確認」扱い |
-| 運用注意 | 動画生成はFFmpeg/Ollama/TTSのある別サーバーで `/api/cron/tick` を実行する必要あり。Workerは1台のみ |
-| テスト不足 | OAuth実通信、Upload実通信、実LLMでの品質は未テスト。Unit/Integration/Render/Retry/Duplicate/License は実施済 |
+## 3. ユーザー側の作業（私には実施できないもの）
+| # | 作業 | 備考 |
+|---|---|---|
+| 1 | Google Cloud でサービスアカウント作成・Sheets API有効化、スプレッドシートを共有 → `npm run setup:sheets` | `.env` に SHEETS_* |
+| 2 | `.env.local` の秘密値を設定 | `ADMIN_PASSWORD` `SESSION_SECRET` `TOKEN_ENCRYPTION_KEY`(base64 32byte) `CRON_SECRET` |
+| 3 | 各社の開発者アプリ作成とOAuth設定（リダイレクトURI `https://<ドメイン>/api/oauth/callback`） | Google/YouTube、TikTok、Meta(Instagram) |
+| 4 | **公式ドキュメントとの照合・実投稿テスト** | SNS API呼び出しは公式仕様の再確認＋テストアカウントでの実通信が未実施（YouTubeクォータ値1600も要確認） |
+| 5 | **API審査**（YouTube監査、TikTok Direct Post監査、Meta審査） | 審査完了後、アカウントの `api_audit_status` を `audited` に変更（公開投稿が可能になる） |
+| 6 | Ollama(LLM)・ローカルTTS(Piper等)・必要ならwhisper.cppの導入と `.env`(`TTS_*`, `WHISPER_*`) | TTSモデルの商用可否を `TTS_MODEL_COMMERCIAL` で明示 |
+| 7 | 素材/BGM/効果音/自分の声の登録と、ライセンスの確認 | 「素材」画面。AI画像(Pollinations等)の商用可否は規約確認後 `POLLINATIONS_COMMERCIAL=commercial_ok` |
+| 8 | ネタ元URLの登録（SCP/Backrooms/都市伝説/掲示板）と**各ライセンスの確認** | 「ジャンル」→各ジャンル。ライセンス不明は出典エラーになる |
+| 9 | デプロイ: アプリ（Docker可）＋Cloudflare Worker（`APP_URL`,`CRON_SECRET`）、動画制作はFFmpegのある1台のみで実行 | Workerは1台のみ（ジョブ二重取得防止） |
+| 10 | 実LLMでの台本品質確認・プロンプト調整、初回の動画を手動確認モードで数本確認してから自動運用ON | |
 
-## 4. セットアップ手順
-1. `cp .env.example .env.local` → 値を設定（Sheets、パスワード、`TOKEN_ENCRYPTION_KEY`=base64 32byte、`CRON_SECRET` 等）
-2. スプレッドシート作成→サービスアカウントを編集者で共有→`npm run setup:sheets`
-3. Ollama・ローカルTTS・FFmpeg を用意し `TTS_*` を設定
-4. `npm run dev` → ログイン → 「ジャンル」で確認 → 「動画を作る」
-5. 本番: `worker/` を Cloudflare にデプロイ（`APP_URL`, `CRON_SECRET`）
-
-## 5. 推奨する次の作業順
-1. 各SNS公式ドキュメントでAPI仕様を再確認し、テストアカウントで実投稿（YouTube→TikTok→Instagram）
-2. 投稿前チェック画面＋TikTok同意UI＋プレビュー
-3. シーン単位再生成（AI素材を `assets` に保存する処理も追加）
-4. 分析取得ジョブ→分析画面→改善提案UI
-5. 素材/Voice管理のアップロードUI、保存期間削除ジョブ
+## 4. 既知の制約（仕様上の限界）
+- スプレッドシートDB: 同時書込みや大量データに弱い（読取り5秒キャッシュ、429は再試行）。本格運用で行数が増えたらDB移行を推奨
+- 取得できない分析指標（YouTube/TikTokの保存数・フォロワー増加等）は0保存。画面で明示
+- 収益化リスクチェックは内部の制作リスク管理で、各プラットフォームの収益化審査を保証しない
+- ネタ収集は登録URLの本文取得（専用クローラ/RSSなし）。Whisper未導入時は文字数比で字幕タイミング代替

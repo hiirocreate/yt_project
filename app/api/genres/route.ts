@@ -9,7 +9,7 @@ export async function POST(req: Request) {
   return NextResponse.json(await addGenre(getDb(), p.data.name, p.data.description), { status: 201 });
 }
 export async function PATCH(req: Request) {
-  const p = z.object({ id: z.string(), enabled: z.boolean().optional(), videos_per_day: z.number().int().min(0).max(20).optional(), post_times: z.array(z.string().regex(/^\d{2}:\d{2}$/)).max(12).optional() }).safeParse(await req.json().catch(() => null));
+  const p = z.object({ id: z.string(), enabled: z.boolean().optional(), videos_per_day: z.number().int().min(0).max(20).optional(), post_times: z.array(z.string().regex(/^\d{2}:\d{2}$/)).max(12).optional(), subtitle_style: z.enum(["clinical", "eerie", "documentary", "bbs", "plain"]).optional(), script_prompt: z.string().max(2000).optional() }).safeParse(await req.json().catch(() => null));
   if (!p.success) return NextResponse.json({ error: "invalid" }, { status: 400 });
   const { id, ...patch } = p.data; return NextResponse.json(await getDb().update("genres", id, patch));
 }

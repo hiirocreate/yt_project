@@ -2,23 +2,9 @@
 
 Next.js + TypeScript + Tailwind / **Google Sheets(DB)** / FFmpeg。仕様は依頼文書（190項）準拠。
 
-## 構成（全Phase骨格・テスト35件）
-| Phase | 場所 | 状態 |
-|---|---|---|
-| 1 基盤 | `app/`, `lib/db`(Sheets), `lib/auth.ts`, `lib/security`, `lib/compliance` | 実装済(UIは静的表示) |
-| 2 調査〜台本 | `lib/agents/{research,script,factcheck}.ts`, `compliance/originality.ts` | ロジック実装・LLMはProvider注入 |
-| 3 音声〜動画 | `lib/render/{subtitles,whisper,ffmpeg}.ts`, `providers/builtin.ts`(Ollama/Piper) | 引数生成・字幕・パース実装。実行ラッパー未 |
-| 4-6 投稿 | `lib/social/{youtube,tiktok,instagram}.ts`, `agents/publishing.ts` | 実装済・**実API未検証**（公式仕様の再確認要） |
-| 7 分析/改善 | `lib/analytics/*`, `0002_improvement.sql` | 実装済（提案のみ・自動適用なし） |
-| 運用 | `worker/`(Cloudflare cron), `lib/jobs/runner.ts`, `app/api/cron/tick` | runner+Sheets JobStore接続済(handler未) |
-
-パイプライン: `lib/agents/pipeline.ts`（Research→Script→FactCheck→Originality→Scene→Voice→Video→Compliance）。
-
-## 未接続（次の作業）
-1. 各APIルート/UIのDB接続（`getDb()`経由。JobStore/PostStoreは実装済）
-2. FFmpeg/whisper.cpp 実行ラッパーと実機での描画テスト
-3. OAuthフロー（YouTube→TikTok→Instagram）と実API検証
-4. 素材/BGM/Voice管理UI、動画詳細（出典・ライセンス・収益化リスク）画面
+## 構成
+構築済みの内容・ユーザー側の作業・制約は **`docs/WORK_SUMMARY.md`** を参照。
+パイプライン: `lib/stages.ts`（research→script→factcheck→asset→voice→render→upload）、ジョブ: `lib/jobs/`、定期処理: `lib/scheduler.ts`、DB: `lib/db/`、SNS: `lib/social/`、描画: `lib/render/`。
 
 ## DB = Google Sheets
 1. Google Cloudでサービスアカウント作成→Sheets API有効化→JSON鍵を取得。
