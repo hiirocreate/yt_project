@@ -1,5 +1,14 @@
-import { DEFAULT_GENRES } from "@/lib/genres";
-export default function Genres() {
+import { getDb } from "@/lib/db";
+import { activeGenres, ensureSeed } from "@/lib/services";
+import { ActionButton, AddGenre } from "../ui";
+
+export const dynamic = "force-dynamic";
+export default async function Genres() {
+  const db = getDb(); await ensureSeed(db); const gs = await activeGenres(db);
   return <div className="space-y-3"><h1 className="text-xl font-bold">ジャンル</h1>
-    {DEFAULT_GENRES.map((g) => <div key={g.slug} className="bg-zinc-900 rounded p-4 flex justify-between"><span>{g.name}</span><span className="text-sm text-zinc-400">2本/日・有効</span></div>)}</div>;
+    {gs.map((g) => <div key={g.id} className="bg-zinc-900 rounded p-4 flex items-center justify-between gap-3">
+      <div><div>{String(g.name)}</div><div className="text-sm text-zinc-400">{Number(g.videos_per_day)}本/日 ・ {(g.post_times as string[] ?? []).join(" ")} ・ {g.enabled ? "有効" : "停止中"}</div></div>
+      <div className="flex gap-2"><ActionButton url="/api/genres" method="PATCH" body={{ id: g.id, enabled: !g.enabled }} label={g.enabled ? "停止" : "有効にする"} />
+        <ActionButton url={`/api/genres?id=${g.id}`} method="DELETE" label="削除" danger /></div></div>)}
+    <AddGenre /><p className="text-xs text-zinc-500">削除しても過去の動画・投稿データは残ります。</p></div>;
 }

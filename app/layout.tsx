@@ -3,7 +3,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 export const metadata = { title: "ショート動画 自動運営" };
-const nav = [["/", "ホーム"], ["/create", "動画を作る"], ["/genres", "ジャンル"], ["/accounts", "SNS"], ["/setup", "初期設定"]];
+const nav = [["/", "ホーム"], ["/create", "動画を作る"], ["/genres", "ジャンル"], ["/accounts", "SNS"], ["/assets", "素材"], ["/providers", "サービス"], ["/setup", "初期設定"]];
 
 export default function Root({ children }: { children: ReactNode }) {
   return (
