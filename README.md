@@ -2,13 +2,23 @@
 
 Next.js + TypeScript + Tailwind / Supabase / FFmpeg。仕様は依頼文書（190項）準拠。
 
-## 進捗
-- [x] Phase 1: 雛形・認証(Supabase Auth, middleware)・ダッシュボード・動画作成UI・ジャンル/SNS画面(静的)・全テーブル+RLS(`supabase/migrations`)
-- [x] 基盤ロジック（単体テスト済）: Provider registry(無料優先/有料自動切替禁止/フォールバック)、ライセンス判定、独自性チェック、PASS/WARNING/BLOCKED、冪等キー、YouTubeクォータ、TikTok公開範囲、リトライ、SSRF/MIME検証、トークン暗号化、秘密情報マスク、初心者向けエラー文
-- [ ] Phase 2: ネタ取得・台本・Fact Check・Originality（LLMProvider実装）
-- [ ] Phase 3: TTS・Whisper・素材・FFmpeg
-- [ ] Phase 4: YouTube / 5: TikTok / 6: Instagram（実装時に公式ドキュメントで仕様再確認）
-- [ ] Phase 7: 分析・改善提案（採用制）
+## 構成（全Phase骨格・テスト35件）
+| Phase | 場所 | 状態 |
+|---|---|---|
+| 1 基盤 | `app/`, `supabase/migrations`, `lib/security`, `lib/compliance` | 実装済(UIは静的表示) |
+| 2 調査〜台本 | `lib/agents/{research,script,factcheck}.ts`, `compliance/originality.ts` | ロジック実装・LLMはProvider注入 |
+| 3 音声〜動画 | `lib/render/{subtitles,whisper,ffmpeg}.ts`, `providers/builtin.ts`(Ollama/Piper) | 引数生成・字幕・パース実装。実行ラッパー未 |
+| 4-6 投稿 | `lib/social/{youtube,tiktok,instagram}.ts`, `agents/publishing.ts` | 実装済・**実API未検証**（公式仕様の再確認要） |
+| 7 分析/改善 | `lib/analytics/*`, `0002_improvement.sql` | 実装済（提案のみ・自動適用なし） |
+| 運用 | `worker/`(Cloudflare cron), `lib/jobs/runner.ts`, `app/api/cron/tick` | runner実装、Supabase JobStore未接続 |
+
+パイプライン: `lib/agents/pipeline.ts`（Research→Script→FactCheck→Originality→Scene→Voice→Video→Compliance）。
+
+## 未接続（次の作業）
+1. Supabase JobStore/PostStore と各APIルートのDB接続、UIの実データ化
+2. FFmpeg/whisper.cpp 実行ラッパーと実機での描画テスト
+3. OAuthフロー（YouTube→TikTok→Instagram）と実API検証
+4. 素材/BGM/Voice管理UI、動画詳細（出典・ライセンス・収益化リスク）画面
 
 ## 開発
 `cp .env.example .env.local` → `npm run dev` / `npm test` / `npm run typecheck`。
