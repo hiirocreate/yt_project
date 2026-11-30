@@ -1,6 +1,0 @@
-name = "yt-project-cron"
-main = "index.ts"
-compatibility_date = "2025-01-01"
-[triggers]
-crons = ["*/5 * * * *"]
-# secrets: wrangler secret put CRON_SECRET / vars: APP_URL
