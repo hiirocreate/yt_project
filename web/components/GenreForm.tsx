@@ -1,0 +1,50 @@
+"use client";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { supabaseBrowser } from "@/lib/supabase/client";
+import { Field } from "./ui";
+
+export function NewGenre() {
+  const r = useRouter(); const [name, setName] = useState(""); const [msg, setMsg] = useState("");
+  return <form className="card p-3 flex gap-2 items-end" onSubmit={async (e) => { e.preventDefault(); if (!name.trim()) return; const slug = `g-${Date.now().toString(36)}`;
+    const { data, error } = await supabaseBrowser().from("genres").insert({ slug, name: name.trim() }).select("id").single(); if (error) return setMsg("追加できませんでした"); r.push(`/genres/${data.id}`); }}>
+    <div className="flex-1"><Field label="新しいジャンルを追加"><input className="inp" placeholder="ジャンル名" value={name} onChange={(e) => setName(e.target.value)} /></Field></div><button className="btn btn-acc">追加</button>{msg && <span className="text-xs text-amber-300">{msg}</span>}</form>;
+}
+
+type G = Record<string, any>;
+export function GenreForm({ g, characters }: { g: G; characters: { id: string; name: string; genre_ids: string[] }[] }) {
+  const r = useRouter(); const [f, setF] = useState<G>(g); const [msg, setMsg] = useState(""); const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
+  const sub = (k: string, kk: string, v: unknown) => setF((x) => ({ ...x, [k]: { ...x[k], [kk]: v } }));
+  const list = (s: string) => s.split(/[,\n、]/).map((x) => x.trim()).filter(Boolean);
+  async function save() {
+    const sb = supabaseBrowser(); const { id, created_at, updated_at, ...patch } = f; void created_at; void updated_at;
+    if (!/^(\d{2}:\d{2})$/.test((patch.post_times as string[]).join("") ? (patch.post_times as string[])[0] : "00:00")) return setMsg("投稿時刻は 12:00 の形式で入力してください");
+    const { error } = await sb.from("genres").update(patch).eq("id", id); setMsg(error ? "保存できませんでした。入力内容を確認してください。" : "保存しました"); if (!error) r.refresh();
+  }
+  const archived = !!f.archived_at;
+  return <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save(); }}>
+    <div className="card p-4 grid sm:grid-cols-2 gap-3"><Field label="ジャンル名"><input className="inp" value={f.name} onChange={(e) => set("name", e.target.value)} required /></Field><Field label="チャンネル名"><input className="inp" value={f.channel_name ?? ""} onChange={(e) => set("channel_name", e.target.value)} /></Field>
+      <div className="sm:col-span-2"><Field label="コンセプト"><textarea className="inp" rows={2} value={f.concept ?? ""} onChange={(e) => set("concept", e.target.value)} /></Field></div>
+      <Field label="想定視聴者"><input className="inp" value={f.audience ?? ""} onChange={(e) => set("audience", e.target.value)} /></Field><Field label="台本の文体"><input className="inp" placeholder="例: 親しみやすく、ですます調" value={f.tone ?? ""} onChange={(e) => set("tone", e.target.value)} /></Field>
+      <div className="sm:col-span-2"><Field label="扱うテーマ（カンマ区切り）"><input className="inp" value={(f.themes ?? []).join("、")} onChange={(e) => set("themes", list(e.target.value))} /></Field></div>
+      <div className="sm:col-span-2"><Field label="禁止テーマ（カンマ区切り）"><input className="inp" value={(f.banned_topics ?? []).join("、")} onChange={(e) => set("banned_topics", list(e.target.value))} /></Field></div></div>
+    <div className="card p-4 grid grid-cols-2 gap-3"><Field label="月間の制作本数"><input className="inp" type="number" min={0} value={f.monthly_target} onChange={(e) => set("monthly_target", +e.target.value)} /></Field>
+      <Field label="投稿時刻（カンマ区切り・日本時間）"><input className="inp" value={(f.post_times ?? []).join(",")} onChange={(e) => set("post_times", list(e.target.value))} /></Field>
+      <label className="flex items-center gap-2 col-span-2"><input type="checkbox" checked={!!f.source_policy?.requires_sources} onChange={(e) => sub("source_policy", "requires_sources", e.target.checked)} /> 情報源が確認できない台本は保留する</label></div>
+    <div className="card p-4 grid grid-cols-2 gap-3"><h3 className="col-span-2 font-bold">ナレーション（VOICEVOX）</h3>
+      <Field label="話者ID" hint="VOICEVOXの話者(スタイル)ID"><input className="inp" type="number" value={f.voice?.speaker ?? 3} onChange={(e) => sub("voice", "speaker", +e.target.value)} /></Field><Field label="クレジット表記"><input className="inp" placeholder="VOICEVOX:ずんだもん" value={f.voice?.credit ?? ""} onChange={(e) => sub("voice", "credit", e.target.value)} /></Field>
+      {([["speed", "話速"], ["pitch", "音高"], ["intonation", "抑揚"], ["volume", "音量"], ["pause", "文の間(秒)"]] as const).map(([k, l]) => <Field key={k} label={l}><input className="inp" type="number" step="0.05" value={f.voice?.[k] ?? 1} onChange={(e) => sub("voice", k, +e.target.value)} /></Field>)}</div>
+    <div className="card p-4 grid grid-cols-2 gap-3"><h3 className="col-span-2 font-bold">見た目</h3>
+      <Field label="背景色(上)"><input className="inp" type="color" value={f.style?.bg?.[0] ?? "#0b1020"} onChange={(e) => sub("style", "bg", [e.target.value, f.style?.bg?.[1] ?? "#1d2b64"])} /></Field><Field label="背景色(下)"><input className="inp" type="color" value={f.style?.bg?.[1] ?? "#1d2b64"} onChange={(e) => sub("style", "bg", [f.style?.bg?.[0] ?? "#0b1020", e.target.value])} /></Field>
+      <Field label="強調色"><input className="inp" type="color" value={f.style?.accent ?? "#ffcc33"} onChange={(e) => sub("style", "accent", e.target.value)} /></Field>
+      <Field label="字幕デザイン"><select className="inp" value={f.subtitle?.preset ?? "pop"} onChange={(e) => sub("subtitle", "preset", e.target.value)}><option value="pop">ポップ</option><option value="clean">シンプル</option><option value="doc">ドキュメンタリー</option><option value="box">ボックス</option></select></Field>
+      <Field label="BGMの雰囲気"><select className="inp" value={f.bgm?.mood ?? "calm"} onChange={(e) => sub("bgm", "mood", e.target.value)}><option value="calm">穏やか</option><option value="upbeat">明るい</option><option value="tense">緊張感</option><option value="cinematic">映画風</option></select></Field>
+      <Field label="BGM音量"><input className="inp" type="number" step="0.01" min={0} max={0.5} value={f.bgm?.volume ?? 0.12} onChange={(e) => sub("bgm", "volume", +e.target.value)} /></Field></div>
+    <div className="card p-4"><h3 className="font-bold mb-2">出演キャラクター</h3>{characters.length === 0 ? <p className="text-sm text-slate-400">キャラクターが未登録です（キャラクター画面で登録・承認すると、ここで割り当てられます）。</p> :
+      characters.map((c) => <label key={c.id} className="flex items-center gap-2 py-1"><input type="checkbox" checked={c.genre_ids.includes(g.id)} onChange={async (e) => { const ids = e.target.checked ? [...c.genre_ids, g.id] : c.genre_ids.filter((x) => x !== g.id); c.genre_ids = ids; await supabaseBrowser().from("characters").update({ genre_ids: ids }).eq("id", c.id); r.refresh(); }} />{c.name}</label>)}</div>
+    <div className="flex flex-wrap gap-2 items-center"><button className="btn btn-acc">保存</button>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={!!f.enabled} onChange={(e) => set("enabled", e.target.checked)} /> 稼働させる</label>
+      <button type="button" className="btn btn-danger ml-auto" onClick={async () => { if (!archived && !confirm("このジャンルをアーカイブしますか？過去の動画やデータは残ります。")) return;
+        const { error } = await supabaseBrowser().from("genres").update({ archived_at: archived ? null : new Date().toISOString(), enabled: archived }).eq("id", g.id); if (!error) r.push("/genres"); }}>{archived ? "復元する" : "アーカイブ（削除せず停止）"}</button></div>
+    {msg && <p role="status" className="text-sm text-emerald-300">{msg}</p>}</form>;
+}

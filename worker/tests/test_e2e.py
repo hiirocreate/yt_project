@@ -1,0 +1,152 @@
+"""全工程の結合テスト: 実PostgreSQL + 実FFmpeg。外部サービス(Gemini/VOICEVOX/Pexels/Drive/SNS)のみ偽物。"""
+import base64, datetime as dt, json, math, os, re, struct, subprocess, wave, io
+from pathlib import Path
+import pytest
+from factory import budget, runner, stages, publishing
+from factory.config import Env
+from factory.context import Ctx
+from factory.crypto import encrypt_json
+from factory.drive import LocalDrive
+from factory.llm import extract_json
+from factory.omni import Omni
+from factory.errors import AuthExpired
+
+KEY = base64.b64encode(os.urandom(32)).decode()
+ALL = list(runner.HANDLERS)
+
+def ff(*a): subprocess.run(["ffmpeg", "-y", "-v", "error", *a], check=True)
+
+class FakeLLM:
+    def __init__(self, bad_number=False): self.bad_number = bad_number; self.n = 0
+    def complete(self, prompt, **kw): return {"text": "", "sources": [], "provider": "fake"}
+    def json(self, prompt, **kw):
+        self.n += 1
+        if "企画案" in prompt:
+            return {"topics": [{"title": "富士山の標高の秘密", "angle": "測量の歴史から見る", "keywords": ["富士山", "標高"], "theme": "地理", "interest": 8, "search_demand": 8, "originality": 7, "feasibility": 9},
+                               {"title": "日本の湖の深さ", "angle": "意外な1位", "keywords": ["湖", "深さ"], "theme": "地理", "interest": 6, "search_demand": 6, "originality": 6, "feasibility": 8}]}, {"provider": "fake"}
+        if "台本を日本語で作って" in prompt:
+            sec = int(re.search(r"目標尺(\d+)秒", prompt).group(1)); want = int(sec * 6.6); per = max(want // 6, 8)
+            scenes = []
+            for i in range(6):
+                text = (f"富士山の標高は3776メートルで日本一です。" if i == 0 else "これは測量の歴史と深く結びついた話題です。" * 3)[:per].rstrip("、") ; text = text if text.endswith("。") else text + "。"
+                if self.bad_number and i == 2: text = "調査では利用者の87パーセントが驚きました。"
+                scenes.append({"narration": text, "on_screen": {"headline": f"ポイント{i + 1}", "number": "3776" if i == 0 else "", "unit": "m" if i == 0 else "", "bullets": ["標高", "測量"] if i == 2 else []},
+                               "visual": {"type": "ai" if i == 1 else "stock" if i in (0, 3) else "motion", "query": "mountain landscape", "prompt": "A snowy mountain at sunrise, single continuous shot, no text, no dialogue."},
+                               "importance": 0.9 if i == 1 else 0.4, "emphasis": ["日本一"] if i == 0 else [],
+                               "emotion": ["smile", "neutral", "surprise", "neutral", "serious", "smile"][i], "gesture": ["explain", "idle", "surprise", "point", "idle", "joy"][i]})
+            return {"title": "富士山の標高の秘密", "hook": "日本一の山の高さ、知っていますか？", "scenes": scenes, "caption": "富士山の標高について解説", "hashtags": ["#富士山", "#雑学"], "facts": [], "bgm_mood": "calm"}, {"provider": "fake"}
+        if "事実主張を" in prompt: return {"claims": [{"claim": "標高3776m", "verdict": "SUPPORTED", "note": ""}], "fabricated_quote": False}, {"provider": "fake"}
+        raise AssertionError("unexpected prompt: " + prompt[:60])
+
+class FakeGrounded:
+    def complete(self, prompt, **kw): return {"text": "富士山の標高は3776メートルで、日本で最も高い山です。測量の歴史は古くから続いています。", "sources": [{"url": "https://www.gsi.go.jp/fuji", "title": "国土地理院"}], "provider": "fake", "tokens_in": 10, "tokens_out": 10}
+
+class FakeVoicevox:
+    def alive(self): return True
+    def synth(self, text, v):
+        d = max(0.14 * len(text), 0.6); n = int(24000 * d); buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000); w.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(2 * math.pi * 200 * i / 24000))) for i in range(n)))
+        return buf.getvalue()
+
+class FakeHttp:
+    """Omni用: Interactions APIの応答を返す。"""
+    def __init__(self, clip: Path): self.clip = clip; self.calls = []
+    def json(self, method, url, **kw):
+        self.calls.append((method, url, kw.get("json")))
+        return {"id": "v1_abc", "status": "completed", "steps": [{"type": "model_output", "content": [{"type": "video", "mime_type": "video/mp4", "data": base64.b64encode(self.clip.read_bytes()).decode()}]}]}
+
+class FakePexels:
+    def __init__(self, work): self.work = work; self.n = 0
+    def search(self, q, n=5): self.n += 1; return [{"id": f"p{self.n}", "url": "x", "page": "https://www.pexels.com/video/p", "creator": "tester", "duration": 4}]
+    def download(self, item, dest):
+        dest.parent.mkdir(parents=True, exist_ok=True); ff("-f", "lavfi", "-i", f"testsrc2=s=720x1280:r=30:d=4", "-vf", f"hue=h={self.n * 50}", "-pix_fmt", "yuv420p", str(dest)); return dest
+
+class FakeYT:
+    uploads = []
+    def __init__(self, refresh): pass
+    def upload(self, path, meta, ai, vis, publish_at): FakeYT.uploads.append((meta["title"], ai, vis)); return {"id": "yt123", "url": "https://www.youtube.com/shorts/yt123"}
+    def set_thumbnail(self, vid, p): return True
+
+class FakeTT:
+    states = ["tiktok_confirm_wait", "published"]; transfers = []; new_refresh = None
+    def __init__(self, refresh): pass
+    def upload_inbox(self, path=None, pull_url=None): FakeTT.transfers.append("file" if path else "pull"); assert (path is None) or path.exists(); return "v_inbox_file~v2.1"
+    def status(self, pid): s = FakeTT.states.pop(0) if FakeTT.states else "published"; return {"state": s, "raw": s, "post_id": "7300000001" if s == "published" else None, "fail_reason": None}
+
+@pytest.fixture()
+def ctx(db, tmp_path):
+    ff("-f", "lavfi", "-i", "testsrc2=s=720x1280:r=24:d=3", "-pix_fmt", "yuv420p", str(tmp_path / "clip.mp4"))
+    db.set_setting("video", {"min_sec": 10, "max_sec": 12, "fps": 30, "width": 1080, "height": 1920})
+    g = db.where("genres", slug="genre-a")[0]; db.update("genres", g["id"], {"monthly_target": 1, "post_times": ["12:00", "19:00"], "name": "ジャンルA", "voice": {**g["voice"], "credit": "VOICEVOX:ずんだもん"}})
+    db.update("genres", db.where("genres", slug="genre-b")[0]["id"], {"monthly_target": 0})
+    for plat in ("youtube", "tiktok"):
+        db.insert("channels", {"genre_id": g["id"], "platform": plat, "display_name": plat, "status": "connected", "auto_publish": True, "token_enc": encrypt_json({"refresh_token": "r"}, KEY)})
+    FakeYT.uploads = []; FakeTT.states = ["tiktok_confirm_wait", "published"]; FakeTT.transfers = []
+    env = Env(token_key=KEY, work_dir=str(tmp_path / "work"))
+    c = Ctx(db=db, env=env, drive=LocalDrive(tmp_path / "drive"), llm=FakeLLM(), grounded=FakeGrounded(), omni=Omni("k", db, FakeHttp(tmp_path / "clip.mp4")), pexels=FakePexels(tmp_path), voicevox=FakeVoicevox(),
+            youtube_factory=FakeYT, tiktok_factory=FakeTT, work=tmp_path / "work", fontsdir="/usr/share/fonts/opentype/noto")
+    c.asr = lambda wav: {"text": "".join(s["narration"] for s in sorted(db.q("select * from video_scenes"), key=lambda r: r["idx"]))}
+    return c
+
+def drain(ctx, rounds=12):
+    for _ in range(rounds):
+        ctx.db.q("update video_jobs set run_after=now() where status in ('PENDING','RETRYING')")
+        r = runner.run(ctx, ALL, max_jobs=30)
+        if r == {"ok": 0, "failed": 0, "hold": 0}: break
+
+def test_full_pipeline_to_publish(ctx):
+    db = ctx.db; ctx.drive.init_tree(["02_Genre_A"])
+    jobs = stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); assert len(jobs) >= 1
+    drain(ctx)
+    assert db.q("select kind,status,error from video_jobs where status in ('FAILED','HOLD')") == [], db.q("select message, detail from error_logs")
+    p = db.where("video_projects")[0]; assert p["status"] == "published" and p["contains_ai"] is True and 10 <= float(p["duration_sec"]) <= 20
+    # 工程の連鎖と成果物
+    kinds = {j["kind"] for j in db.where("video_jobs")}; assert {"plan", "script", "assets", "voice", "render", "qc", "drive_upload", "publish_youtube", "tiktok_upload", "tiktok_status"} <= kinds
+    assert Path(ctx.drive.ids[p["final_drive_file_id"]]).exists() and "Final" in str(ctx.drive.ids[p["final_drive_file_id"]])
+    folders = list(Path(ctx.drive.root_path).rglob("Script/script.json")); assert folders
+    assert db.one("select passed from quality_reports where project_id=%s", [p["id"]])["passed"] is True
+    # AI予算: 8秒 $0.56 が記録され、予算が加算される
+    u = db.one("select * from ai_usage_logs where kind='generate'"); assert float(u["cost_usd"]) == 0.56 and u["resolution"] == "720p" and u["model"] == "gemini-omni-1.2-flash"
+    assert budget.status(db)["categories"]["base"]["spent"] == 0.56
+    assert db.one("select is_scene from (select ai_generated is_scene from video_scenes where ai_generated limit 1) t") is not None
+    # 共通素材: ストック/自作BGM/効果音が登録され、ライセンスが付く。2回目の登録は重複しない
+    assets = db.where("assets"); assert {"video", "bgm", "sfx"} <= {a["kind"] for a in assets}; assert len({a["sha256"] for a in assets}) == len(assets)
+    assert all(db.one("select commercial_ok,youtube_ok,tiktok_ok from asset_licenses where asset_id=%s", [a["id"]])["tiktok_ok"] for a in assets)
+    # メタデータ: 出典・音声クレジット・AI開示が説明欄に入る
+    m = db.one("select * from metadata where project_id=%s and platform='youtube'", [p["id"]]); assert "国土地理院" in m["description"] and "VOICEVOX:ずんだもん" in m["description"] and "AI" in m["description"]
+    # YouTube: 1回だけ投稿、AI表示あり、未監査は非公開
+    assert FakeYT.uploads == [("富士山の標高の秘密", True, "private")]
+    # TikTok: クラウドから転送(端末保存なし)→確認待ち→PUBLISH_COMPLETEで初めて「投稿済み」
+    assert FakeTT.transfers == ["file"]; pj = db.one("select * from publishing_jobs where platform='tiktok'"); assert pj["status"] == "published" and pj["external_id"] == "7300000001"
+    states = [l["detail"].get("state") for l in db.q("select detail from publishing_logs where event='tiktok_status' order by created_at")]; assert states == ["tiktok_confirm_wait", "published"]
+
+def test_publish_is_idempotent(ctx):
+    db = ctx.db; ctx.drive.init_tree([]); stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx)
+    pj = db.one("select * from publishing_jobs where platform='youtube'")
+    j = db.enqueue("publish_youtube", str(pj["project_id"]), {"publishing_job_id": str(pj["id"])}, idem="again"); drain(ctx)
+    assert len(FakeYT.uploads) == 1 and db.get("video_jobs", j["id"])["result"] == {"skipped": "already published"}
+
+def test_fabricated_statistic_holds_then_resume(ctx):
+    db = ctx.db; ctx.llm = FakeLLM(bad_number=True); stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx)
+    p = db.where("video_projects")[0]; assert p["status"] == "hold" and "事実誤認" in p["hold_reason"] and p["stage"] == "scripting"
+    assert db.one("select status from video_jobs where kind='script'")["status"] == "HOLD" and not db.where("publishing_jobs")
+    ctx.llm = FakeLLM(); j = stages.resume_project(db, str(p["id"])); assert j["kind"] == "script"; drain(ctx)
+    assert db.get("video_projects", p["id"])["status"] == "published"
+
+def test_budget_exhausted_falls_back_without_failing_video(ctx):
+    db = ctx.db; m = budget.ensure_month(db); budget.commit(db, m, "base", 0, 16.8)            # 基本枠を使い切る
+    stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx)
+    p = db.where("video_projects")[0]; assert p["status"] == "published" and p["contains_ai"] is False       # AIは呼ばずストック/モーションで完成
+    assert db.one("select count(*) c from ai_usage_logs where kind='generate'")["c"] == 0 and not ctx.omni.http.calls
+
+def test_drive_full_stops_new_production(ctx):
+    db = ctx.db; ctx.drive._free = 100; stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx)
+    assert db.one("select status,error from video_jobs where kind='plan'")["status"] == "HOLD" and not db.where("video_projects")   # 勝手に削除せず停止
+
+def test_auth_expired_marks_channel_and_needs_human(ctx):
+    db = ctx.db
+    class Bad(FakeYT):
+        def upload(self, *a, **k): raise AuthExpired("YouTube")
+    ctx.youtube_factory = Bad; stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx)
+    pj = db.one("select * from publishing_jobs where platform='youtube'"); assert pj["status"] == "needs_human" and db.one("select status from channels where platform='youtube'")["status"] == "expired"

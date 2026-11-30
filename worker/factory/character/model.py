@@ -1,0 +1,102 @@
+"""2Dパペットのモデルデータ構築。モデルデータ(JSON+画像群)は描画処理(track.py)から独立しており、将来Live2D/Spine等を追加しても差し替え可能。
+入力: 基本イラスト(必須) + 任意の差分(ChatGPT生成/手動登録)。差分があればその差分領域をパーツとして切り出し、無ければ口形/まぶたを合成する(合成部分はsource='synth'で明示)。"""
+from __future__ import annotations
+from PIL import Image
+from . import imaging, synth
+
+MOUTHS = ("small", "open", "wide", "round")
+EXPRESSIONS = ("smile", "surprise", "confused", "serious", "sad", "angry")
+SCHEMA = 1
+
+def head_guess(size: tuple[int, int]) -> tuple[int, int, int, int]:
+    """差分が無い場合の顔位置の推定。全身(縦長)は上部~30%、腰上は上部~55%。推定値は管理画面で手動調整する前提。"""
+    w, h = size; ratio = h / w; hh = 0.30 if ratio > 1.6 else 0.42 if ratio > 1.2 else 0.62; ww = 0.62 if ratio > 1.2 else 0.7
+    return int(w * (1 - ww) / 2), int(h * 0.04), int(w * (1 + ww) / 2), int(h * (0.04 + hh))
+
+def build(base_raw: Image.Image, variants: dict[str, Image.Image], matte_ok: bool = True, opts: dict | None = None) -> tuple[dict, dict[str, Image.Image], dict]:
+    """戻り値: (model, files{name: RGBA画像}, report)。失敗しても base だけで static モデルを返す(静止画でも動画制作を継続できる)。"""
+    base, mrep = imaging.matte(base_raw) if matte_ok else (base_raw.convert("RGBA"), {"method": "skip", "ok": True})
+    canvas, bbox = imaging.normalize(base); W, H = canvas.size; files: dict[str, Image.Image] = {"base.png": canvas}
+    report: dict = {"matte": mrep, "alignment": {}, "estimated": [], "warnings": []}
+    if not mrep.get("ok", True): report["warnings"].append(mrep.get("note") or "背景透過が不完全な可能性があります")
+    model: dict = {"schema": SCHEMA, "canvas": [W, H], "pivot": [W / 2, H * 0.97], "base": "base.png", "anchors": {}, "mouths": {}, "eyes_closed": [], "expressions": {}, "poses": {}, "parts": [],
+                   "motion": {"bob": 3.0, "sway_deg": 0.6, "breath": 0.004}, "meta": {"fallback_level": "full", "source_bbox": list(bbox)}}
+    opts = opts or {}; fb = tuple(opts["face_box"]) if opts.get("face_box") else head_guess((W, H))
+    roi = imaging.pad_box(fb, int(max(fb[2] - fb[0], fb[3] - fb[1]) * 0.12), (W, H)); report["face_box_source"] = "manual" if opts.get("face_box") else "estimated"
+    aligned: dict[str, Image.Image] = {}
+    for label, raw in variants.items():
+        try:
+            m, _ = imaging.matte(raw)
+            a, info = imaging.align_to(canvas, m); aligned[label] = a; report["alignment"][label] = info
+            if info["residual"] > 30: report["warnings"].append(f"{label}: 位置合わせの残差が大きいです({info['residual']})。元キャラとデザインがずれている可能性")
+        except Exception as e: report["warnings"].append(f"{label}: 取り込み失敗({type(e).__name__}: {e})")
+    # --- 口 ---
+    mouth_boxes = []
+    for s in MOUTHS:
+        v = aligned.get(f"mouth_{s}")
+        if v:
+            bs = imaging.diff_boxes(canvas, v, roi=roi)[:1]
+            if bs: mouth_boxes.append(bs[0])
+    mouth_anchor = None
+    if mouth_boxes: mouth_anchor = imaging.pad_box(imaging.union(mouth_boxes), 4, (W, H))
+    else:
+        fx0, fy0, fx1, fy1 = fb; fw, fh = fx1 - fx0, fy1 - fy0; mouth_anchor = (int(fx0 + fw * 0.36), int(fy0 + fh * 0.66), int(fx0 + fw * 0.64), int(fy0 + fh * 0.84)); report["estimated"].append("mouth_anchor")
+    model["anchors"]["mouth"] = list(mouth_anchor); skin = imaging.skin_color(canvas, mouth_anchor)
+    for s in MOUTHS + ("closed",):
+        v = aligned.get(f"mouth_{s}")
+        if v:
+            patch = imaging.feather_patch(v, canvas, mouth_anchor); name = f"mouth_{s}.png"; files[name] = patch
+            model["mouths"][s] = {"file": name, "box": list(mouth_anchor), "source": "variant"}
+        elif s != "closed":
+            patch = synth.mouth_patch(s, mouth_anchor, skin); name = f"mouth_{s}.png"; files[name] = patch; p = synth.pads(mouth_anchor, "mouth")
+            model["mouths"][s] = {"file": name, "box": [mouth_anchor[0] - p, mouth_anchor[1] - p, mouth_anchor[0] - p + patch.width, mouth_anchor[1] - p + patch.height], "source": "synth"}
+            if "mouth_shapes" not in report["estimated"]: report["estimated"].append("mouth_shapes")
+    # 「閉じ口」: 差分が無ければ元絵そのまま(パッチ無し)。元絵の口が開いている/笑顔等で不自然なら closed 差分を登録する
+    model["mouths"].setdefault("closed", {"file": None, "box": list(mouth_anchor), "source": "base"})
+    # --- 目(瞬き) ---
+    ec = aligned.get("eyes_closed"); eye_boxes = []
+    if ec:
+        eye_boxes = imaging.diff_boxes(canvas, ec, roi=(roi[0], roi[1], roi[2], mouth_anchor[1]))[:2]
+    if eye_boxes:
+        for i, b in enumerate(sorted(eye_boxes, key=lambda b: b[0])):
+            b = imaging.pad_box(b, 3, (W, H)); name = f"eye_closed_{i}.png"; files[name] = imaging.feather_patch(ec, canvas, b); model["eyes_closed"].append({"file": name, "box": list(b), "source": "variant"})
+    else:
+        fx0, fy0, fx1, fy1 = fb; fw, fh = fx1 - fx0, fy1 - fy0; ey = int(fy0 + fh * 0.40); ew, eh = int(fw * 0.18), int(fh * 0.13)
+        for i, cx in enumerate((fx0 + fw * 0.33, fx0 + fw * 0.67)):
+            b = (int(cx - ew / 2), ey, int(cx + ew / 2), ey + eh); patch = synth.eyelid_patch(b, imaging.skin_color(canvas, b)); p = synth.pads(b, "eye"); name = f"eye_closed_{i}.png"; files[name] = patch
+            model["eyes_closed"].append({"file": name, "box": [b[0] - p, b[1] - p, b[0] - p + patch.width, b[1] - p + patch.height], "source": "synth"})
+        report["estimated"].append("eyelids")
+    # --- 表情(目・眉などの上半分のみ差し替え。口は口パク側が担当) ---
+    for e in EXPRESSIONS:
+        v = aligned.get(f"expr_{e}")
+        if not v: continue
+        bs = imaging.diff_boxes(canvas, v, roi=(roi[0], roi[1], roi[2], mouth_anchor[1] - 2))
+        if not bs: continue
+        u = imaging.union(bs[:3]); b = (u[0], u[1], u[2], min(u[3], mouth_anchor[1] - 2))
+        if b[3] - b[1] < 8: continue
+        b = imaging.pad_box(b, 3, (W, H)); name = f"expr_{e}.png"; files[name] = imaging.feather_patch(v, canvas, b); model["expressions"][e] = {"file": name, "box": list(b), "source": "variant"}
+    # --- ポーズ(全体差し替え。位置合わせ済み) ---
+    for label, v in aligned.items():
+        if label.startswith("pose_"): name = f"{label}.png"; files[name] = v; model["poses"][label[5:]] = {"file": name, "source": "variant"}
+    model["anchors"]["face"] = list(fb)
+    model["meta"]["fallback_level"] = "full"; report["variants_used"] = sorted(aligned); report["parts"] = len(files)
+    return model, files, report
+
+def static_model(base_raw: Image.Image) -> tuple[dict, dict[str, Image.Image], dict]:
+    """自動モデル化に失敗した場合のフォールバック: 静止画キャラ(口パク/瞬き無し)。動画制作は継続できる。"""
+    base, mrep = imaging.matte(base_raw); canvas, bbox = imaging.normalize(base); W, H = canvas.size
+    model = {"schema": SCHEMA, "canvas": [W, H], "pivot": [W / 2, H * 0.97], "base": "base.png", "anchors": {}, "mouths": {}, "eyes_closed": [], "expressions": {}, "poses": {}, "parts": [],
+             "motion": {"bob": 3.0, "sway_deg": 0.6, "breath": 0.004}, "meta": {"fallback_level": "static", "source_bbox": list(bbox)}}
+    return model, {"base.png": canvas}, {"matte": mrep, "alignment": {}, "estimated": ["static_fallback"], "warnings": ["自動モデル化に失敗したため静止画キャラクターとして保存しました"]}
+
+def validate(model: dict) -> list[str]:
+    errs = []
+    if model.get("schema") != SCHEMA: errs.append("schemaが不正")
+    W, H = model.get("canvas", [0, 0])
+    if not model.get("base"): errs.append("baseがありません")
+    for k, m in (model.get("mouths") or {}).items():
+        b = m.get("box")
+        if b and not (0 <= b[0] < b[2] <= W + 64 and 0 <= b[1] < b[3] <= H + 64): errs.append(f"口パーツ{k}がキャンバス外です")
+    for p in model.get("parts", []):
+        if not (0 < p.get("z", 0) < 100): errs.append(f"パーツ{p.get('id')}の重なり順が不正")
+    return errs

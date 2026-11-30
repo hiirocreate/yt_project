@@ -1,0 +1,70 @@
+"""台本生成（タイトル/フック/ナレーション/シーン/字幕/映像プロンプト/BGM/出典/ファクト）。構成はテーマに応じて選び、直近と同一構成を避ける。"""
+from __future__ import annotations
+import random, re
+from .db import Repo
+from .similarity import max_similarity
+from .errors import HoldForReview
+
+STRUCTURES = {
+    "question": "冒頭で意外な問いを投げ、答えを引っ張って本題→結論→余韻",
+    "shock":    "驚きの事実(数値)から入り、背景→仕組み→意味→まとめ",
+    "story":    "小さなエピソードから入り、課題→転換→解決→教訓",
+    "myth":     "よくある誤解を提示し、実は…と覆して根拠→正しい理解→一言",
+    "list":     "「ポイントは3つ」と宣言→各ポイントを短く→最後に全体像",
+    "compare":  "AとBの対比で始め、違いの理由→具体例→どちらを選ぶか",
+}
+CHARS_PER_SEC = 6.6   # VOICEVOX 話速1.05のナレーション目安
+
+def choose_structure(db: Repo, genre_id: str, rnd: random.Random | None = None) -> str:
+    rnd = rnd or random.Random(); last = db.q("select structure from video_scripts s join video_projects p on p.id=s.project_id where p.genre_id=%s order by s.created_at desc limit 2", [genre_id])
+    recent = [r["structure"] for r in last]; pool = [k for k in STRUCTURES if k not in recent] or list(STRUCTURES)
+    return rnd.choice(pool)
+
+def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, material: str, sources: list[dict], revise: str = "", character: dict | None = None) -> str:
+    n = int(target_sec * CHARS_PER_SEC)
+    src = "\n".join(f"- [{s['rank']}] {s['title']} {s['url']}" for s in sources) or "（情報源なし）"
+    char = ""
+    if character:
+        char = (f"\n【キャラクター】解説役は「{character['name']}」。口調・性格: {character.get('personality') or '親しみやすく元気'}。台本はこのキャラクターのセリフとして自然な話し言葉にする。"
+                "各sceneに emotion(neutral|smile|surprise|confused|serious|sad|angry)、gesture(idle|explain|point|think|surprise|joy|trouble)、必要なら char_layout(left|right|bottom|center|small)、"
+                "図解に集中させたい場面は char_visible:false を付ける。表情やジェスチャーは場面の内容に合う時だけ付け、頻繁に変えない（同じ表情が続いてよい）。")
+    return f"""ショート動画の台本を日本語で作ってください。{char}目標尺{target_sec}秒、ナレーション合計およそ{n}文字(±12%)。
+ジャンル: {genre['name']} / 文体: {genre.get('tone') or '親しみやすく簡潔'} / 想定視聴者: {genre.get('audience','')}
+テーマ: {topic['title']} / 独自の切り口: {topic.get('angle','')}
+構成: {structure} = {STRUCTURES[structure]}。冒頭0〜3秒は強いフック。最後は余韻のあるまとめ（収益化や再生数を保証する表現は禁止）。
+禁止: 資料の丸写し・他者の文章の転載・出典のない数値や引用の創作・断定できない内容の断定。不確かな点は「〜と言われています」「〜という説があります」と書く。
+【調査資料(これ以外の事実を足さない)】
+{material or '（資料なし: 一般的に確立した事実のみ）'}
+【情報源】
+{src}
+{('【修正指示】' + revise) if revise else ''}
+出力JSON: {{"title":"","hook":"","scenes":[{{"narration":"1〜2文","on_screen":{{"headline":"12字以内","sub":"","number":"","unit":"","bullets":[],"label":""}},
+"visual":{{"type":"ai|stock|motion","query":"英語の検索語","prompt":"英語の映像プロンプト(単一の連続ショット/文字や会話なし)"}},"importance":0-1,"emphasis":["強調語"],"fact_refs":["資料の根拠となる一文"]}}],
+"caption":"投稿用キャプション","hashtags":["#",""],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
+scenesは6〜10個、ナレーションは自然な話し言葉。on_screenの数値は資料にあるものだけ。AI映像(type=ai)は最も重要な1〜2シーンのみ。"""
+
+def validate(s: dict, target_sec: int) -> list[str]:
+    errs = []; sc = s.get("scenes") or []
+    if not 5 <= len(sc) <= 12: errs.append(f"scenes数が不正({len(sc)})")
+    text = "".join(x.get("narration", "") for x in sc); n = len(text); want = target_sec * CHARS_PER_SEC
+    if not 0.8 * want <= n <= 1.2 * want: errs.append(f"文字数が目標外({n}字/目標{int(want)}字)")
+    if not s.get("title") or len(s["title"]) > 60: errs.append("タイトルが不正")
+    if not any((x.get("on_screen") or {}).get("headline") for x in sc): errs.append("画面表示が無い")
+    if sum(1 for x in sc if (x.get("visual") or {}).get("type") == "ai") > 3: errs.append("AI映像シーンが多すぎる")
+    return errs
+
+def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material: str, sources: list[dict], structure: str, tries: int = 3, character: dict | None = None) -> dict:
+    revise = ""
+    for _ in range(tries):
+        s, meta = llm.json(build_prompt(topic, genre, structure, target_sec, material, sources, revise, character), temperature=0.85)
+        errs = validate(s, target_sec)
+        if not errs: s["structure"] = structure; s["narration"] = "".join(x["narration"] for x in s["scenes"]); s["_provider"] = meta["provider"]; return s
+        revise = "前回の問題を直してください: " + " / ".join(errs)
+    raise HoldForReview("台本の品質条件を満たせませんでした", {"errors": errs})
+
+def check_similarity(db: Repo, genre_id: str, script: dict, topic: dict, project_id: str, limit: float) -> dict:
+    from .planner import _past
+    past = [p for p in _past(db, genre_id) if p["id"] != project_id]
+    sim = max_similarity({"title": script["title"], "text": script["narration"], "keywords": topic.get("keywords", []), "theme": None}, past)
+    if sim["score"] >= limit: raise HoldForReview("過去動画との類似度が高すぎます（別企画で再生成してください）", sim)
+    return sim

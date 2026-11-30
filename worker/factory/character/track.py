@@ -1,0 +1,113 @@
+"""キャラクタートラックの描画(RGBAフレーム列)。モデルデータ(model.json+画像)から独立した描画側。フレームは1080x1920上の「使用領域(viewport)」だけを出力し、ffmpegのoverlayで合成する。"""
+from __future__ import annotations
+import math
+from dataclasses import dataclass
+from pathlib import Path
+import numpy as np
+from PIL import Image
+from . import layout as L, lipsync, motion
+
+W, H = L.W, L.H
+
+class Puppet:
+    """モデルを読み込み、表示サイズに合わせて縮小して保持(毎フレームの重い処理を避ける)。"""
+    def __init__(self, model: dict, d: Path, work_h: int = 1100):
+        self.model = model; cw, ch = model["canvas"]; self.k = min(work_h / ch, 1.0); self.size = (max(int(cw * self.k), 1), max(int(ch * self.k), 1)); self.d = d
+        self.base = self._img(model["base"]); self.pivot = (model["pivot"][0] * self.k, model["pivot"][1] * self.k)
+        self.mouth = {s: self._patch(m) for s, m in model.get("mouths", {}).items() if m.get("file")}
+        self.eyes = [self._patch(e) for e in model.get("eyes_closed", [])]
+        self.expr = {n: self._patch(e) for n, e in model.get("expressions", {}).items()}
+        self.pose = {n: self._img(p["file"]) for n, p in model.get("poses", {}).items()}
+        self.parts = sorted([(p.get("z", 10), self._patch(p)) for p in model.get("parts", [])], key=lambda t: t[0])
+        self.static = model.get("meta", {}).get("fallback_level") == "static"
+
+    def _img(self, name: str) -> Image.Image:
+        im = Image.open(self.d / name).convert("RGBA"); return im.resize(self.size, Image.LANCZOS) if self.k < 1 else im
+    def _patch(self, spec: dict):
+        im = Image.open(self.d / spec["file"]).convert("RGBA"); b = spec["box"]; sc = float(spec.get("scale", 1.0)) or 1.0     # 管理画面で調整したサイズ(倍率)
+        w, h = max(int(im.width * self.k * sc), 1), max(int(im.height * self.k * sc), 1)
+        return (im.resize((w, h), Image.LANCZOS) if (self.k < 1 or sc != 1.0) else im, (int(b[0] * self.k), int(b[1] * self.k)))
+
+    @staticmethod
+    def _paste(dst: Image.Image, patch: tuple, alpha: float = 1.0):
+        im, (x, y) = patch
+        if alpha < 0.999: im = im.copy(); im.putalpha(im.getchannel("A").point(lambda v, a=alpha: int(v * a)))
+        dst.alpha_composite(im, (max(x, 0), max(y, 0))) if x >= 0 and y >= 0 and x + im.width <= dst.width and y + im.height <= dst.height else dst.paste(im, (x, y), im)
+
+    def compose(self, mouth_w: np.ndarray | None, blink: float, expr: str | None, pose: tuple | None) -> Image.Image:
+        f = self.base.copy()
+        if pose and pose[0] in self.pose and pose[1] > 0.02: f = Image.blend(f, self.pose[pose[0]], min(pose[1], 1.0))
+        if self.static: return f
+        if expr and expr in self.expr: self._paste(f, self.expr[expr])
+        if blink > 0.15 and self.eyes:
+            for e in self.eyes: self._paste(f, e, min(blink * 1.6, 1.0))
+        if mouth_w is not None:
+            for i, s in enumerate(lipsync.SHAPES):
+                w = float(mouth_w[i])
+                if w > 0.06 and s in self.mouth: self._paste(f, self.mouth[s], w)
+        for _, p in self.parts: self._paste(f, p)
+        return f
+
+@dataclass
+class SceneTL:
+    start: float; end: float; emotion: str = "neutral"; gesture: str = "idle"; layout: str = "left"; visible: bool = True; scale: float = 1.0
+
+def _affine(rot_deg: float, scale: float, pivot, dest):
+    """出力座標→入力座標のPIL affine係数。入力→出力: 平行移動(dest) ∘ 回転 ∘ 拡大 (pivot基準)。"""
+    th = math.radians(rot_deg); c, s = math.cos(th), math.sin(th); inv = 1 / scale
+    a, b, d_, e = c * inv, s * inv, -s * inv, c * inv
+    return (a, b, pivot[0] - (a * dest[0] + b * dest[1]), d_, e, pivot[1] - (d_ * dest[0] + e * dest[1]))
+
+class Track:
+    def __init__(self, puppet: Puppet, scenes: list[SceneTL], mouth_w: np.ndarray, fps: int, duration: float, seed: int = 1):
+        self.p, self.scenes, self.mw, self.fps, self.dur = puppet, scenes, mouth_w, fps, duration; self.n = int(round(duration * fps)); self.blinks = motion.blink_schedule(duration, seed)
+        self.target_h = {k: v["target_h"] for k, v in L.LAYOUTS.items()}; self.plan = [self._state(f) for f in range(self.n)]
+        rects = [r for r in (st["rect"] for st in self.plan) if r]
+        if rects:
+            x0 = max(int(min(r[0] for r in rects)) - 4, 0); y0 = max(int(min(r[1] for r in rects)) - 4, 0); x1 = min(int(max(r[2] for r in rects)) + 4, W); y1 = min(int(max(r[3] for r in rects)) + 4, H)
+            self.view = (x0, y0, x1 - x0 + (x1 - x0) % 2, y1 - y0 + (y1 - y0) % 2)
+        else: self.view = None
+
+    def _scene_at(self, t: float) -> tuple[int, SceneTL]:
+        for i, s in enumerate(self.scenes):
+            if s.start <= t < s.end: return i, s
+        return len(self.scenes) - 1, self.scenes[-1]
+
+    def _state(self, f: int) -> dict:
+        t = (f + 0.5) / self.fps; i, s = self._scene_at(t)
+        if not s.visible: return {"t": t, "visible": False, "rect": None, "scene": i}
+        prev_vis = i > 0 and self.scenes[i - 1].visible; next_vis = i + 1 < len(self.scenes) and self.scenes[i + 1].visible
+        m = motion.gesture(s.gesture, min(max((t - s.start - 0.25) / min(max(s.end - s.start - 0.3, 0.4), 1.6), 0), 1) if s.gesture != "idle" and t - s.start >= 0.25 and (t - s.start - 0.25) < 1.6 else -1, t) if s.gesture != "idle" and 0 <= (t - s.start - 0.25) < 1.6 else motion.idle(t)
+        alpha, ed, es = 1.0, 0.0, 1.0
+        if not prev_vis and t - s.start < 0.45: a = motion.enter((t - s.start) / 0.45); alpha, ed, es = a["alpha"], a["dy_frac"], a["scale"]
+        elif not next_vis and s.end - t < 0.35: a = motion.exit_(1 - (s.end - t) / 0.35); alpha, ed, es = a["alpha"], a["dy_frac"], a["scale"]
+        th = self.target_h[s.layout] * s.scale; sc = th / self.p.size[1] * m["scale"] * es; lay = L.LAYOUTS[s.layout]
+        cx = lay["cx"] + m["dx"]; by = lay["bottom"] + m["dy"] + ed * th
+        w, h = self.p.size; px, py = self.p.pivot
+        corners = [(-px, -py), (w - px, -py), (w - px, h - py), (-px, h - py)]; th_r = math.radians(m["rot"]); c, sn = math.cos(th_r), math.sin(th_r)
+        pts = [(cx + (x * c - y * sn) * sc, by + (x * sn + y * c) * sc) for x, y in corners]
+        rect = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+        return {"t": t, "visible": True, "rect": rect, "scene": i, "cx": cx, "by": by, "scale": sc, "rot": m["rot"], "alpha": alpha, "pose": (m["pose"], m["pose_alpha"]) if m["pose"] else None,
+                "expr": None if s.emotion in ("neutral",) else s.emotion, "entering": not prev_vis and t - s.start < 0.45, "exiting": not next_vis and s.end - t < 0.35}
+
+    def frames(self):
+        """viewport(x0,y0,w,h)サイズのRGBAフレームのバイト列を順に返す。キャラ非表示のフレームは透明。"""
+        if not self.view: return
+        vx, vy, vw, vh = self.view; blank = bytes(vw * vh * 4)
+        for f, st in enumerate(self.plan):
+            if not st["visible"]: yield blank; continue
+            sprite = self.p.compose(self.mw[f] if f < len(self.mw) else None, motion.blink_amount(self.blinks, st["t"]), st["expr"], st["pose"])
+            coef = _affine(st["rot"], st["scale"], self.p.pivot, (st["cx"] - vx, st["by"] - vy))
+            out = sprite.transform((vw, vh), Image.AFFINE, coef, resample=Image.BICUBIC)
+            if st["alpha"] < 0.999: out.putalpha(out.getchannel("A").point(lambda v, a=st["alpha"]: int(v * a)))
+            yield out.tobytes()
+
+def build_timeline(scenes_in: list[dict], durs: list[float], default_layout: str, canvas: tuple[int, int], cards: list[tuple | None], xf: float = 0.0) -> list[SceneTL]:
+    """scenes_in: 台本の scene(emotion/gesture/char_layout/char_visible/on_screen)。カード領域とのかぶりで縮小/非表示を決める。"""
+    t = 0.0; raw = []
+    for s, d in zip(scenes_in, durs): raw.append({"start": t, "end": t + d, "emotion": s.get("emotion"), "gesture": s.get("gesture"), "char_layout": s.get("char_layout"), "visible": s.get("char_visible", True), "on_screen": s.get("on_screen")}); t += d
+    planned = motion.plan_scenes(raw); out = []
+    for i, (p, card) in enumerate(zip(planned, cards)):
+        lay = L.pick_layout(p, default_layout, bool(card), i, len(planned)); res = L.resolve(lay, canvas, card)
+        out.append(SceneTL(p["start"], p["end"], p["emotion"], p["gesture"], lay, bool(p["visible"]) and res["visible"], res["scale"] or 1.0))
+    return out

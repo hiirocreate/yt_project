@@ -1,0 +1,57 @@
+"""VOICEVOX Engine (CPU, GitHub Actionsのserviceコンテナ) による日本語音声。文単位に合成して正確なタイミングを得る。
+商用利用条件・クレジットは話者ごとに異なる: genres.voice.credit に「VOICEVOX:話者名」を設定し、説明欄へ自動挿入する。"""
+from __future__ import annotations
+import io, re, wave
+from pathlib import Path
+from .http import Http
+from .reading import normalize
+
+def split_sentences(text: str) -> list[str]:
+    parts = re.split(r"(?<=[。！？!?])\s*", text.strip())
+    return [p.strip() for p in parts if p.strip()]
+
+class Voicevox:
+    def __init__(self, base: str, http: Http | None = None): self.base, self.http = base.rstrip("/"), http or Http()
+
+    def alive(self) -> bool:
+        try: self.http.request("GET", f"{self.base}/version", retries=0, timeout=5, service="voicevox"); return True
+        except Exception: return False
+
+    def synth_ex(self, text: str, v: dict) -> tuple[bytes, dict]:
+        """音声と、口パク用のクエリ(モーラ/音素タイミング)を返す。"""
+        sp = int(v.get("speaker", 3))
+        q = self.http.json("POST", f"{self.base}/audio_query", params={"text": text, "speaker": sp}, service="voicevox")
+        q.update({"speedScale": v.get("speed", 1.0), "pitchScale": v.get("pitch", 0.0), "intonationScale": v.get("intonation", 1.0), "volumeScale": v.get("volume", 1.0),
+                  "prePhonemeLength": 0.05, "postPhonemeLength": 0.1, "outputSamplingRate": 24000, "outputStereo": False})
+        wav = self.http.request("POST", f"{self.base}/synthesis", params={"speaker": sp}, json=q, service="voicevox", timeout=300).content
+        return wav, q
+
+    def synth(self, text: str, v: dict) -> bytes: return self.synth_ex(text, v)[0]
+
+def _wav_info(b: bytes) -> tuple[int, int, bytes]:
+    with wave.open(io.BytesIO(b)) as w: return w.getframerate(), w.getsampwidth(), w.readframes(w.getnframes())
+
+def build_narration(engine: Voicevox, narration: str, voice: dict, dest: Path, dictionary: dict[str, str] | None = None, lead: float = 0.3, tail: float = 0.8) -> dict:
+    """文ごとに合成 → 間(pause)を挟んで連結 → wav保存。戻り値: 各文の開始/長さ。"""
+    sents = split_sentences(narration); pause = float(voice.get("pause", 0.35)); timings = []; pcm = b""; rate = 24000; width = 2; t = lead
+    events: list[dict] = []
+    for s in sents:
+        if hasattr(engine, "synth_ex"): wav, q = engine.synth_ex(normalize(s, dictionary), voice)
+        else: wav, q = engine.synth(normalize(s, dictionary), voice), None
+        rate, width, frames = _wav_info(wav)
+        dur = len(frames) / (rate * width); timings.append({"text": s, "start": round(t, 3), "dur": round(dur, 3)})
+        if q: events += _mora_events(q, float(voice.get("speed", 1.0)), t)
+        gap = b"\x00" * int(rate * pause) * width; pcm += frames + gap; t += dur + pause
+    pcm = b"\x00" * int(rate * lead) * width + pcm + b"\x00" * int(rate * tail) * width; t += tail
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(dest), "wb") as w: w.setnchannels(1); w.setsampwidth(width); w.setframerate(rate); w.writeframes(pcm)
+    return {"path": dest, "duration": round(t, 3), "sentences": timings, "mouth_events": events}
+
+def _mora_events(q: dict, speed: float, offset: float) -> list[dict]:
+    """audio_queryのアクセント句→口形イベント(絶対時刻)。音素情報が無い場合は空(呼び出し側が音量から簡易口パクに切替)。"""
+    from .character.lipsync import moras_to_events
+    moras = []
+    for ap in q.get("accent_phrases", []):
+        moras += ap.get("moras", [])
+        if ap.get("pause_mora"): moras.append({"pause": True, "vowel": "pau", "vowel_length": ap["pause_mora"].get("vowel_length", 0)})
+    return moras_to_events(moras, speed, offset, float(q.get("prePhonemeLength", 0)))

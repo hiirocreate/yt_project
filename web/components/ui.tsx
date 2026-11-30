@@ -1,0 +1,31 @@
+"use client";
+import { useRouter } from "next/navigation";
+import { useState, type ReactNode } from "react";
+import { badge } from "@/lib/labels";
+
+export async function api(url: string, method: string, body?: unknown): Promise<{ ok: boolean; data: any }> {
+  try { const r = await fetch(url, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }); return { ok: r.ok, data: await r.json().catch(() => ({})) }; }
+  catch { return { ok: false, data: { error: "network" } }; }
+}
+const friendly = (d: any) => d?.message || (d?.error === "network" ? "通信できませんでした。電波の良い場所でもう一度お試しください。" : "実行できませんでした。もう一度お試しください。");
+
+export function Badge({ s, label }: { s: string; label?: string }) { return <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs ${badge(s)}`}>{label ?? s}</span>; }
+
+/** 押すとAPIを呼び、成功したら画面を更新。失敗は平易な文で表示。 */
+export function ActionButton({ url, method = "POST", body, label, done, danger, acc, confirm: ask }: { url: string; method?: string; body?: unknown; label: ReactNode; done?: string; danger?: boolean; acc?: boolean; confirm?: string }) {
+  const r = useRouter(); const [busy, setBusy] = useState(false); const [msg, setMsg] = useState("");
+  return <span className="inline-flex flex-col gap-1">
+    <button disabled={busy} className={`btn ${danger ? "btn-danger" : acc ? "btn-acc" : ""} disabled:opacity-50`} onClick={async () => {
+      if (ask && !confirm(ask)) return; setBusy(true); setMsg(""); const x = await api(url, method, body); setBusy(false);
+      if (x.ok) { setMsg(done ?? ""); r.refresh(); } else setMsg(friendly(x.data)); }}>{busy ? "処理中…" : label}</button>
+    {msg && <span role="status" className={`text-xs ${msg === done ? "text-emerald-300" : "text-amber-300"}`}>{msg}</span>}</span>;
+}
+
+export function Section({ title, children, right }: { title: string; children: ReactNode; right?: ReactNode }) {
+  return <section className="mb-6"><div className="flex items-center justify-between mb-2"><h2 className="font-bold">{title}</h2>{right}</div>{children}</section>;
+}
+export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) { return <label className="block"><span className="lbl">{label}</span>{children}{hint && <span className="text-xs text-slate-500">{hint}</span>}</label>; }
+
+export function Bar({ value, max, warn = 0.8 }: { value: number; max: number; warn?: number }) {
+  const p = max > 0 ? Math.min(value / max, 1) : 0; return <div className="h-2.5 rounded-full bg-slate-800 overflow-hidden" role="progressbar" aria-valuenow={Math.round(p * 100)} aria-valuemin={0} aria-valuemax={100}><div className={`h-full ${p >= 1 ? "bg-rose-500" : p >= warn ? "bg-amber-400" : "bg-emerald-400"}`} style={{ width: `${p * 100}%` }} /></div>;
+}

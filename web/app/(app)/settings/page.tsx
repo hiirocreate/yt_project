@@ -1,0 +1,19 @@
+import { supabaseServer } from "@/lib/supabase/server";
+import { Badge, Section } from "@/components/ui";
+import { SettingsForm, ChannelRow } from "@/components/SettingsForm";
+import { fmtDate } from "@/lib/labels";
+
+export default async function Settings({ searchParams }: { searchParams: Promise<{ connected?: string; error?: string }> }) {
+  const q = await searchParams; const sb = await supabaseServer();
+  const [{ data: set }, { data: chans }, { data: genres }, { data: drive }, { data: jobs }] = await Promise.all([sb.from("system_settings").select("key,value"), sb.from("channels").select("id,platform,display_name,status,genre_id,auto_publish,api_audited,tiktok_mode,archived_at,token_expires_at").is("archived_at", null).order("created_at"),
+    sb.from("genres").select("id,name").is("archived_at", null), sb.from("system_settings").select("value").eq("key", "drive_auth").maybeSingle(), sb.from("video_jobs").select("updated_at,status").eq("status", "SUCCESS").order("updated_at", { ascending: false }).limit(1)]);
+  const s = Object.fromEntries((set ?? []).map((x) => [x.key, x.value])) as Record<string, any>; const err: Record<string, string> = { state: "認証の確認に失敗しました。もう一度お試しください。", denied: "接続がキャンセルされました。", exchange: "接続に失敗しました。", norefresh: "更新用トークンが取得できませんでした。Googleアカウントの「アクセス権」でこのアプリを削除してから再接続してください。", nochannel: "YouTubeチャンネルが見つかりませんでした。", login: "ログインし直してください。" };
+  return <div><h1 className="text-xl font-bold mb-4">設定</h1>
+    {q.connected && <p role="status" className="card p-3 mb-4 text-emerald-300 text-sm">接続しました（{q.connected}）。</p>}{q.error && <p role="alert" className="card p-3 mb-4 text-amber-300 text-sm">{err[q.error] ?? "接続できませんでした。"}</p>}
+    <Section title="外部サービスの接続"><div className="space-y-2">
+      <div className="card p-3 flex items-center justify-between gap-2"><div><div className="font-medium">Google Drive（保存先）</div><div className="text-xs text-slate-400">{drive ? "接続済み" : "未接続"}。ルートフォルダ「ShortVideoFactory」を自動作成します。</div></div><a className="btn btn-acc" href="/api/oauth/google/start?purpose=drive">{drive ? "再接続" : "接続"}</a></div>
+      {(genres ?? []).map((g) => <div key={g.id} className="card p-3 space-y-2"><div className="font-medium">{g.name} の投稿先</div><div className="flex flex-wrap gap-2"><a className="btn" href={`/api/oauth/google/start?purpose=youtube&genre=${g.id}`}>YouTubeを接続</a><a className="btn" href={`/api/oauth/tiktok/start?genre=${g.id}`}>TikTokを接続</a></div>
+        {(chans ?? []).filter((c) => c.genre_id === g.id).map((c) => <ChannelRow key={c.id} c={c} />)}</div>)}</div></Section>
+    <Section title="動作設定"><SettingsForm init={s} /></Section>
+    <Section title="ワーカーの状態"><div className="card p-3 text-sm">最後に成功した処理: {fmtDate(jobs?.[0]?.updated_at)} <Badge s={jobs?.[0] && Date.now() - Date.parse(jobs[0].updated_at) < 36 * 3600e3 ? "connected" : "hold"} label={jobs?.[0] ? "稼働中" : "未実行"} /><p className="text-xs text-slate-500 mt-1">処理はGitHub Actionsで動きます。止まっている場合はGitHubの「Actions」タブを確認してください。</p></div></Section></div>;
+}

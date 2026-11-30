@@ -1,0 +1,126 @@
+"""Drive保存の仕上げ + 投稿ジョブ生成 + YouTube投稿 + TikTok受信箱転送/状態確認 + 日次レポート。"""
+from __future__ import annotations
+import datetime as dt, json, shutil
+from pathlib import Path
+from . import budget, licensing, metadata as md
+from .config import JST
+from .context import Ctx
+from .crypto import decrypt_json, encrypt_json
+from .errors import AuthExpired, HoldForReview, PermanentError
+from .publish_tiktok import signed_pull_url
+from .stages import genre_dir, set_project, _latest_script, _file
+
+def log(db, pj_id, event, **detail): db.insert("publishing_logs", {"publishing_job_id": pj_id, "event": event, "detail": detail})
+
+# ---------------------------------------------------------------- drive_upload (script/metadata/reports) + 投稿キュー登録
+def h_drive_upload(ctx: Ctx, job: dict) -> dict:
+    db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = db.get("genres", p["genre_id"]); sc = _latest_script(db, pid)
+    ctx.drive.ensure_space(50 * 1024 * 1024, db.setting("storage")["min_free_gb"]); folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid); work = ctx.tmp(f"up_{pid}")
+    chrow = db.get("characters", p["character_id"]) if p["character_id"] else None
+    voice_credit = ((chrow["voice"] or {}).get("credit") if chrow else None) or (g.get("voice") or {}).get("credit", "")
+    char_credits = [r["credit_text"] for r in db.q("select credit_text from character_rights where character_id=%s and credit_text is not null and credit_text <> ''", [p["character_id"]])] if chrow else []
+    asset_rows = db.q("""select l.attribution_required, l.credit_text from asset_usages u join asset_licenses l on l.asset_id=u.asset_id where u.project_id=%s""", [pid])
+    meta = md.build({"title": sc["title"], "caption": sc["captions"], "hook": sc["hook"], "hashtags": sc["hashtags"]}, g, sc["sources"], voice_credit, licensing.credit_lines(asset_rows) + char_credits, bool(p["contains_ai"]))
+    for plat, m in meta.items():
+        db.q("""insert into metadata(project_id,platform,title,caption,description,hashtags,credits) values(%s,%s,%s,%s,%s,%s,%s)
+                on conflict (project_id,platform) do update set title=excluded.title,caption=excluded.caption,description=excluded.description,hashtags=excluded.hashtags,credits=excluded.credits""",
+               [pid, plat, m["title"], m["caption"], m["description"], m["hashtags"], m["credits"]])
+    files = {"script.json": ("Script", {"title": sc["title"], "hook": sc["hook"], "narration": sc["narration"], "scenes": sc["scenes"], "sources": sc["sources"], "facts": sc["facts"], "similarity": sc["similarity"], "structure": sc["structure"]}),
+             "metadata.json": ("Metadata", meta),
+             "report.json": ("Reports", {"quality": db.q("select version,passed,checks,summary from quality_reports where project_id=%s order by created_at desc limit 1", [pid]),
+                                          "ai_usage": db.q("select kind,model,units,cost_usd,resolution,category from ai_usage_logs where project_id=%s", [pid])})}
+    for name, (sub, obj) in files.items():
+        f = work / name; f.write_text(json.dumps(obj, ensure_ascii=False, indent=2, default=str), encoding="utf-8"); up = ctx.drive.upload(f, folders[sub], name, "application/json")
+        db.insert("generated_files", {"project_id": pid, "kind": name.split(".")[0], "name": name, "drive_file_id": up["id"], "sha256": up["sha256"], "size_bytes": up["size"]})
+    shutil.rmtree(work, ignore_errors=True)
+    # 投稿待ちキューへ登録（媒体別・アカウント別）
+    auto = db.setting("automation"); chans = db.q("select * from channels where genre_id=%s and archived_at is null and status in ('connected','expiring')", [g["id"]]); made = []
+    taken = {r["scheduled_at"] for r in db.q("select scheduled_at from publishing_jobs where scheduled_at is not null and status not in ('failed')")}
+    slots = md.schedule_times(g["post_times"], int(auto["publish_per_day"]), taken, ctx.now().astimezone(JST))
+    for ch in chans:
+        if not slots: break
+        when = slots.pop(0); key = f"{ch['platform']}:{ch['id']}:{pid}"
+        pj = db.one("select * from publishing_jobs where idempotency_key=%s", [key]) or db.insert("publishing_jobs", {"project_id": pid, "channel_id": ch["id"], "platform": ch["platform"], "status": "queued", "scheduled_at": when, "idempotency_key": key})
+        lead = dt.timedelta(minutes=30) if ch["platform"] == "tiktok" else dt.timedelta(minutes=0)      # TikTokは枠の30分前に受信箱へ転送
+        db.enqueue("publish_youtube" if ch["platform"] == "youtube" else "tiktok_upload", pid, {"publishing_job_id": str(pj["id"])}, idem=f"publish:{pj['id']}", run_after=when - lead); made.append(str(pj["id"]))
+    set_project(db, pid, status="ready", stage=None)
+    return {"publishing_jobs": made, "note": "" if chans else "接続済みの投稿先アカウントがありません（管理画面から接続してください）"}
+
+# ---------------------------------------------------------------- YouTube
+def _channel_creds(ctx: Ctx, ch: dict) -> dict:
+    if not ch.get("token_enc"): raise AuthExpired(ch["platform"])
+    return decrypt_json(ch["token_enc"], ctx.env.token_key)
+
+def _mark_auth(ctx: Ctx, ch: dict, pj: dict):
+    ctx.db.update("channels", ch["id"], {"status": "expired"}); ctx.db.update("publishing_jobs", pj["id"], {"status": "needs_human", "error": "認証が切れています"})
+
+def h_publish_youtube(ctx: Ctx, job: dict) -> dict:
+    db = ctx.db; pj = db.get("publishing_jobs", job["payload"]["publishing_job_id"]); p = db.get("video_projects", pj["project_id"]); ch = db.get("channels", pj["channel_id"]); auto = db.setting("automation")
+    if pj["status"] == "published": return {"skipped": "already published"}            # 二重投稿防止（冪等）
+    if auto.get("paused"): raise HoldForReview("自動処理が一時停止中です")
+    if not (ch["auto_publish"] and auto.get("auto_publish_youtube", True)):
+        db.update("publishing_jobs", pj["id"], {"status": "needs_human"}); raise HoldForReview("自動投稿がOFFのため、管理画面で承認してください", {"publishing_job_id": str(pj["id"])})
+    today = ctx.now().astimezone(JST).date().isoformat()
+    n = db.one("select count(*) c from publishing_jobs where platform='youtube' and status='published' and (published_at at time zone 'Asia/Tokyo')::date = %s::date", [today])["c"]
+    if n >= min(int(auto["publish_per_day"]) * max(db.one("select count(*) c from channels where platform='youtube' and archived_at is null")["c"], 1), 90):
+        db.update("publishing_jobs", pj["id"], {"status": "retry"}); db.enqueue("publish_youtube", str(p["id"]), job["payload"], idem=f"publish:{pj['id']}:next:{today}", run_after=ctx.now() + dt.timedelta(hours=12)); return {"deferred": "daily limit"}
+    creds = _channel_creds(ctx, ch); yt = ctx.youtube_factory(creds["refresh_token"]); meta = db.one("select * from metadata where project_id=%s and platform='youtube'", [p["id"]])
+    work = ctx.tmp(f"yt_{pj['id']}"); video = ctx.drive.download(p["final_drive_file_id"], work / "v.mp4"); db.update("publishing_jobs", pj["id"], {"status": "publishing", "attempts": pj["attempts"] + 1})
+    vis = auto.get("youtube_visibility", "private") if ch["api_audited"] else "private"      # 未監査プロジェクトは非公開固定
+    try:
+        res = yt.upload(video, meta, bool(p["contains_ai"]), vis, None)
+    except AuthExpired: _mark_auth(ctx, ch, pj); raise
+    db.update("publishing_jobs", pj["id"], {"status": "published", "external_id": res["id"], "external_url": res["url"], "published_at": ctx.now(), "error": None}); log(db, pj["id"], "published", **res, visibility=vis)
+    if p["thumbnail_drive_file_id"]:
+        try: ctx.drive.download(p["thumbnail_drive_file_id"], work / "t.jpg"); yt.set_thumbnail(res["id"], work / "t.jpg")
+        except Exception: pass
+    set_project(db, p["id"], status="published"); shutil.rmtree(work, ignore_errors=True); return {"video_id": res["id"], "visibility": vis}
+
+# ---------------------------------------------------------------- TikTok
+def h_tiktok_upload(ctx: Ctx, job: dict) -> dict:
+    db = ctx.db; pj = db.get("publishing_jobs", job["payload"]["publishing_job_id"]); p = db.get("video_projects", pj["project_id"]); ch = db.get("channels", pj["channel_id"])
+    if pj["status"] in ("tiktok_confirm_wait", "tiktok_post_wait", "published", "tiktok_transferring") and pj["tiktok_publish_id"]: return {"skipped": "already transferred"}
+    if db.setting("automation").get("paused"): raise HoldForReview("自動処理が一時停止中です")
+    creds = _channel_creds(ctx, ch); tt = ctx.tiktok_factory(creds["refresh_token"]); meta = db.one("select * from metadata where project_id=%s and platform='tiktok'", [p["id"]])
+    db.update("publishing_jobs", pj["id"], {"status": "api_transfer_wait", "attempts": pj["attempts"] + 1}); work = ctx.tmp(f"tt_{pj['id']}")
+    try:
+        if ch["tiktok_mode"] == "direct" and ch["api_audited"] and job["payload"].get("consent"):
+            info = tt.creator_info(); video = ctx.drive.download(p["final_drive_file_id"], work / "v.mp4")
+            publish_id = tt.direct_post(video, meta["caption"], job["payload"].get("privacy", "SELF_ONLY"), bool(p["contains_ai"]), True, True, info.get("privacy_level_options", []))
+        elif ctx.env.pull_base_url and ctx.env.pull_secret:                     # PULL_FROM_URL（検証済みドメイン+期限付き署名URL）
+            publish_id = tt.upload_inbox(pull_url=signed_pull_url(ctx.env.pull_base_url, ctx.env.pull_secret, p["final_drive_file_id"]))
+        else:                                                                   # FILE_UPLOAD: クラウドからTikTokへ直接転送（端末に保存しない）
+            publish_id = tt.upload_inbox(path=ctx.drive.download(p["final_drive_file_id"], work / "v.mp4"))
+    except AuthExpired: _mark_auth(ctx, ch, pj); raise
+    finally: shutil.rmtree(work, ignore_errors=True)
+    if tt.new_refresh: db.update("channels", ch["id"], {"token_enc": encrypt_json({**creds, "refresh_token": tt.new_refresh}, ctx.env.token_key)})
+    db.update("publishing_jobs", pj["id"], {"status": "tiktok_transferring", "tiktok_publish_id": publish_id, "error": None}); log(db, pj["id"], "tiktok_transfer_started", publish_id=publish_id)
+    db.enqueue("tiktok_status", str(p["id"]), {"publishing_job_id": str(pj["id"]), "n": 0}, idem=f"tiktok_status:{pj['id']}:0", run_after=ctx.now() + dt.timedelta(minutes=3))
+    return {"publish_id": publish_id}
+
+def h_tiktok_status(ctx: Ctx, job: dict) -> dict:
+    """「投稿済み」にするのはTikTok側がPUBLISH_COMPLETEを返した時だけ。それまでは確定待ちとして管理画面に表示。"""
+    db = ctx.db; pj = db.get("publishing_jobs", job["payload"]["publishing_job_id"]); ch = db.get("channels", pj["channel_id"]); n = int(job["payload"].get("n", 0))
+    if pj["status"] == "published": return {"state": "published"}
+    tt = ctx.tiktok_factory(_channel_creds(ctx, ch)["refresh_token"]); st = tt.status(pj["tiktok_publish_id"])
+    patch: dict = {"status": st["state"]}
+    if st["state"] == "published":
+        patch |= {"external_id": st["post_id"], "published_at": ctx.now(), "external_url": f"https://www.tiktok.com/@/video/{st['post_id']}" if st["post_id"] else None}; set_project(db, pj["project_id"], status="published")
+    elif st["state"] == "failed": patch |= {"error": f"TikTok側で失敗: {st['fail_reason']}"}
+    db.update("publishing_jobs", pj["id"], patch); log(db, pj["id"], "tiktok_status", **st)
+    if st["state"] in ("tiktok_transferring", "tiktok_confirm_wait"):
+        if n >= 96:                                                              # 約2日間確定されなければ人間確認へ
+            db.update("publishing_jobs", pj["id"], {"status": "needs_human", "error": "TikTokアプリでの投稿確定が行われていません"}); return {"state": "stale"}
+        db.enqueue("tiktok_status", str(pj["project_id"]), {"publishing_job_id": str(pj["id"]), "n": n + 1}, idem=f"tiktok_status:{pj['id']}:{n + 1}", run_after=ctx.now() + dt.timedelta(minutes=30 if st["state"] == "tiktok_confirm_wait" else 5))
+    return {"state": st["state"]}
+
+# ---------------------------------------------------------------- report
+def h_report(ctx: Ctx, job: dict) -> dict:
+    db = ctx.db; b = budget.status(db); month = b["month"]; q = ctx.drive.quota()
+    per = db.q("select g.name, count(*) filter (where p.status in ('ready','published')) done, count(*) filter (where p.status='hold') hold, max(g.monthly_target) target from video_projects p join genres g on g.id=p.genre_id where p.month=%s group by g.name", [month])
+    pending = db.q("select platform,status,count(*) c from publishing_jobs where status not in ('published') group by 1,2")
+    lines = [f"# 日次レポート {ctx.now().astimezone(JST):%Y-%m-%d}", f"AI予算: ${b['spent']:.2f} / ${b['limit']:.2f} (残 ${b['remaining']:.2f})", f"Drive: {q['used']/1e9:.2f}GB / {('%.1fGB' % (q['limit']/1e9)) if q['limit'] else '無制限'}", ""]
+    lines += [f"- {r['name']}: 完成 {r['done']} / 目標 {r['target']}（保留 {r['hold']}）" for r in per] + ["", "## 投稿待ち"] + [f"- {r['platform']} {r['status']}: {r['c']}" for r in pending]
+    work = ctx.tmp("report"); f = work / f"report_{ctx.now().astimezone(JST):%Y%m%d}.md"; f.write_text("\n".join(lines), encoding="utf-8")
+    ctx.drive.upload(f, ctx.drive.ensure_path("05_Reports"), f.name, "text/markdown"); shutil.rmtree(work, ignore_errors=True)
+    db.set_setting("last_report", {"at": str(ctx.now()), "budget": b, "drive": q}); return {"lines": len(lines)}

@@ -1,0 +1,67 @@
+"""TikTok Content Posting API (公式のみ)。 https://developers.tiktok.com/doc/content-posting-api-reference-upload-video
+既定=Upload API(inbox): クラウド(ワーカー)からTikTokへ直接転送し、ユーザーはTikTokアプリで投稿を確定する（動画を端末に保存しない）。
+- FILE_UPLOAD: ワーカーがDriveから取得しTikTokへ転送（ドメイン認証不要）。
+- PULL_FROM_URL: 自社の検証済みドメイン+有効期限付き署名URLをTikTokが取得（設定時のみ）。
+Direct Post は api_audited=true かつ明示的なユーザー同意(consent)がある場合のみ。未審査状態での公開投稿は実行しない。"""
+from __future__ import annotations
+import hashlib, hmac, time
+from pathlib import Path
+from .http import Http
+from .errors import AuthExpired, FactoryError, HoldForReview
+
+BASE = "https://open.tiktokapis.com/v2"
+MAX_SINGLE = 64 * 1024 * 1024
+STATUS_MAP = {"PROCESSING_UPLOAD": "tiktok_transferring", "PROCESSING_DOWNLOAD": "tiktok_transferring", "SEND_TO_USER_INBOX": "tiktok_confirm_wait", "PUBLISH_COMPLETE": "published", "FAILED": "failed"}
+
+def signed_pull_url(base_url: str, secret: str, file_id: str, ttl: int = 3600, now: float | None = None) -> str:
+    """PULL_FROM_URL用の期限付き署名URL。Driveの共有URLを直接渡さない（自社ドメイン経由でストリーム）。"""
+    exp = int((now or time.time()) + ttl); sig = hmac.new(secret.encode(), f"{file_id}.{exp}".encode(), hashlib.sha256).hexdigest()
+    return f"{base_url.rstrip('/')}/api/pull/{file_id}.mp4?exp={exp}&sig={sig}"
+
+class TikTok:
+    def __init__(self, client_key: str, client_secret: str, refresh_token: str, http: Http | None = None):
+        self.ck, self.cs, self.refresh, self.http = client_key, client_secret, refresh_token, http or Http(); self._t: str | None = None; self.new_refresh: str | None = None
+
+    def _token(self) -> str:
+        if self._t: return self._t
+        try:
+            r = self.http.json("POST", f"{BASE}/oauth/token/", data={"client_key": self.ck, "client_secret": self.cs, "grant_type": "refresh_token", "refresh_token": self.refresh}, service="tiktok-auth")
+        except FactoryError as e: raise AuthExpired("TikTok") from e
+        if "access_token" not in r: raise AuthExpired("TikTok")
+        self._t = r["access_token"]; self.new_refresh = r.get("refresh_token"); return self._t
+
+    def _h(self) -> dict: return {"Authorization": f"Bearer {self._token()}", "Content-Type": "application/json; charset=UTF-8"}
+
+    def creator_info(self) -> dict:
+        return self.http.json("POST", f"{BASE}/post/publish/creator_info/query/", headers=self._h(), service="tiktok")["data"]
+
+    def _put(self, url: str, path: Path):
+        size = path.stat().st_size
+        self.http.request("PUT", url, data=path.read_bytes(), service="tiktok", timeout=600, ok=(200, 201, 206),
+                          headers={"Content-Type": "video/mp4", "Content-Length": str(size), "Content-Range": f"bytes 0-{size - 1}/{size}"})
+
+    def upload_inbox(self, path: Path | None = None, pull_url: str | None = None) -> str:
+        """動画をTikTokの受信箱へ転送し publish_id を返す。投稿確定はTikTokアプリ側（ユーザー操作）。"""
+        if pull_url: src = {"source": "PULL_FROM_URL", "video_url": pull_url}
+        else:
+            size = path.stat().st_size
+            if size > MAX_SINGLE: raise HoldForReview("動画が大きすぎます（64MB超）。圧縮設定を見直してください", {"size": size})
+            src = {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": size, "total_chunk_count": 1}
+        d = self.http.json("POST", f"{BASE}/post/publish/inbox/video/init/", headers=self._h(), json={"source_info": src}, service="tiktok")["data"]
+        if not pull_url: self._put(d["upload_url"], path)
+        return d["publish_id"]
+
+    def direct_post(self, path: Path, title: str, privacy: str, is_aigc: bool, consent: bool, audited: bool, creator_options: list[str]) -> str:
+        if not audited: raise HoldForReview("TikTokのAPI審査が未完了のため、Direct Postは実行できません（受信箱への転送を使用してください）")
+        if not consent: raise HoldForReview("投稿内容へのユーザー同意が必要です")
+        if privacy not in creator_options: raise HoldForReview("選択した公開範囲は現在のアカウントでは利用できません", {"options": creator_options})
+        size = path.stat().st_size
+        d = self.http.json("POST", f"{BASE}/post/publish/video/init/", headers=self._h(), service="tiktok", json={
+            "post_info": {"title": title[:2200], "privacy_level": privacy, "disable_duet": False, "disable_comment": False, "disable_stitch": False, "is_aigc": is_aigc},
+            "source_info": {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": size, "total_chunk_count": 1}})["data"]
+        self._put(d["upload_url"], path); return d["publish_id"]
+
+    def status(self, publish_id: str) -> dict:
+        d = self.http.json("POST", f"{BASE}/post/publish/status/fetch/", headers=self._h(), json={"publish_id": publish_id}, service="tiktok")["data"]
+        ids = d.get("publicaly_available_post_id") or d.get("publicly_available_post_id") or []   # 公式ドキュメント上のスペル(publicaly)に対応
+        return {"state": STATUS_MAP.get(d.get("status"), "tiktok_transferring"), "raw": d.get("status"), "post_id": str(ids[0]) if ids else None, "fail_reason": d.get("fail_reason")}

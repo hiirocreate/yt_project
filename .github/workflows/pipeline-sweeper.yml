@@ -1,0 +1,28 @@
+name: pipeline-sweeper
+# 1時間ごとに未処理ジョブを確認し、必要な工程のワークフローだけを起動する(無駄な実行時間を使わない)。
+# 通常は各工程の完了時に次工程が自動起動されるため、これは取りこぼし・予約投稿(時刻到来)・再試行のための保険。
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7 * * * *'
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: svf-sweeper
+  cancel-in-progress: false
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 未処理ジョブの確認と起動
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          kinds=$(psql "$DATABASE_URL" -tAc "select distinct kind from video_jobs where status in ('PENDING','RETRYING') and run_after <= now()") || exit 1
+          declare -A WF=( [script]=script-generation.yml [assets]=video-generation.yml [voice]=voice-generation.yml [render]=video-rendering.yml [qc]=quality-check.yml [drive_upload]=drive-upload.yml \
+            [publish_youtube]=youtube-publish.yml [tiktok_upload]=tiktok-upload.yml [tiktok_status]=tiktok-upload.yml [character_model]=character-model.yml [character_preview]=character-model.yml [plan]=daily-planning.yml )
+          for k in $kinds; do echo "$k"; done | while read -r k; do w="${WF[$k]:-}"; [ -n "$w" ] && echo "$w"; done | sort -u | while read -r w; do echo "dispatch $w"; gh workflow run "$w" --repo "$GITHUB_REPOSITORY" || true; done
+          echo "pending kinds: $(echo $kinds | tr '\n' ' ')"

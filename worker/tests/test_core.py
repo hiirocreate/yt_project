@@ -1,0 +1,73 @@
+import datetime as dt, pytest
+from factory import budget, reading, similarity, subtitles, licensing, metadata, factcheck
+from factory.crypto import encrypt_json, decrypt_json
+from factory.errors import BudgetExceeded, HoldForReview
+import base64, os
+
+def test_migration_applies_and_seeds(db):
+    assert {g["slug"] for g in db.where("genres")} == {"genre-a", "genre-b"}
+    assert db.setting("ai_budget")["base"] == 16.8 and db.setting("ai_video")["model"] == "gemini-omni-1.2-flash"
+    assert db.one("select count(*) c from information_schema.tables where table_schema='public'")["c"] == 24   # 仕様の20テーブル + キャラクター4テーブル
+
+def test_job_idempotency_and_claim(db):
+    a = db.enqueue("plan", None, {}, idem="k1"); b = db.enqueue("plan", None, {}, idem="k1")
+    assert a["id"] == b["id"]
+    j = db.claim(["plan"], "w1"); assert j["status"] == "RUNNING" and j["attempts"] == 1
+    assert db.claim(["plan"], "w2") is None                      # 二重取得しない
+    db.fail_job(j, "boom", True); assert db.get("video_jobs", j["id"])["status"] == "RETRYING"
+
+def test_budget_enforced_before_api_call(db):
+    ai = db.setting("ai_video"); cost = budget.video_cost(ai, 8, "720p"); assert cost == 0.56
+    for _ in range(30): budget.reserve(db, cost, "base")           # 30本×$0.56 = $16.80 ちょうど
+    with pytest.raises(BudgetExceeded): budget.reserve(db, cost, "base")
+    assert budget.affordable_seconds(db, ai, 8) == 0
+    assert budget.status(db)["remaining"] > 3 - 1e-6              # regen+reserve枠は残る
+
+def test_total_cap_is_20(db):
+    budget.reserve(db, 16.8, "base"); budget.reserve(db, 1.2, "regen"); budget.reserve(db, 2.0, "reserve")
+    with pytest.raises(BudgetExceeded): budget.reserve(db, 0.01, "reserve")
+    assert budget.status(db)["remaining"] == 0
+
+def test_budget_reconcile_blocks_when_invoice_higher(db):
+    budget.ensure_month(db); budget.commit(db, budget.ensure_month(db), "base", 0, 10.0)
+    r = budget.reconcile(db, 18.0); assert r["adjustment"] == 8.0
+    with pytest.raises(BudgetExceeded): budget.reserve(db, 3.0, "base")     # 請求額ベースだと残り$2
+    budget.reserve(db, 1.5, "base")
+
+def test_affordable_seconds_scales_down(db):
+    ai = db.setting("ai_video"); m = budget.ensure_month(db); budget.commit(db, m, "base", 0, 16.0)
+    assert budget.affordable_seconds(db, ai, 8) == 8 - 0 if 0.8 / 0.07 >= 8 else True
+    assert budget.affordable_seconds(db, ai, 15) == 11.0                 # 残$0.8 → 11秒まで
+    budget.commit(db, m, "base", 0, 0.7); assert budget.affordable_seconds(db, ai, 8) == 0   # 3秒(0.21)未満の余地
+
+def test_reading_and_subtitles():
+    assert reading.normalize("高さは3776mです") == "高さは三千七百七十六メートルです"
+    lines = subtitles.split_caption_lines("日本で一番高い山として知られています。"); assert all(len(l) <= 16 for l in lines)
+    ass = subtitles.to_ass(subtitles.timeline([{"text": "富士山は日本一の山です。", "start": 0.3, "dur": 2.0}]), "pop", ["日本一"]); assert "\\kf" in ass and "日本一" in ass
+
+def test_similarity_blocks_dupes():
+    s = similarity.max_similarity({"title": "富士山の高さの秘密", "text": "", "keywords": ["富士山"], "theme": None}, [{"id": "1", "title": "富士山の高さの秘密とは", "text": "", "keywords": ["富士山"], "theme": None}])
+    assert s["score"] > 0.55 and s["against"] == "1"
+
+def test_factcheck_flags_fabricated_numbers_and_missing_sources():
+    sc = {"scenes": [{"narration": "利用者の87%が満足しています。標高は3776メートル。", "on_screen": {}}]}
+    assert factcheck.unverified_numbers(sc, "標高は3776メートル", {"title": "", "angle": ""}) == ["87"]
+    class L:
+        def json(self, *a, **k): return {"claims": []}, {}
+    with pytest.raises(HoldForReview): factcheck.check(L(), sc, "", [], {"title": ""}, {"source_policy": {"requires_sources": True}})
+    with pytest.raises(HoldForReview): factcheck.check(L(), sc, "標高は3776メートル", [{"url": "https://www.gsi.go.jp/x", "rank": "gov", "title": "t"}], {"title": "", "angle": ""}, {})
+
+def test_license_gate():
+    ok = {"commercial_ok": True, "youtube_ok": True, "tiktok_ok": True, "expires_at": None}
+    assert licensing.usable(ok)[0]
+    assert not licensing.usable({**ok, "tiktok_ok": None})[0]                      # 未確認は使用不可
+    assert not licensing.usable({**ok, "expires_at": dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)})[0]
+    assert not licensing.usable(None)[0]
+
+def test_schedule_respects_per_day():
+    now = dt.datetime(2026, 12, 1, 8, 0, tzinfo=metadata.JST); s = metadata.schedule_times(["12:00", "19:00", "21:00"], 2, set(), now, days=2)
+    assert len(s) == 4 and s[0].hour == 12 and s[1].hour == 19
+
+def test_token_crypto_roundtrip():
+    k = base64.b64encode(os.urandom(32)).decode(); blob = encrypt_json({"refresh_token": "abc"}, k)
+    assert "abc" not in blob and decrypt_json(blob, k) == {"refresh_token": "abc"}

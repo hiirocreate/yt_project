@@ -1,0 +1,262 @@
+"""制作ジョブ: plan → script → assets → voice(+字幕) → render → qc。各工程の成果物はDriveに保存し、次の工程(別ランナー)がDriveから取得する。"""
+from __future__ import annotations
+import datetime as dt, hashlib, json, math, random, shutil, uuid
+from pathlib import Path
+from . import budget, bgm as bgmgen, cards, factcheck, licensing, planner, qc as qcmod, render, scriptgen, sources, subtitles
+from .config import month_key
+from .context import Ctx
+from .db import Repo
+from .drive import sha256_file
+from .errors import HoldForReview, PermanentError, BudgetExceeded
+from .reading import normalize
+from .voice import build_narration, split_sentences
+from .character import service as cs
+
+STAGE_KIND = {"scripting": "script", "assets": "assets", "voice": "voice", "render": "render", "qc": "qc", "upload": "drive_upload"}
+
+def enqueue_next(db: Repo, kind: str, pid: str, tag: str = "", payload: dict | None = None):
+    p = db.get("video_projects", pid); return db.enqueue(kind, pid, payload or {}, idem=f"{kind}:{pid}:v{p['version']}{tag}")
+
+def set_project(db: Repo, pid: str, **kw): return db.update("video_projects", pid, kw)
+
+def genre_dir(db: Repo, genre: dict) -> str:
+    """Drive上のジャンルフォルダ名（02_Genre_A / 03_Genre_B …）。追加ジャンルも自動採番し固定する。"""
+    m = db.setting("genre_dirs") if db.one("select 1 from system_settings where key='genre_dirs'") else {}
+    gid = str(genre["id"])
+    if gid in m: return m[gid]
+    n = 2 + len(m); label = "".join(c for c in genre["slug"].replace("genre-", "Genre_").title() if c.isalnum() or c == "_") or "Genre"
+    m[gid] = f"{n:02d}_{label}"; db.set_setting("genre_dirs", m); return m[gid]
+
+def resume_project(db: Repo, pid: str) -> dict | None:
+    """人間が問題を解消した後、保留した工程から再開（成功済み工程は再実行しない）。"""
+    p = db.get("video_projects", pid)
+    if p["status"] != "hold": return None
+    stage = p["stage"] or "scripting"; set_project(db, pid, status=stage, hold_reason=None, hold_detail=None)
+    return db.enqueue(STAGE_KIND[stage], pid, {"resumed": True}, idem=f"{STAGE_KIND[stage]}:{pid}:v{p['version']}:r{uuid.uuid4().hex[:6]}")
+
+# ---------------------------------------------------------------- plan
+def plan_daily(db: Repo, now: dt.datetime | None = None) -> list[dict]:
+    """月間目標に対して、今日作るべき本数分の plan ジョブを投入（目標は「以上」: 残日数で均等割り+切り上げ）。"""
+    from .config import JST
+    now = (now or dt.datetime.now(JST)).astimezone(JST); m = now.strftime("%Y-%m"); out = []
+    cfg = db.setting("automation")
+    if cfg.get("paused"): return out
+    days_left = (dt.date(now.year + (now.month == 12), now.month % 12 + 1, 1) - now.date()).days
+    for g in db.q("select * from genres where enabled and archived_at is null"):
+        made = db.one("select count(*) c from video_projects where genre_id=%s and month=%s and status not in ('cancelled','failed')", [g["id"], m])["c"]
+        per_day = max(math.ceil(max(g["monthly_target"] - made, 0) / max(days_left, 1)), 0)
+        for i in range(per_day):
+            j = db.enqueue("plan", None, {"genre_id": str(g["id"])}, idem=f"plan:{g['id']}:{now.date()}:{i}")
+            if j: out.append(j)
+    return out
+
+def h_plan(ctx: Ctx, job: dict) -> dict:
+    db = ctx.db; g = db.get("genres", job["payload"]["genre_id"]); cfg = db.setting("storage")
+    if db.setting("automation").get("paused"): raise HoldForReview("自動処理が一時停止中です")
+    budget.ensure_month(db); ctx.drive.ensure_space(300 * 1024 * 1024, cfg["min_free_gb"])    # 容量不足なら新規制作を停止
+    try: topic = planner.plan_topic(db, ctx.llm, g)
+    except ValueError: raise HoldForReview("重複しない企画を生成できませんでした。ジャンル設定(テーマ)を見直してください", {"genre": g["name"]})
+    target = random.Random(str(job["id"])).randint(db.setting("video")["min_sec"], db.setting("video")["max_sec"])
+    pick = cs.pick_for_project(db, g["id"], ["youtube", "tiktok"])          # 承認済みキャラクターの現行版を固定(後の更新で過去動画が変わらない)
+    p = db.insert("video_projects", {"genre_id": g["id"], "month": month_key(), "title": topic["title"], "topic": topic, "status": "scripting", "stage": "scripting", "duration_target": target,
+                                      "idempotency_key": f"project:{job['id']}", "character_id": pick[0]["id"] if pick else None, "character_version_id": pick[1]["id"] if pick else None})
+    enqueue_next(db, "script", p["id"]); return {"project_id": str(p["id"]), "title": topic["title"]}
+
+# ---------------------------------------------------------------- script
+def h_script(ctx: Ctx, job: dict) -> dict:
+    db = ctx.db; p = db.get("video_projects", job["project_id"]); g = db.get("genres", p["genre_id"]); topic = p["topic"]
+    got = sources.gather(topic, ctx.grounded, ctx.wiki); structure = scriptgen.choose_structure(db, g["id"], random.Random(str(p["id"])))
+    chrow = db.get("characters", p["character_id"]) if p["character_id"] else None
+    script = scriptgen.generate(ctx.llm, db, topic, g, int(p["duration_target"]), got["material"], got["sources"], structure, character=chrow)
+    report = factcheck.check(ctx.llm, script, got["material"], got["sources"], topic, g)
+    if report.get("needs_hedge"): script = factcheck.hedge(ctx.llm, script, report["needs_hedge"])        # 断定を避ける表現へ
+    sim = scriptgen.check_similarity(db, g["id"], script, topic, str(p["id"]), db.setting("quality")["similarity_block"])
+    ver = (db.one("select coalesce(max(version),0)+1 v from video_scripts where project_id=%s", [p["id"]]) or {"v": 1})["v"]
+    db.insert("video_scripts", {"project_id": p["id"], "version": ver, "title": script["title"], "hook": script.get("hook"), "narration": script["narration"], "scenes": script["scenes"],
+                                "captions": script.get("caption"), "hashtags": script.get("hashtags", []), "facts": report, "sources": got["sources"], "similarity": sim, "structure": structure})
+    set_project(db, p["id"], title=script["title"], status="assets", stage="assets")
+    enqueue_next(db, "assets", p["id"]); return {"title": script["title"], "structure": structure, "sources": len(got["sources"])}
+
+# ---------------------------------------------------------------- assets
+def _latest_script(db: Repo, pid: str) -> dict:
+    return db.one("select * from video_scripts where project_id=%s order by version desc limit 1", [pid])
+
+def register_asset(ctx: Ctx, path: Path, name: str, kind: str, parent: str, mime: str, lic: dict, **meta) -> dict:
+    """SHA-256で重複検知。既存ならそのAsset IDを再利用し、再アップロードしない。"""
+    db = ctx.db; sha = sha256_file(path); ex = db.one("select * from assets where sha256=%s", [sha])
+    if ex: return ex
+    up = ctx.drive.upload(path, parent, name, mime)
+    a = db.insert("assets", {"name": name, "kind": kind, "drive_file_id": up["id"], "sha256": sha, "mime": mime, "size_bytes": path.stat().st_size, **meta})
+    db.insert("asset_licenses", {"asset_id": a["id"], "license_name": lic["name"], "terms_url": lic.get("url"), "commercial_ok": lic.get("commercial"), "youtube_ok": lic.get("youtube"),
+                                 "tiktok_ok": lic.get("tiktok"), "attribution_required": lic.get("attribution", False), "credit_text": lic.get("credit"), "checked_at": ctx.now()})
+    db.insert("drive_files", {"drive_file_id": up["id"], "parent_id": parent, "name": name, "mime": mime, "size_bytes": a["size_bytes"], "sha256": sha})
+    return a
+
+def _usable_assets(db: Repo, kinds: list[str], genre_slug: str, now) -> list[dict]:
+    rows = db.q("""select a.*, l.commercial_ok, l.youtube_ok, l.tiktok_ok, l.expires_at, l.attribution_required, l.credit_text from assets a join asset_licenses l on l.asset_id=a.id
+                   where a.archived_at is null and a.kind = any(%s) and (cardinality(a.genres)=0 or %s = any(a.genres)) order by a.created_at desc""", [kinds, genre_slug])
+    return [r for r in rows if licensing.usable(r, now)[0]]
+
+def _recently_used(db: Repo, genre_id: str, n: int = 3) -> set[str]:
+    return {str(r["asset_id"]) for r in db.q("""select u.asset_id from asset_usages u join video_projects p on p.id=u.project_id where p.genre_id=%s
+                                               and p.id in (select id from video_projects where genre_id=%s order by created_at desc limit %s)""", [genre_id, genre_id, n])}
+
+def h_assets(ctx: Ctx, job: dict) -> dict:
+    db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = db.get("genres", p["genre_id"]); sc = _latest_script(db, pid)
+    ai = db.setting("ai_video"); work = ctx.tmp(f"assets_{pid}"); gd = genre_dir(db, g)
+    folders = ctx.drive.project_folders(gd, p["month"], pid); set_project(db, pid, drive_folder_id=folders["base"])
+    bg_folder = ctx.drive.ensure_path("01_CommonAssets/Backgrounds"); used_recent = _recently_used(db, str(g["id"]))
+    scenes = sc["scenes"]; ai_idx = sorted([i for i, s in enumerate(scenes) if (s.get("visual") or {}).get("type") == "ai"], key=lambda i: -float(scenes[i].get("importance", 0.5)))[: int(ai.get("max_clips_per_video", 1))]
+    db.q("delete from asset_usages where project_id=%s", [pid]); contains_ai = False; log = []
+    for i, s in enumerate(scenes):
+        vis = s.get("visual") or {}; kind, drive_id, asset_id, is_ai = "motion", None, None, False
+        if i in ai_idx and ctx.omni:
+            try:
+                sec = int(ai["seconds_per_video"]); prior = db.one("select 1 x from ai_usage_logs where project_id=%s and kind in ('generate','regenerate') limit 1", [pid])          # 再生成は専用枠に計上
+                res = ctx.omni.generate(vis.get("prompt") or vis.get("query") or s["narration"], sec, project_id=pid, dest=work / f"ai_{i}.mp4", kind="regenerate" if prior else "generate")
+                up = ctx.drive.upload(res["path"], folders["GeneratedAssets"], f"scene{i}_ai.mp4", "video/mp4")
+                db.insert("generated_files", {"project_id": pid, "kind": "ai_video", "name": f"scene{i}_ai.mp4", "drive_file_id": up["id"], "sha256": up["sha256"], "size_bytes": up["size"],
+                                               "meta": {"prompt": vis.get("prompt"), "model": ai["model"], "seconds": res["seconds"], "resolution": res["resolution"], "cost": res["cost"], "interaction_id": res["interaction_id"]}})
+                kind, drive_id, is_ai, contains_ai = "video", up["id"], True, True
+            except BudgetExceeded: log.append(f"scene{i}: AI予算不足のためストック/モーションへ切替")
+            except Exception as e: log.append(f"scene{i}: AI生成失敗→代替 ({type(e).__name__})")
+        if kind == "motion" and vis.get("type") in ("stock", "ai"):
+            lib = [a for a in _usable_assets(db, ["video", "background"], g["slug"], ctx.now()) if str(a["id"]) not in used_recent and any(w and w in " ".join(a.get("tags") or []) for w in (vis.get("query") or "").lower().split())]
+            if lib: a = lib[0]; kind, drive_id, asset_id = "video", a["drive_file_id"], a["id"]
+            elif ctx.pexels:
+                try:
+                    for item in ctx.pexels.search(vis.get("query") or "abstract background", 6):
+                        f = ctx.pexels.download(item, work / f"stock_{item['id']}.mp4"); sha = sha256_file(f); ex = db.one("select id from assets where sha256=%s", [sha])
+                        if ex and str(ex["id"]) in used_recent: continue
+                        from .stock import LICENSE
+                        a = ex or register_asset(ctx, f, f"pexels_{item['id']}.mp4", "video", bg_folder, "video/mp4", LICENSE, source="pexels", source_url=item["page"], creator=item["creator"],
+                                                 tags=(vis.get("query") or "").lower().split(), genres=[], duration_sec=item.get("duration"))
+                        kind, drive_id, asset_id = "video", a["drive_file_id"], a["id"]; break
+                except Exception as e: log.append(f"scene{i}: ストック取得失敗→モーション背景 ({type(e).__name__})")
+        if asset_id: db.insert("asset_usages", {"asset_id": asset_id, "project_id": pid, "scene_idx": i})
+        db.q("""insert into video_scenes(project_id,idx,narration,on_screen,visual_kind,visual_prompt,importance,asset_id,drive_file_id,ai_generated,status,emotion,gesture,char_layout,char_visible)
+                values(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'ready',%s,%s,%s,%s)
+                on conflict (project_id,idx) do update set narration=excluded.narration,on_screen=excluded.on_screen,visual_kind=excluded.visual_kind,visual_prompt=excluded.visual_prompt,
+                asset_id=excluded.asset_id,drive_file_id=excluded.drive_file_id,ai_generated=excluded.ai_generated,status='ready',emotion=excluded.emotion,gesture=excluded.gesture,char_layout=excluded.char_layout,char_visible=excluded.char_visible""",
+               [pid, i, s["narration"], json.dumps(s.get("on_screen") or {}), kind, vis.get("prompt") or vis.get("query"), s.get("importance", 0.5), asset_id, drive_id, is_ai,
+                s.get("emotion"), s.get("gesture"), s.get("char_layout") if s.get("char_layout") in ("left", "right", "bottom", "center", "small") else None, s.get("char_visible", True) is not False])
+    shutil.rmtree(work, ignore_errors=True)
+    set_project(db, pid, contains_ai=contains_ai, status="voice", stage="voice"); enqueue_next(db, "voice", pid)
+    return {"ai": contains_ai, "notes": log}
+
+# ---------------------------------------------------------------- voice + subtitles
+def h_voice(ctx: Ctx, job: dict) -> dict:
+    db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = db.get("genres", p["genre_id"]); q = db.setting("quality")
+    if not ctx.voicevox or not ctx.voicevox.alive(): raise PermanentError("VOICEVOX Engineに接続できません（voice-generation.ymlのserviceコンテナを確認）")
+    scenes = sorted(db.where("video_scenes", project_id=pid), key=lambda r: r["idx"]); work = ctx.tmp(f"voice_{pid}"); folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid)
+    dictionary = {**db.setting("reading_dict"), **(g.get("voice") or {}).get("dictionary", {})} if db.one("select 1 from system_settings where key='reading_dict'") else (g.get("voice") or {}).get("dictionary", {})
+    narr = "".join(s["narration"] for s in scenes); wav = work / "narration.wav"
+    chrow = db.get("characters", p["character_id"]) if p["character_id"] else None
+    vset = {**g["voice"], **({k: v for k, v in (chrow["voice"] or {}).items() if k != "credit"} if chrow else {})}      # キャラ設定(VOICEVOX話者等)を優先
+    res = build_narration(ctx.voicevox, narr, vset, wav, dictionary)
+    # シーンごとの尺 = 所属する文の合計。先頭は導入の無音、最後は余韻を含める
+    sents = res["sentences"]; k = 0; durs = []; t0 = 0.0
+    for i, s in enumerate(scenes):
+        n = len(split_sentences(s["narration"])); grp = sents[k:k + n]; k += n
+        end = (sents[k]["start"] if k < len(sents) else res["duration"]) if grp else t0; durs.append(round(max(end - t0, 1.2), 3)); t0 = end
+    asr_res = None
+    if ctx.asr:
+        try:
+            heard = ctx.asr(wav); from . import asr as asrmod
+            crit = [w for s in (p["topic"].get("keywords") or []) for w in [s]] + list(factcheck.numbers_in(narr))[:8]
+            asr_res = asrmod.compare(narr, heard["text"], crit)
+            if asr_res["ratio"] < q["asr_min_ratio"] or asr_res["missing_terms"]: raise HoldForReview("音声の誤読の可能性があります（ASR照合で不一致）", asr_res)
+        except HoldForReview: raise
+        except Exception as e: asr_res = None
+    emphasis = [e for s in (_latest_script(db, pid)["scenes"]) for e in (s.get("emphasis") or [])]
+    ass_text = subtitles.to_ass(subtitles.timeline(sents), (g.get("subtitle") or {}).get("preset", "pop"), emphasis, highlight=(g.get("subtitle") or {}).get("highlight"), size=(g.get("subtitle") or {}).get("size"))
+    ass = work / "subtitles.ass"; ass.write_text(ass_text, encoding="utf-8")
+    meta = {"scene_durs": durs, "duration": res["duration"], "asr": asr_res, "voice": vset, "sentences": sents, "mouth_events": res.get("mouth_events", [])}
+    wu = ctx.drive.upload(wav, folders["Audio"], "narration.wav", "audio/wav"); au = ctx.drive.upload(ass, folders["Subtitles"], "subtitles.ass", "text/plain")
+    db.q("delete from generated_files where project_id=%s and kind in ('narration','subtitles')", [pid])
+    db.insert("generated_files", {"project_id": pid, "kind": "narration", "name": "narration.wav", "drive_file_id": wu["id"], "sha256": wu["sha256"], "size_bytes": wu["size"], "meta": meta})
+    db.insert("generated_files", {"project_id": pid, "kind": "subtitles", "name": "subtitles.ass", "drive_file_id": au["id"], "sha256": au["sha256"], "size_bytes": au["size"], "meta": {}})
+    shutil.rmtree(work, ignore_errors=True); set_project(db, pid, status="render", stage="render"); enqueue_next(db, "render", pid)
+    return {"duration": res["duration"], "asr": asr_res}
+
+# ---------------------------------------------------------------- render
+def _file(db: Repo, pid: str, kind: str) -> dict:
+    return db.one("select * from generated_files where project_id=%s and kind=%s order by created_at desc limit 1", [pid, kind])
+
+def _bgm(ctx: Ctx, g: dict, mood: str, work: Path) -> Path:
+    db = ctx.db; lib = [a for a in _usable_assets(db, ["bgm"], g["slug"], ctx.now()) if not mood or a.get("mood") in (None, mood)]
+    if lib: return ctx.drive.download(lib[0]["drive_file_id"], work / "bgm.wav")
+    f = bgmgen.generate_bgm(mood or "calm", 120, work / "bgm_gen.wav")      # 自作(権利クリア)。共通素材として1回だけ登録
+    register_asset(ctx, f, f"generated_bgm_{mood or 'calm'}.wav", "bgm", ctx.drive.ensure_path("01_CommonAssets/BGM"), "audio/wav", {"name": "自作(ffmpeg生成・CC0相当)", "commercial": True, "youtube": True, "tiktok": True}, source="generated", mood=mood or "calm", genres=[])
+    return f
+
+def _sfx(ctx: Ctx, work: Path) -> Path:
+    db = ctx.db; lib = _usable_assets(db, ["sfx"], "", ctx.now())
+    if lib: return ctx.drive.download(lib[0]["drive_file_id"], work / "sfx.wav")
+    f = bgmgen.generate_whoosh(work / "whoosh.wav")
+    register_asset(ctx, f, "generated_whoosh.wav", "sfx", ctx.drive.ensure_path("01_CommonAssets/SoundEffects"), "audio/wav", {"name": "自作(ffmpeg生成・CC0相当)", "commercial": True, "youtube": True, "tiktok": True}, source="generated", genres=[])
+    return f
+
+def _character_overlay(ctx: Ctx, p: dict, scenes: list[dict], durs: list[float], nar_meta: dict, wav: Path, cards: list[Path | None]) -> tuple[object | None, dict]:
+    """キャラクターの縮退: ①フル(口パク/瞬き/表情/モーション) → ②静止画キャラ → ③キャラ無し。QCで問題があれば縮退し、結果を記録する(動画制作は止めない)。
+    ただし静止画でも画面外/重なり等の異常が残る場合は保留(公開待ちにしない)。"""
+    if not p["character_id"]: return None, {}
+    ver = ctx.db.get("character_versions", p["character_version_id"]); levels = ["full", "static"] if ver["fallback_level"] == "full" else ["static"]; notes = []
+    for lv in levels:
+        try: prep = cs.prepare(ctx, p, scenes, durs, nar_meta, wav, cards, level=lv)
+        except Exception as e: notes.append(f"{lv}: 準備に失敗({type(e).__name__})"); continue
+        rep = prep["report"]
+        if rep["passed"]:
+            if lv != levels[0] or notes: ctx.db.update("video_projects", p["id"], {"character_fallback": lv})
+            return prep["track"], {"level": lv, "report": rep, "notes": notes}
+        notes.append(f"{lv}: QC不合格 " + ", ".join(c["name"] for c in rep["checks"] if not c["passed"]))
+    ctx.db.update("video_projects", p["id"], {"character_fallback": "none"})
+    raise HoldForReview("キャラクターの品質チェックに失敗しました（修正対象として記録）", {"notes": notes})
+
+def h_render(ctx: Ctx, job: dict) -> dict:
+    db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = db.get("genres", p["genre_id"]); work = ctx.tmp(f"render_{pid}"); sc = _latest_script(db, pid)
+    scenes = sorted(db.where("video_scenes", project_id=pid), key=lambda r: r["idx"]); nar = _file(db, pid, "narration"); ass = _file(db, pid, "subtitles"); durs = nar["meta"]["scene_durs"]
+    ctx.drive.download(nar["drive_file_id"], work / "narration.wav"); ctx.drive.download(ass["drive_file_id"], work / "subtitles.ass")
+    style = {**(g.get("style") or {})}; xf = 0.35; clips = []; has_char = bool(p["character_id"])
+    for s, d in zip(scenes, durs):
+        kind, path = ("video", ctx.drive.download(s["drive_file_id"], work / f"in_{s['idx']}.mp4")) if s["drive_file_id"] else ("motion", None)
+        clips.append(render.scene_clip({"idx": s["idx"], "dur": d, "kind": kind, "path": path, "on_screen": s["on_screen"]}, work / f"clip_{s['idx']}.mp4", work, style, xf if s["idx"] < len(scenes) - 1 else 0, hook=(s["idx"] == 0),
+                                       card_y=(0.07 if has_char else None)))      # キャラがいる動画は図解を上部に寄せる
+    overlay, char_info = _character_overlay(ctx, p, [dict(s) for s in scenes], durs, nar["meta"], work / "narration.wav", [work / f"card{s['idx']}.png" for s in scenes])
+    mood = (g.get("bgm") or {}).get("mood") or "calm"; bgm_path = _bgm(ctx, g, mood, work); sfx_path = _sfx(ctx, work)
+    tpl = g.get("template") if g.get("template") in ("calm", "punchy", "standard") else ("calm" if mood == "calm" else "punchy" if mood in ("upbeat", "tense") else "standard")       # ジャンルのテンプレート優先
+    tr = render.pick_transitions(len(clips), int(uuid.UUID(pid).int % 10_000), tpl)
+    ver = int(p["version"]); out = work / f"{pid}_v{ver}.mp4"
+    render.assemble(clips, durs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx=sfx_path, fontsdir=ctx.fontsdir, overlay=overlay)
+    folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid)
+    thumb = cards.thumbnail(render.extract_frame(out, min(1.5, sum(durs) / 3), work / "frame.png"), p["title"] or "", style, work / "thumbnail.jpg")
+    fu = ctx.drive.upload(out, folders["Final"], out.name, "video/mp4"); tu = ctx.drive.upload(thumb, folders["Final"], "thumbnail.jpg", "image/jpeg")
+    probe = render.probe(out); dur = float(probe["format"]["duration"])
+    db.insert("generated_files", {"project_id": pid, "kind": "final", "name": out.name, "drive_file_id": fu["id"], "sha256": fu["sha256"], "size_bytes": fu["size"], "version": ver, "meta": {"duration": dur, "transitions": tr, "character": char_info}})
+    db.insert("generated_files", {"project_id": pid, "kind": "thumbnail", "name": "thumbnail.jpg", "drive_file_id": tu["id"], "sha256": tu["sha256"], "size_bytes": tu["size"], "version": ver})
+    shutil.rmtree(work, ignore_errors=True)
+    set_project(db, pid, final_drive_file_id=fu["id"], thumbnail_drive_file_id=tu["id"], duration_sec=round(dur, 2), status="qc", stage="qc"); enqueue_next(db, "qc", pid, tag=f":{job['id']}")
+    return {"duration": dur, "size": fu["size"], "character": char_info.get("level")}
+
+# ---------------------------------------------------------------- qc
+def h_qc(ctx: Ctx, job: dict) -> dict:
+    db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); work = ctx.tmp(f"qc_{pid}"); nar = _file(db, pid, "narration"); ass = _file(db, pid, "subtitles")
+    video = ctx.drive.download(p["final_drive_file_id"], work / "final.mp4"); ctx.drive.download(ass["drive_file_id"], work / "s.ass"); vc = db.setting("video")
+    probs = []
+    for r in db.q("""select a.name, l.* from asset_usages u join assets a on a.id=u.asset_id join asset_licenses l on l.asset_id=a.id where u.project_id=%s""", [pid]):
+        ok, why = licensing.usable(r, ctx.now())
+        if not ok: probs.append(f"{r['name']}: {why}")
+    for r in db.q("select a.name from asset_usages u join assets a on a.id=u.asset_id left join asset_licenses l on l.asset_id=a.id where u.project_id=%s and l.id is null", [pid]): probs.append(f"{r['name']}: ライセンス未登録")
+    rep = qcmod.run_checks(video, db.setting("quality"), {"min_sec": vc["min_sec"], "max_sec": vc["max_sec"], "narration_sec": nar["meta"]["duration"], "ass_path": str(work / "s.ass"), "license_problems": probs, "asr": nar["meta"].get("asr")})
+    fin = _file(db, pid, "final"); ci = (fin["meta"] or {}).get("character") or {}
+    for c in (ci.get("report") or {}).get("checks", []): rep["checks"].append({**c, "name": f"キャラ: {c['name']}"})
+    if ci.get("level") == "static" and (ci.get("notes") or []): rep["checks"].append({"name": "キャラ: 静止画に縮退", "passed": True, "severity": "warning", "detail": "; ".join(ci["notes"])})
+    rep["passed"] = all(c["passed"] or c["severity"] == "warning" for c in rep["checks"])
+    shutil.rmtree(work, ignore_errors=True); ver = int(p["version"]); failed = [c for c in rep["checks"] if not c["passed"]]
+    db.insert("quality_reports", {"project_id": pid, "version": ver, "passed": rep["passed"], "checks": rep["checks"], "summary": "; ".join(f"{c['name']}: {c['detail']}" for c in failed)[:500]})
+    if rep["passed"]:
+        set_project(db, pid, status="upload", stage="upload"); enqueue_next(db, "drive_upload", pid); return {"passed": True}
+    retry_names = {"映像と音声の同期", "字幕の欠落", "映像の破損(デコード)", "音量(LUFS)"}; prior = db.one("select count(*) c from quality_reports where project_id=%s and not passed", [pid])["c"]
+    if prior <= 1 and all(c["name"] in retry_names for c in failed):        # 再編集を1回だけ自動実行
+        set_project(db, pid, status="render", stage="render"); enqueue_next(db, "render", pid, tag=f":retry{prior}"); return {"passed": False, "retry": True}
+    raise HoldForReview("品質検査に失敗しました", {"failed": [{"name": c["name"], "detail": c["detail"]} for c in failed]})

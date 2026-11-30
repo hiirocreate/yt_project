@@ -1,0 +1,97 @@
+import base64, datetime as dt, io, json, math, os, struct, subprocess, sys, wave
+from pathlib import Path
+import numpy as np, pytest
+from PIL import Image
+sys.path.insert(0, str(Path(__file__).parent))
+from charfix import draw
+from factory.character import imaging, layout, lipsync, model as M, motion, preview, service as cs, track as T
+from factory.character.qc import check_track
+
+def vars_(): return {"mouth_open": draw(mouth="open", scale=0.97, shift=(14, -9)), "mouth_wide": draw(mouth="wide", scale=1.02, shift=(-8, 6)), "eyes_closed": draw(eyes="closed", scale=0.99, shift=(5, 5)), "expr_surprise": draw(expr="surprise", shift=(3, -3))}
+
+def test_inspect_rejects_bad_images(tmp_path):
+    small = tmp_path / "s.png"; Image.new("RGB", (300, 300)).save(small)
+    with pytest.raises(imaging.ImageRejected, match="解像度"): imaging.inspect(small)
+    junk = tmp_path / "j.png"; junk.write_bytes(b"not an image")
+    with pytest.raises(imaging.ImageRejected): imaging.inspect(junk)
+    ok = tmp_path / "ok.png"; draw().save(ok); assert imaging.inspect(ok)["width"] == 900
+
+def test_matte_removes_flat_background_keeps_interior():
+    out, rep = imaging.matte(draw()); a = np.asarray(out.getchannel("A")); assert rep["method"] == "flood_bg" and rep["ok"]
+    assert a[5, 5] == 0 and a[750, 450] == 255                   # 背景は透明・胴体(内部)は不透明
+    again, rep2 = imaging.matte(out); assert rep2["method"] == "existing_alpha"       # 透過PNGはそのまま
+
+def test_matte_flags_complex_background():
+    rng = np.random.default_rng(1); noise = Image.fromarray(rng.integers(0, 255, (900, 900, 4), dtype=np.uint8)).convert("RGBA"); noise.paste(draw().convert("RGBA").resize((900, 900)), (0, 0))
+    _, rep = imaging.matte(Image.fromarray(rng.integers(0, 255, (900, 900, 3), dtype=np.uint8)).convert("RGBA")); assert rep["ok"] is False and rep["note"]
+
+def test_alignment_and_part_extraction():
+    mdl, files, rep = M.build(draw(), vars_())
+    assert all(v["residual"] < 6 for v in rep["alignment"].values())                       # 位置/倍率ずれを補正
+    ma = mdl["anchors"]["mouth"]; assert 150 < ma[0] < 260 and 330 < ma[1] < 400              # 口の位置を差分から特定(合成画像の口は約(225-275, 440-490))
+    assert mdl["mouths"]["open"]["source"] == "variant" and mdl["mouths"]["small"]["source"] == "synth"   # 合成部分は明示
+    assert len(mdl["eyes_closed"]) == 2 and all(e["source"] == "variant" for e in mdl["eyes_closed"]) and "surprise" in mdl["expressions"]
+    assert "mouth_shapes" in rep["estimated"] and M.validate(mdl) == []
+
+def test_model_without_variants_uses_synth_and_flags_estimated():
+    mdl, files, rep = M.build(draw(), {})
+    assert {"mouth_anchor", "mouth_shapes", "eyelids"} <= set(rep["estimated"]) and all(m["source"] in ("synth", "base") for m in mdl["mouths"].values())
+
+def test_static_fallback_and_manual_face_box():
+    mdl, files, rep = M.static_model(draw()); assert mdl["meta"]["fallback_level"] == "static" and list(files) == ["base.png"]
+    mdl2, _, rep2 = M.build(draw(), {}, opts={"face_box": [100, 60, 420, 470]}); assert rep2["face_box_source"] == "manual" and mdl2["anchors"]["face"] == [100, 60, 420, 470]
+
+def test_lipsync_weights_suppress_flutter_and_close_on_silence():
+    ev = [{"t0": 0.1, "t1": 0.13, "shape": "open"}, {"t0": 0.13, "t1": 0.16, "shape": "wide"}, {"t0": 0.16, "t1": 0.5, "shape": "round"}]
+    w = lipsync.weights(ev, 30, 1.0); assert w.shape == (30, 5) and w[0].argmax() == 0 and w[29].argmax() == 0         # 無音は閉じ口
+    shapes = list(w.argmax(axis=1)); changes = sum(1 for a, b in zip(shapes, shapes[1:]) if a != b); assert changes <= 4      # 高速開閉を抑制
+
+def test_amplitude_fallback_follows_loudness(tmp_path):
+    p = tmp_path / "a.wav"; rate = 24000; t = np.arange(rate * 2) / rate; sig = (np.sin(2 * np.pi * 220 * t) * np.where((t > 0.5) & (t < 1.2), 9000, 0)).astype(np.int16)
+    with wave.open(str(p), "wb") as w: w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(sig.tobytes())
+    ev = lipsync.amplitude_events(p); sh = {round(e["t0"], 2): e["shape"] for e in ev}; assert sh[0.1] == "closed" and sh[0.8] in ("open", "wide") and sh[1.7] == "closed"
+
+def test_mora_events_use_speed():
+    ev = lipsync.moras_to_events([{"consonant": "k", "consonant_length": 0.1, "vowel": "a", "vowel_length": 0.2}, {"pause": True, "vowel": "pau", "vowel_length": 0.3}], speed=2.0, offset=1.0)
+    assert ev[0] == {"t0": 1.0, "t1": 1.05, "shape": "small"} and ev[1]["shape"] == "open" and abs(ev[1]["t1"] - 1.15) < 1e-9 and ev[2]["shape"] == "closed"
+
+def test_motion_limits_expression_changes_and_defaults():
+    pl = motion.plan_scenes([{"start": 0, "emotion": "smile"}, {"start": 1.0, "emotion": "angry"}, {"start": 4.0, "emotion": "???"}, {"start": 8, "emotion": None}])
+    assert [p["emotion"] for p in pl] == ["smile", "smile", "neutral", "neutral"]       # 2.5秒未満の変更は無視・不明は通常表情
+    assert sum(1 for p in pl if p["gesture"] != "idle") <= 3
+    b = motion.blink_schedule(30, 1); assert all(y - x >= 2.5 for (x, _), (y, _) in zip(b, b[1:])) and b == motion.blink_schedule(30, 1)
+
+def test_layout_avoids_subtitles_and_cards():
+    assert layout.resolve("left", (526, 1366), None)["visible"]
+    assert layout.overlap_ratio(layout.resolve("center", (526, 1366), None)["rect"], layout.SUB_RECT) <= 0.03
+    assert layout.resolve("left", (526, 1366), (0, 300, 1080, 1100))["visible"] is False       # 大きな図解と重なる場合は非表示
+
+def mk_track(tmp_path, level="full", seconds=4.0):
+    mdl, files, rep = M.build(draw(), vars_()) if level == "full" else M.static_model(draw()); d = tmp_path / f"m_{level}"; d.mkdir()
+    for n, im in files.items(): im.save(d / n)
+    p = T.Puppet(mdl, d); ev = [{"t0": 0.3 + i * 0.25, "t1": 0.3 + (i + 1) * 0.25, "shape": s} for i, s in enumerate(["open", "wide", "round", "closed"] * 4)]
+    sc = T.build_timeline([{"emotion": "smile", "gesture": "explain"}, {"emotion": "surprise", "gesture": "surprise"}], [seconds / 2] * 2, "left", tuple(mdl["canvas"]), [None, None])
+    return mdl, d, T.Track(p, sc, lipsync.weights(ev, 30, seconds), 30, seconds, seed=3), ev
+
+def test_track_renders_frames_and_mouth_changes(tmp_path):
+    mdl, d, tr, ev = mk_track(tmp_path); frames = list(tr.frames()); assert len(frames) == 120 and len(frames[0]) == tr.view[2] * tr.view[3] * 4
+    assert len({hash(f) for f in frames}) > 30                       # 口パク/揺れでフレームが変化
+    st = mk_track(tmp_path, "static")[2]; fr = list(st.frames()); assert len(fr) == 120                  # 静止画キャラでも描画できる
+
+def test_character_qc_passes_good_and_catches_bad(tmp_path):
+    mdl, d, tr, ev = mk_track(tmp_path)
+    wav = tmp_path / "t.wav"; rate = 24000; t = np.arange(int(rate * 4)) / rate; env = np.zeros_like(t)
+    for e in ev: env[(t >= e["t0"]) & (t < e["t1"])] = {"open": 1.0, "wide": 0.7, "round": 0.6, "closed": 0.0}[e["shape"]]
+    with wave.open(str(wav), "wb") as w: w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes((np.sin(2 * np.pi * 200 * t) * env * 12000).astype(np.int16).tobytes())
+    rep = check_track(tr, mdl, d, wav, ev, 30); assert rep["passed"], [c for c in rep["checks"] if not c["passed"]]
+    names = {c["name"] for c in rep["checks"]}; assert {"口パクと音声の同期", "瞬きの自然さ", "画面内に収まっている", "字幕・図解と重なっていない", "キャラクターデザインの一致"} <= names
+    # 音声と口が大きくずれているケースを検出
+    shifted = np.roll(tr.mw, 12, axis=0); tr.mw = shifted; bad = check_track(tr, mdl, d, wav, ev, 30)
+    assert next(c for c in bad["checks"] if c["name"] == "口パクと音声の同期")["passed"] is False
+    # パーツが大きくずれたモデルを検出
+    mdl2 = json.loads(json.dumps(mdl)); mdl2["mouths"]["open"]["box"] = [0, 0, 400, 400]; assert check_track(tr, mdl2, d, wav, ev, 30)["passed"] is False
+
+def test_preview_video(tmp_path):
+    mdl, d, tr, _ = mk_track(tmp_path); out = tmp_path / "pv.mp4"; preview.render_preview(mdl, d, out, seconds=3.0)
+    p = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(out)], capture_output=True, text=True).stdout); v = p["streams"][0]
+    assert v["width"] == 1080 and v["height"] == 1920 and float(v["duration"]) > 2.5
