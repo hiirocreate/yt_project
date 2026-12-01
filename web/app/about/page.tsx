@@ -13,6 +13,7 @@ export default function Page() {
         <li>YouTube: 運営者本人のチャンネルへの動画アップロード</li>
         <li>TikTok: 運営者本人のアカウントへの動画アップロード（最終投稿は本人が TikTok アプリで確認）</li>
       </ul>
+      <p style={{ marginTop: 12, padding: "8px 12px", border: "1px solid #334155", borderRadius: 10 }}>本サービスは <b>YouTube API サービス</b>を使用しています（This app uses YouTube API Services）。<a href="https://www.youtube.com/t/terms" target="_blank" rel="noreferrer" style={{ textDecoration: "underline" }}>YouTube 利用規約</a> ／ <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer" style={{ textDecoration: "underline" }}>Google プライバシーポリシー</a></p>
       <p><a href="/privacy" style={{ textDecoration: "underline" }}>プライバシーポリシー</a> ／ <a href="/terms" style={{ textDecoration: "underline" }}>利用規約</a></p>
     </main>
   );
