@@ -21,3 +21,5 @@ a.card:hover, .card.hoverable:hover { border-color: #3a4a74; background: #151f35
 .skel { background: linear-gradient(90deg, #121a2b 25%, #1a2540 50%, #121a2b 75%); background-size: 200% 100%; animation: skel 1.2s infinite linear; border-radius: 16px; }
 @keyframes skel { to { background-position: -200% 0; } }
 h1 { letter-spacing: .01em; }
+.navbar { animation: navbar 1s infinite ease-in-out; }
+@keyframes navbar { 0% { margin-left: -33%; } 100% { margin-left: 100%; } }

@@ -2,12 +2,13 @@ import { notFound } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase/server";
 import { ActionButton, Badge, Section } from "@/components/ui";
 import { CHAR_STATUS, fmtDate } from "@/lib/labels";
-import { BuildPanel, OriginalsPanel, RightsPanel } from "@/components/CharacterPanel";
+import { BuildPanel, CharacterEdit, OriginalsPanel, RightsPanel } from "@/components/CharacterPanel";
 import { ModelEditor } from "@/components/ModelEditor";
 
 export default async function CharacterPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ edit?: string }> }) {
   const { id } = await params; const { edit } = await searchParams; const sb = await supabaseServer();
   const { data: c } = await sb.from("characters").select("*").eq("id", id).maybeSingle(); if (!c) notFound();
+  const { data: genres } = await sb.from("genres").select("id,name").is("archived_at", null);
   const [{ data: originals }, { data: versions }, { data: rights }, { data: jobs }, { data: usage }] = await Promise.all([
     sb.from("character_assets").select("id,label,name,drive_file_id,kind").eq("character_id", id).in("kind", ["original", "variant"]).order("created_at"),
     sb.from("character_versions").select("*").eq("character_id", id).order("version", { ascending: false }),
@@ -21,6 +22,7 @@ export default async function CharacterPage({ params, searchParams }: { params: 
     <div className="flex items-start justify-between gap-3 mb-4"><div><h1 className="text-xl font-bold">{c.name} <span className="text-sm text-slate-500">{c.code}</span></h1></div><Badge s={c.status} label={CHAR_STATUS[c.status]} /></div>
     {myJobs.map((j) => <div key={j.id} className={`card p-3 mb-3 text-sm ${j.status === "FAILED" ? "border-rose-600/60" : ""}`}>{j.status === "FAILED" ? <><b>モデル化に失敗しました（再試行は上限に達したため停止）</b><div className="text-slate-400 break-words">{j.error}</div><div className="mt-2"><ActionButton url={`/api/jobs/${j.id}/retry`} label="もう一度実行" /></div></> : <>処理中です（{j.status === "PENDING" ? "順番待ち" : "実行中"}）… 数分後に再読み込みしてください。</>}</div>)}
     {editor && <Section title="モデル編集（簡易）"><ModelEditor characterId={id} versionId={editor.versionId} model={editor.model} files={editor.files} /></Section>}
+    <Section title="基本情報・使うチャンネル"><CharacterEdit c={c as any} genres={genres ?? []} /></Section>
     <Section title="1. 元イラストの登録"><OriginalsPanel characterId={id} rows={(originals ?? []) as any} /></Section>
     <Section title="2. モデル化"><BuildPanel characterId={id} /></Section>
     <Section title="3. 版の確認と承認"><div className="space-y-3">{(versions ?? []).map((v) => <div key={v.id} className="card p-3 space-y-2">

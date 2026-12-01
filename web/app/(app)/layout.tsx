@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase/server";
+import { Suspense } from "react";
+import { NavProgress } from "@/components/NavProgress";
 import { Sidebar, SpeedDial } from "@/components/SpeedDial";
 
 export const dynamic = "force-dynamic";
@@ -14,5 +16,5 @@ export default async function AppShell({ children }: { children: ReactNode }) {
     sb.from("publishing_jobs").select("id", { count: "exact", head: true }).in("status", ["needs_human", "tiktok_confirm_wait"]),
   ]);
   const badge = (holds ?? 0) + (pubs ?? 0);
-  return <div className="md:flex min-h-screen"><Sidebar badge={badge} /><main className="flex-1 min-w-0 p-4 md:p-8 pb-32 md:pb-8 max-w-5xl">{children}</main><SpeedDial badge={badge} /></div>;
+  return <div className="md:flex min-h-screen"><Suspense><NavProgress /></Suspense><Sidebar badge={badge} /><main className="flex-1 min-w-0 p-4 md:p-8 pb-32 md:pb-8 max-w-5xl">{children}</main><SpeedDial badge={badge} /></div>;
 }

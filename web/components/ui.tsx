@@ -9,6 +9,9 @@ export async function api(url: string, method: string, body?: unknown): Promise<
 }
 const friendly = (d: any) => d?.message || (d?.error === "network" ? "通信できませんでした。電波の良い場所でもう一度お試しください。" : "実行できませんでした。もう一度お試しください。");
 
+export function Spinner({ className = "" }: { className?: string }) { return <svg aria-hidden className={`animate-spin h-4 w-4 ${className}`} viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" opacity=".25" /><path d="M22 12a10 10 0 0 0-10-10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" /></svg>; }
+export function Busy({ on, children }: { on: boolean; children: ReactNode }) { return <>{on && <Spinner />}{on ? "処理中…" : children}</>; }
+
 export function Badge({ s, label }: { s: string; label?: string }) { return <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs ${badge(s)}`}>{label ?? s}</span>; }
 
 /** 押すとAPIを呼び、成功したら画面を更新。失敗は平易な文で表示。 */
@@ -17,7 +20,7 @@ export function ActionButton({ url, method = "POST", body, label, done, danger, 
   return <span className="inline-flex flex-col gap-1">
     <button disabled={busy} className={`btn ${danger ? "btn-danger" : acc ? "btn-acc" : ""} disabled:opacity-50`} onClick={async () => {
       if (ask && !confirm(ask)) return; setBusy(true); setMsg(""); const x = await api(url, method, body); setBusy(false);
-      if (x.ok) { setMsg(done ?? ""); if (to) r.push(to); else r.refresh(); } else setMsg(friendly(x.data)); }}>{busy ? "処理中…" : label}</button>
+      if (x.ok) { setMsg(done ?? ""); if (to) r.push(to); else r.refresh(); } else setMsg(friendly(x.data)); }}><Busy on={busy}>{label}</Busy></button>
     {msg && <span role="status" className={`text-xs ${msg === done ? "text-emerald-300" : "text-amber-300"}`}>{msg}</span>}</span>;
 }
 
