@@ -23,8 +23,8 @@ export function SpeedDial({ badge = 0 }: { badge?: number }) {
   return (
     <div className="md:hidden">
       {open && <button aria-label="メニューを閉じる" className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm" onClick={() => setOpen(false)} />}
-      <nav aria-label="クイックメニュー" className="fixed z-50 right-4 flex flex-col items-end gap-3" style={{ bottom: "calc(env(safe-area-inset-bottom) + 1rem)" }}>
-        <ul className={`flex flex-col items-end gap-2.5 transition-all duration-200 origin-bottom-right ${open ? "opacity-100 scale-100 translate-y-0" : "opacity-0 scale-90 translate-y-4 pointer-events-none"}`} aria-hidden={!open}>
+      <nav aria-label="クイックメニュー" className="fixed z-50 right-4 flex flex-col items-end gap-3 pointer-events-none" style={{ bottom: "calc(env(safe-area-inset-bottom) + 1rem)" }}>
+        <ul className={`flex flex-col items-end gap-2.5 transition-all duration-200 origin-bottom-right ${open ? "opacity-100 scale-100 translate-y-0 pointer-events-auto" : "opacity-0 scale-90 translate-y-4 pointer-events-none invisible"}`} aria-hidden={!open}>
           {[...NAV].reverse().map((n, i) => (
             <li key={n.href} style={{ transitionDelay: open ? `${i * 25}ms` : "0ms" }}>
               <Link href={n.href} tabIndex={open ? 0 : -1} className="flex items-center gap-3">
@@ -34,7 +34,7 @@ export function SpeedDial({ badge = 0 }: { badge?: number }) {
             </li>))}
         </ul>
         <button onClick={() => setOpen(!open)} aria-expanded={open} aria-label={open ? "メニューを閉じる" : "メニューを開く"}
-          className="relative grid place-items-center w-16 h-16 rounded-full bg-[var(--acc)] text-black text-3xl font-bold shadow-2xl active:scale-95 transition-transform">
+          className="pointer-events-auto relative grid place-items-center w-16 h-16 rounded-full bg-[var(--acc)] text-black text-3xl font-bold shadow-2xl active:scale-95 transition-transform">
           <span className={`transition-transform duration-200 ${open ? "rotate-45" : ""}`}>＋</span>
           {badge > 0 && !open && <span className="absolute -top-1 -right-1 min-w-6 h-6 px-1 grid place-items-center rounded-full bg-rose-600 text-white text-xs">{badge}</span>}
         </button>
