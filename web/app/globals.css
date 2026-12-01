@@ -8,3 +8,16 @@ body { padding-bottom: env(safe-area-inset-bottom); -webkit-tap-highlight-color:
 .inp { background: #0d1424; border: 1px solid var(--line); border-radius: 10px; padding: .55rem .75rem; width: 100%; min-height: 44px; }
 .lbl { font-size: .78rem; color: #93a0c0; display: block; margin-bottom: .2rem; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* --- UI polish --- */
+a, button, input, select, textarea, summary { transition: background-color .15s, border-color .15s, transform .1s, box-shadow .15s; }
+:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.inp:focus { border-color: var(--acc); outline: none; box-shadow: 0 0 0 3px rgb(255 204 51 / .18); }
+.btn:active { transform: scale(.97); }
+a.card:hover, .card.hoverable:hover { border-color: #3a4a74; background: #151f35; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; }
+.chip { display: inline-flex; align-items: center; gap: .3rem; padding: .35rem .8rem; border-radius: 999px; font-size: .8rem; border: 1px solid var(--line); background: #0d1424; color: #b8c2dc; min-height: 36px; }
+.chip[aria-current="true"] { background: var(--acc); color: #1a1a1a; border-color: var(--acc); font-weight: 700; }
+.skel { background: linear-gradient(90deg, #121a2b 25%, #1a2540 50%, #121a2b 75%); background-size: 200% 100%; animation: skel 1.2s infinite linear; border-radius: 16px; }
+@keyframes skel { to { background-position: -200% 0; } }
+h1 { letter-spacing: .01em; }

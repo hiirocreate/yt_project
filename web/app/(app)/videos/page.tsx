@@ -4,13 +4,16 @@ import { Badge } from "@/components/ui";
 import { ProgressBar } from "@/components/Progress";
 import { fmtDate, PROJECT_STATUS } from "@/lib/labels";
 
-export default async function Videos() {
+const FILTERS: [string, string, string[] | null][] = [["all", "すべて", null], ["run", "制作中", ["planned", "scripting", "assets", "voice", "render", "qc", "upload"]], ["hold", "確認待ち", ["hold"]], ["done", "完成・投稿済み", ["ready", "published"]], ["fail", "失敗", ["failed"]]];
+export default async function Videos({ searchParams }: { searchParams: Promise<{ f?: string }> }) {
+  const { f = "all" } = await searchParams; const flt = FILTERS.find((x) => x[0] === f) ?? FILTERS[0];
   const sb = await supabaseServer();
   const { data } = await sb.from("video_projects").select("id,title,status,hold_reason,duration_sec,created_at,contains_ai,character_id,genres(name)").order("created_at", { ascending: false }).limit(100);
+  const list = (data ?? []).filter((v: any) => !flt[2] || flt[2].includes(v.status));
   const ids = (data ?? []).map((v: any) => v.id);
   const { data: jobs } = ids.length ? await sb.from("video_jobs").select("project_id,kind,status,created_at").in("project_id", ids).order("created_at") : { data: [] as any[] };
   const by = new Map<string, any[]>(); for (const j of jobs ?? []) (by.get(j.project_id) ?? by.set(j.project_id, []).get(j.project_id)!).push(j);
-  return <div><h1 className="text-xl font-bold mb-4">動画一覧</h1><div className="space-y-2">{(data ?? []).map((v: any) => <Link key={v.id} href={`/videos/${v.id}`} className="card p-3 flex items-center justify-between gap-2 hover:border-slate-500">
+  return <div><h1 className="text-xl font-bold mb-3">動画一覧</h1><div className="flex gap-2 overflow-x-auto pb-2 mb-2" role="tablist">{FILTERS.map(([k, label]) => <Link key={k} href={k === "all" ? "/videos" : `/videos?f=${k}`} className="chip whitespace-nowrap" aria-current={k === flt[0]}>{label}</Link>)}</div><div className="space-y-2">{list.map((v: any) => <Link key={v.id} href={`/videos/${v.id}`} className="card p-3 flex items-center justify-between gap-2 hover:border-slate-500">
     <div className="min-w-0"><div className="truncate font-medium">{v.title ?? "（企画中）"}</div><div className="text-xs text-slate-400">{v.genres?.name} ・ {fmtDate(v.created_at)}{v.duration_sec ? ` ・ ${Math.round(v.duration_sec)}秒` : ""}{v.contains_ai ? " ・ AI映像あり" : ""}{v.character_id ? " ・ キャラ出演" : ""}</div>{v.status === "hold" && <div className="text-xs text-amber-300 truncate">{v.hold_reason}</div>}<ProgressBar jobs={by.get(v.id) ?? []} status={v.status} /></div>
-    <Badge s={v.status} label={PROJECT_STATUS[v.status]} /></Link>)}{(data ?? []).length === 0 && <p className="text-sm text-slate-400">まだ動画がありません。「＋ 動画を作る」から始めましょう。</p>}</div></div>;
+    <Badge s={v.status} label={PROJECT_STATUS[v.status]} /></Link>)}{list.length === 0 && <div className="card p-6 text-center text-sm text-slate-400">{(data ?? []).length === 0 ? <><p className="mb-3">まだ動画がありません。</p><Link href="/create" className="btn btn-acc">＋ 最初の動画を作る</Link></> : "この条件の動画はありません。"}</div>}</div></div>;
 }
