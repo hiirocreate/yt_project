@@ -4,13 +4,14 @@ import { useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import { ActionButton, api, Busy, Field } from "./ui";
 import { Uploader, uploadToDrive } from "./Uploader";
+import { VoicePicker } from "./VoicePicker";
 
 const GenrePicker = ({ genres, sel, setSel }: { genres: { id: string; name: string }[]; sel: string[]; setSel: (v: string[]) => void }) =>
   <div className="flex flex-wrap gap-2">{genres.map((g) => <button type="button" key={g.id} aria-pressed={sel.includes(g.id)} className={`btn ${sel.includes(g.id) ? "btn-acc" : ""}`} onClick={() => setSel(sel.includes(g.id) ? sel.filter((x) => x !== g.id) : [...sel, g.id])}>{g.name}</button>)}</div>;
 
 /** 1画面でキャラクターを登録: 名前・使うチャンネル(ジャンル)・声・基本イラスト(・口を開けた差分)・権利確認 → 保存と同時にモデル化を開始。 */
 export function NewCharacter({ genres }: { genres: { id: string; name: string }[] }) {
-  const r = useRouter(); const [name, setName] = useState(""); const [sel, setSel] = useState<string[]>([]); const [per, setPer] = useState(""); const [speaker, setSpeaker] = useState(3); const [credit, setCredit] = useState("");
+  const r = useRouter(); const [name, setName] = useState(""); const [sel, setSel] = useState<string[]>([]); const [per, setPer] = useState(""); const [speaker, setSpeaker] = useState(3); const [credit, setCredit] = useState("VOICEVOX:ずんだもん");
   const [base, setBase] = useState<File | null>(null); const [open, setOpen] = useState<File | null>(null); const [ok, setOk] = useState(false); const [auto, setAuto] = useState(true);
   const [busy, setBusy] = useState(false); const [step, setStep] = useState(""); const [msg, setMsg] = useState("");
   const prev = (f: File | null) => f ? <img src={URL.createObjectURL(f)} alt="" className="h-24 w-24 object-contain rounded bg-[repeating-conic-gradient(#222_0_25%,#2c2c2c_0_50%)_50%/16px_16px]" /> : null;
@@ -35,7 +36,7 @@ export function NewCharacter({ genres }: { genres: { id: string; name: string }[
     <div className="grid sm:grid-cols-2 gap-3">
       <div><span className="lbl">基本イラスト（必須・正面・口を閉じた状態）</span><input type="file" accept="image/png,image/webp,image/jpeg" className="inp" onChange={(e) => setBase(e.target.files?.[0] ?? null)} />{prev(base)}</div>
       <div><span className="lbl">口を開けた差分（任意。無ければ自動合成）</span><input type="file" accept="image/png,image/webp,image/jpeg" className="inp" onChange={(e) => setOpen(e.target.files?.[0] ?? null)} />{prev(open)}</div></div>
-    <div className="grid sm:grid-cols-2 gap-3"><Field label="声の話者ID（VOICEVOX）"><input className="inp" type="number" value={speaker} onChange={(e) => setSpeaker(+e.target.value)} /></Field><Field label="声のクレジット（任意）"><input className="inp" value={credit} placeholder="VOICEVOX:四国めたん" onChange={(e) => setCredit(e.target.value)} /></Field></div>
+    <VoicePicker value={speaker} onChange={(id, cr) => { setSpeaker(id); setCredit(cr); }} />
     <Field label="口調・性格（台本に反映・任意）"><textarea className="inp" rows={2} value={per} onChange={(e) => setPer(e.target.value)} /></Field>
     <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={ok} onChange={(e) => setOk(e.target.checked)} /> 自作（ChatGPT生成）の画像で、既存キャラクター・著名人に似ておらず、商用利用できることを確認した</label>
     <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> 登録後すぐに自動でモデル化する</label>
@@ -90,7 +91,7 @@ export function RightsPanel({ characterId, character, rights }: { characterId: s
       <label className="flex items-center gap-2"><input type="checkbox" checked={f.commercial_ok} onChange={(e) => setF({ ...f, commercial_ok: e.target.checked })} /> 商用利用できる</label>
       <label className="flex items-center gap-2"><input type="checkbox" checked={f.originality_checked} onChange={(e) => setF({ ...f, originality_checked: e.target.checked })} /> 既存キャラクター・著名人に似ていないことを確認した</label></div>
     <div className="card p-3 grid grid-cols-2 gap-3"><h3 className="font-bold col-span-2">声（VOICEVOX）とキャラ設定</h3>
-      <Field label="話者ID"><input className="inp" type="number" value={v.speaker ?? 3} onChange={(e) => setV({ ...v, speaker: +e.target.value })} /></Field><Field label="クレジット"><input className="inp" value={v.credit ?? ""} placeholder="VOICEVOX:四国めたん" onChange={(e) => setV({ ...v, credit: e.target.value })} /></Field>
+      <div className="col-span-2"><VoicePicker value={v.speaker ?? 3} onChange={(id, cr) => setV({ ...v, speaker: id, credit: cr })} /></div>
       <Field label="話速"><input className="inp" type="number" step="0.05" value={v.speed ?? 1.05} onChange={(e) => setV({ ...v, speed: +e.target.value })} /></Field><Field label="標準レイアウト"><select className="inp" value={lay} onChange={(e) => setLay(e.target.value)}>{[["left", "左"], ["right", "右"], ["bottom", "下部"], ["center", "中央"], ["small", "小さめ"]].map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
       <div className="col-span-2"><Field label="口調・性格（台本に反映）"><textarea className="inp" rows={2} value={per} onChange={(e) => setPer(e.target.value)} /></Field></div></div>
     <button className="btn btn-acc">保存</button>{msg && <span role="status" className="ml-3 text-sm text-emerald-300">{msg}</span>}</form>;

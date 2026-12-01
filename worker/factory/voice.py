@@ -17,6 +17,11 @@ class Voicevox:
         try: self.http.request("GET", f"{self.base}/version", retries=0, timeout=5, service="voicevox"); return True
         except Exception: return False
 
+    def speakers(self) -> list[dict]:
+        """話者(モデル)とスタイルの一覧: [{name, styles:[{name,id}]}]（管理画面で名前から選ぶため）。"""
+        r = self.http.json("GET", f"{self.base}/speakers", service="voicevox")
+        return [{"name": sp["name"], "styles": [{"name": st["name"], "id": st["id"]} for st in sp.get("styles", []) if st.get("type", "talk") == "talk"]} for sp in r]
+
     def synth_ex(self, text: str, v: dict) -> tuple[bytes, dict]:
         """音声と、口パク用のクエリ(モーラ/音素タイミング)を返す。"""
         sp = int(v.get("speaker", 3))
@@ -55,3 +60,9 @@ def _mora_events(q: dict, speed: float, offset: float) -> list[dict]:
         moras += ap.get("moras", [])
         if ap.get("pause_mora"): moras.append({"pause": True, "vowel": "pau", "vowel_length": ap["pause_mora"].get("vowel_length", 0)})
     return moras_to_events(moras, speed, offset, float(q.get("prePhonemeLength", 0)))
+
+
+def sync_speakers(db, engine: Voicevox) -> int:
+    """VOICEVOXの話者一覧を system_settings.voicevox_speakers に保存する（失敗しても制作は止めない）。"""
+    import datetime as dt
+    lst = engine.speakers(); db.set_setting("voicevox_speakers", {"list": lst, "synced_at": dt.datetime.now(dt.timezone.utc).isoformat()}); return len(lst)

@@ -9,12 +9,18 @@ def main(argv=None):
     sub.add_parser("plan-daily"); sub.add_parser("init-drive"); sub.add_parser("budget"); sub.add_parser("report")
     rc = sub.add_parser("reconcile"); rc.add_argument("--billed", type=float, required=True)
     rs = sub.add_parser("resume"); rs.add_argument("project_id")
-    sub.add_parser("serve")
+    sub.add_parser("serve"); sub.add_parser("sync-voices")
     a = ap.parse_args(argv)
     if a.cmd == "serve":
         import uvicorn; uvicorn.run("factory.api:app", host="0.0.0.0", port=8000); return 0
     ctx = build()
+    if a.cmd == "sync-voices":
+        from .voice import sync_speakers; print(f"speakers: {sync_speakers(ctx.db, ctx.voicevox)}"); return 0
     if a.cmd == "run":
+        if "voice" in a.kinds.split(","):
+            try:
+                from .voice import sync_speakers; sync_speakers(ctx.db, ctx.voicevox)
+            except Exception as e: print("speaker sync skipped:", type(e).__name__)
         res = runner.run(ctx, a.kinds.split(","), a.max_jobs, a.max_seconds); print(json.dumps(res))
         if not a.no_dispatch: print("dispatched:", runner.dispatch_pending(ctx))
     elif a.cmd == "plan-daily": print(f"planned {len(stages.plan_daily(ctx.db))} jobs")
