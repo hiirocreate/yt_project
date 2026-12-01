@@ -98,7 +98,7 @@ def llm_readings(llm, text: str) -> dict[str, str]:
               "誤読の心配がない語は含めない。原稿の表記をそのまま surface に入れる。\n"
               'JSONのみで返答: {"readings":[{"surface":"洒落","reading":"しゃれ"}]}\n\n原稿:\n' + text[:4000])
     try:
-        r = llm.json(prompt, temperature=0.1)
+        r, _ = llm.json(prompt, temperature=0.1)
         items = r.get("readings", []) if isinstance(r, dict) else []
     except Exception: return {}
     out: dict[str, str] = {}

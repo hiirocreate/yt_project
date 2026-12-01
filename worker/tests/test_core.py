@@ -92,3 +92,15 @@ def test_firecrawl_research_feeds_material_and_sources():
     got = gather({"title": "富士山の標高", "keywords": ["富士山"]}, web=Firecrawl("K", H()))
     assert [s["rank"] for s in got["sources"]] == ["gov", "other"] and "国土地理院" in got["material"] and "](" not in got["material"]
     assert Firecrawl("").search("x") == []
+
+def test_groq_falls_back_when_model_removed():
+    from factory.llm import GroqText
+    from factory.errors import FactoryError
+    class H:
+        seen = []
+        def json(self, m, u, **kw):
+            H.seen.append(kw["json"]["model"])
+            if kw["json"]["model"] == "llama-3.3-70b-versatile": raise FactoryError('groq 404: {"error":{"code":"model_not_found"}}')
+            return {"choices": [{"message": {"content": "{}"}}], "usage": {}}
+    g = GroqText("k", "llama-3.3-70b-versatile", H()); r = g.complete("x")
+    assert H.seen == ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"] and r["provider"] == "groq:openai/gpt-oss-120b"

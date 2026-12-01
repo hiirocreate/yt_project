@@ -32,16 +32,26 @@ class GeminiText:
         sources = [{"url": c["web"]["uri"], "title": c["web"].get("title", "")} for c in gm.get("groundingChunks", []) if "web" in c]
         return {"text": text, "sources": sources, "tokens_in": u.get("promptTokenCount", 0), "tokens_out": u.get("candidatesTokenCount", 0), "provider": self.name}
 
+GROQ_FALLBACK = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "llama-3.1-8b-instant"]   # 2026-12 GroqCloudの提供モデル
+
 class GroqText:
+    """指定モデルが廃止・未提供(404/model_not_found)なら、提供中のモデルへ自動で切り替える。"""
     def __init__(self, key: str, model: str, http: Http | None = None):
-        self.key, self.model, self.http = key, model, http or Http(); self.name = f"groq:{model}"
+        self.key, self.http = key, http or Http(); self.models = list(dict.fromkeys([model, *GROQ_FALLBACK])); self.model = self.models[0]; self.name = f"groq:{self.model}"
 
     def complete(self, prompt: str, system: str = "", json_mode: bool = False, grounded: bool = False, temperature: float = 0.8) -> dict:
         if grounded: raise PermanentError("groq has no grounding")
         msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
-        body = {"model": self.model, "messages": msgs, "temperature": temperature}
-        if json_mode: body["response_format"] = {"type": "json_object"}
-        r = self.http.json("POST", "https://api.groq.com/openai/v1/chat/completions", headers={"Authorization": f"Bearer {self.key}"}, json=body, service="groq")
+        while True:
+            body = {"model": self.model, "messages": msgs, "temperature": temperature}
+            if json_mode: body["response_format"] = {"type": "json_object"}
+            try:
+                r = self.http.json("POST", "https://api.groq.com/openai/v1/chat/completions", headers={"Authorization": f"Bearer {self.key}"}, json=body, service="groq"); break
+            except FactoryError as e:
+                msg = str(e)
+                if ("model_not_found" in msg or "decommissioned" in msg or "404" in msg) and self.model != self.models[-1]:
+                    self.model = self.models[self.models.index(self.model) + 1]; self.name = f"groq:{self.model}"; continue
+                raise
         u = r.get("usage", {})
         return {"text": r["choices"][0]["message"]["content"], "sources": [], "tokens_in": u.get("prompt_tokens", 0), "tokens_out": u.get("completion_tokens", 0), "provider": self.name}
 

@@ -42,7 +42,7 @@ DEFAULT_SETTINGS = {
                  # 公式料金(2026-11確認): 出力 $12/100万tok、720p=5,792tok/s(≒$0.07/s)。請求額と必ず照合すること
                  "rate_per_sec": {"360p": 0.0232, "720p": 0.07, "1080p": 0.1043}, "input_usd_per_mtok": 1.5, "output_usd_per_mtok": 12.0,
                  "tokens_per_sec": {"360p": 1931, "720p": 5792, "1080p": 8688}},
-    "models": {"text": "gemini-3.6-flash", "grounded": "gemini-3.5-flash-lite", "groq": "llama-3.3-70b-versatile"},
+    "models": {"text": "gemini-3.6-flash", "grounded": "gemini-3.5-flash-lite", "groq": "openai/gpt-oss-120b"},
     "quality": {"min_lufs": -20, "max_lufs": -10, "max_black_sec": 1.5, "max_silence_sec": 2.5, "similarity_block": 0.55, "asr_min_ratio": 0.85},
     "storage": {"min_free_gb": 2},
     "automation": {"paused": False, "auto_publish_youtube": True, "youtube_visibility": "private", "publish_per_day": 2, "exclusive_ratio": 0.3},
