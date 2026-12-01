@@ -2,7 +2,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase/client";
-import { Badge, Field } from "./ui";
+import { ActionButton, Badge, Field } from "./ui";
 
 export function ChannelRow({ c }: { c: Record<string, any> }) {
   const r = useRouter(); const up = async (p: Record<string, unknown>) => { await supabaseBrowser().from("channels").update(p).eq("id", c.id); r.refresh(); };
@@ -10,7 +10,8 @@ export function ChannelRow({ c }: { c: Record<string, any> }) {
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs"><label className="flex items-center gap-1.5"><input type="checkbox" checked={c.auto_publish} onChange={(e) => up({ auto_publish: e.target.checked })} />自動投稿</label>
       <label className="flex items-center gap-1.5"><input type="checkbox" checked={c.api_audited} onChange={(e) => up({ api_audited: e.target.checked })} />API審査に合格済み</label>
       {c.platform === "tiktok" && <label className="flex items-center gap-1.5">方式 <select className="bg-transparent" value={c.tiktok_mode} onChange={(e) => up({ tiktok_mode: e.target.value })}><option value="inbox">受信箱へ転送（標準）</option><option value="direct" disabled={!c.api_audited}>直接投稿（審査後）</option></select></label>}
-      <button className="underline text-slate-400" onClick={() => confirm("この接続を解除しますか？投稿履歴は残ります。") && up({ archived_at: new Date().toISOString(), status: "disconnected", token_enc: null })}>解除</button></div>
+      </div>
+    <div className="pt-1"><ActionButton danger url={`/api/channels/${c.id}/disconnect`} label="🔌 接続を解除" done="解除しました" confirm={`${c.platform === "youtube" ? "YouTube" : "TikTok"}「${c.display_name}」の接続を解除します。\n・${c.platform === "youtube" ? "Google" : "TikTok"}側の許可も取り消します\n・予約中の投稿は「未投稿」に戻ります（投稿履歴は残ります）\nよろしいですか？`} /></div>
     {!c.api_audited && <p className="text-xs text-amber-300">{c.platform === "youtube" ? "未審査のAPIでは動画が非公開になる場合があります。" : "未審査のため、公開投稿(Direct Post)は使わず受信箱へ転送します。"}</p>}</div>;
 }
 

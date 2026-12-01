@@ -74,7 +74,7 @@ def gather(topic: dict, grounded_llm=None, wiki: Wikipedia | None = None, web: F
         try:
             q = " ".join([topic["title"], *(topic.get("keywords") or [])[:3]])
             found = sorted(web.search(q), key=lambda s: RANKS.index(s["rank"]))       # 公的機関・学術・報道を優先
-            budget = 9000
+            budget = 5000                                   # 無料LLMの入力上限に収まる量
             for s in found:
                 if budget <= 0: break
                 body = s["text"][:min(3500, budget)]; budget -= len(body)

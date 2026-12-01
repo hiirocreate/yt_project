@@ -104,3 +104,16 @@ def test_groq_falls_back_when_model_removed():
             return {"choices": [{"message": {"content": "{}"}}], "usage": {}}
     g = GroqText("k", "llama-3.3-70b-versatile", H()); r = g.complete("x")
     assert H.seen == ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"] and r["provider"] == "groq:openai/gpt-oss-120b"
+
+def test_groq_shrinks_prompt_on_tpm_limit():
+    from factory.llm import GroqText
+    from factory.errors import FactoryError
+    class H:
+        sizes = []
+        def json(self, m, u, **kw):
+            n = len(kw["json"]["messages"][-1]["content"]); H.sizes.append(n)
+            if n > 3000: raise FactoryError(f"groq 413: Request too large ... (TPM): Limit 3000, Requested {n}, please reduce")
+            return {"choices": [{"message": {"content": "{}"}}], "usage": {}}
+    prompt = "指示: 台本を書く。\n\n" + "資料" * 3000 + "\n\n出力はJSON"
+    GroqText("k", "openai/gpt-oss-120b", H()).complete(prompt)
+    assert H.sizes[0] > 3000 and H.sizes[-1] <= 3000

@@ -34,6 +34,16 @@ class GeminiText:
 
 GROQ_FALLBACK = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "llama-3.1-8b-instant"]   # 2026-12 GroqCloudの提供モデル
 
+def shrink_prompt(prompt: str, remove: int) -> str:
+    """長すぎるプロンプトを、指示文は残したまま一番長い段落(=資料)の後ろ側から削って短くする。"""
+    paras = prompt.split("\n\n")
+    for _ in range(len(paras)):
+        if remove <= 0: break
+        i = max(range(len(paras)), key=lambda k: len(paras[k]))
+        if len(paras[i]) < 400: break
+        cut = min(remove, len(paras[i]) - 300); paras[i] = paras[i][:len(paras[i]) - cut] + "…（以下略）"; remove -= cut
+    return "\n\n".join(paras)
+
 class GroqText:
     """指定モデルが廃止・未提供(404/model_not_found)なら、提供中のモデルへ自動で切り替える。"""
     def __init__(self, key: str, model: str, http: Http | None = None):
@@ -42,6 +52,7 @@ class GroqText:
     def complete(self, prompt: str, system: str = "", json_mode: bool = False, grounded: bool = False, temperature: float = 0.8) -> dict:
         if grounded: raise PermanentError("groq has no grounding")
         msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+        shrinks = 0
         while True:
             body = {"model": self.model, "messages": msgs, "temperature": temperature}
             if json_mode: body["response_format"] = {"type": "json_object"}
@@ -49,6 +60,10 @@ class GroqText:
                 r = self.http.json("POST", "https://api.groq.com/openai/v1/chat/completions", headers={"Authorization": f"Bearer {self.key}"}, json=body, service="groq"); break
             except FactoryError as e:
                 msg = str(e)
+                m = re.search(r"Limit (\d+), Requested (\d+)", msg)
+                if ("413" in msg or "too large" in msg.lower()) and m and shrinks < 3:        # 無料枠のTPM超過: 資料を削って再送
+                    lim, req = int(m.group(1)), int(m.group(2)); text = msgs[-1]["content"]
+                    msgs[-1]["content"] = shrink_prompt(text, int(len(text) * (1 - lim * 0.85 / req)) + 200); shrinks += 1; continue
                 if ("model_not_found" in msg or "decommissioned" in msg or "404" in msg) and self.model != self.models[-1]:
                     self.model = self.models[self.models.index(self.model) + 1]; self.name = f"groq:{self.model}"; continue
                 raise
