@@ -114,3 +114,31 @@ def build_timeline(scenes_in: list[dict], durs: list[float], default_layout: str
         lay = L.pick_layout(p, default_layout, bool(card), i, len(planned)); res = L.resolve(lay, canvas, card)
         out.append(SceneTL(p["start"], p["end"], p["emotion"], p["gesture"], lay, bool(p["visible"]) and res["visible"], res["scale"] or 1.0))
     return out
+
+
+class MultiTrack:
+    """掛け合い: 複数キャラのトラックを1つの透過映像に合成。話していないキャラは少し暗く・小さく見せ、話し手を目立たせる。"""
+    def __init__(self, tracks: list[tuple[str, "Track"]], speaking: list[tuple[float, float, str]], fps: int):
+        self.tracks = [(r, t) for r, t in tracks if t.view]; self.speaking, self.fps = speaking, fps
+        if not self.tracks: self.view = None; return
+        xs = [t.view for _, t in self.tracks]; x0 = min(v[0] for v in xs); y0 = min(v[1] for v in xs); x1 = max(v[0] + v[2] for v in xs); y1 = max(v[1] + v[3] for v in xs)
+        self.view = (x0, y0, x1 - x0 + (x1 - x0) % 2, y1 - y0 + (y1 - y0) % 2); self.n = max(t.n for _, t in self.tracks)
+
+    def who(self, t: float) -> str | None:
+        for a, b, r in self.speaking:
+            if a - 0.05 <= t <= b + 0.15: return r
+        return None
+
+    def frames(self):
+        if not self.view: return
+        vx, vy, vw, vh = self.view; gens = [(r, t, t.frames()) for r, t in self.tracks]
+        for f in range(self.n):
+            canvas = Image.new("RGBA", (vw, vh), (0, 0, 0, 0)); active = self.who((f + 0.5) / self.fps)
+            for r, t, g in gens:
+                try: raw = next(g)
+                except StopIteration: continue
+                tvx, tvy, tvw, tvh = t.view; im = Image.frombytes("RGBA", (tvw, tvh), raw)
+                if active and r != active:                      # 聞き役は少し暗く
+                    rgb = im.convert("RGB").point(lambda v: int(v * 0.78)); im = Image.merge("RGBA", (*rgb.split(), im.getchannel("A")))
+                canvas.alpha_composite(im, (tvx - vx, tvy - vy))
+            yield canvas.tobytes()

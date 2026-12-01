@@ -90,3 +90,25 @@ def test_static_character_fallback_when_model_is_still_image(ctx, tmp_path):
 def test_pipeline_without_character_unaffected(ctx):
     db = ctx.db; ctx.drive.init_tree([]); stages.plan_daily(db, T0); drain(ctx); p = db.where("video_projects")[0]
     assert p["status"] == "published" and p["character_id"] is None
+
+
+def test_dialogue_two_characters_with_two_voices(ctx, tmp_path):
+    """2体のキャラが承認済みなら掛け合い台本になり、セリフごとに話者の声で合成、2体とも動画に登場する。"""
+    db = ctx.db; seen = []
+    orig = ctx.voicevox.synth
+    def synth(text, v): seen.append(v.get("speaker")); return orig(text, v)
+    ctx.voicevox.synth = synth
+    cs_ = []
+    for i, code in enumerate(("Character_001", "Character_002")):
+        c, v = register(ctx, tmp_path, code=code); db.update("characters", c["id"], {"name": ["ずんだ", "めたん"][i], "voice": {"speaker": [3, 2][i], "speed": 1.0}})
+        db.enqueue("character_model", None, {"character_id": str(c["id"]), "version_id": str(v["id"])}, idem=f"cm{i}", max_attempts=2); drain(ctx); approve(db, c, db.get("character_versions", v["id"])); cs_.append(c)
+    ctx.drive.init_tree(["02_Genre_A"]); stages.plan_daily(db, T0); drain(ctx)
+    assert db.q("select kind,status,error from video_jobs where status in ('FAILED','HOLD')") == [], db.q("select message, detail from error_logs")
+    p = db.where("video_projects")[0]; assert [m["role"] for m in p["cast_members"]] == ["A", "B"]
+    sc = stages._latest_script(db, str(p["id"])); assert all({l["speaker"] for l in s["lines"]} == {"A", "B"} for s in sc["scenes"])
+    nar = db.one("select meta from generated_files where project_id=%s and kind='narration'", [p["id"]])["meta"]; assert nar["dialogue"] and {s["speaker"] for s in nar["sentences"]} == {"A", "B"}
+    assert {3, 2} <= set(seen)                                          # 2人ぶんの声で合成
+    ass = Path(ctx.drive.ids[db.one("select drive_file_id from generated_files where project_id=%s and kind='subtitles'", [p["id"]])["drive_file_id"]]).read_text()
+    assert "ずんだ" in ass and "めたん" in ass                           # 話者名タグ
+    info = db.one("select meta from generated_files where project_id=%s and kind='final'", [p["id"]])["meta"]["character"]
+    assert info["level"] == "dialogue" and all(info["dialogue"][r]["level"] != "none" for r in ("A", "B")), info

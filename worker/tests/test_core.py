@@ -43,7 +43,8 @@ def test_affordable_seconds_scales_down(db):
 def test_reading_and_subtitles():
     assert reading.normalize("高さは3776mです") == "高さは三千七百七十六メートルです"
     lines = subtitles.split_caption_lines("日本で一番高い山として知られています。"); assert all(len(l) <= 16 for l in lines)
-    ass = subtitles.to_ass(subtitles.timeline([{"text": "富士山は日本一の山です。", "start": 0.3, "dur": 2.0}]), "pop", ["日本一"]); assert "\\kf" in ass and "日本一" in ass
+    ass = subtitles.to_ass(subtitles.timeline([{"text": "富士山は日本一の山です。", "start": 0.3, "dur": 2.0}]), "pop", ["日本一"], mode="karaoke"); assert "\\kf" in ass and "日本一" in ass
+    mix = subtitles.to_ass(subtitles.timeline([{"text": "これは驚きだ！", "start": 0, "dur": 1.0}, {"text": "なぜでしょうか？", "start": 1.2, "dur": 1.0}, {"text": "富士山は日本一の山です。", "start": 2.4, "dur": 2.0}]), "pop", ["日本一"]); assert "Impact" in mix and "\\alpha&HFF&" in mix
 
 def test_similarity_blocks_dupes():
     s = similarity.max_similarity({"title": "富士山の高さの秘密", "text": "", "keywords": ["富士山"], "theme": None}, [{"id": "1", "title": "富士山の高さの秘密とは", "text": "", "keywords": ["富士山"], "theme": None}])

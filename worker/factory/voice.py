@@ -54,6 +54,22 @@ def build_narration(engine: Voicevox, narration: str, voice: dict, dest: Path, d
     with wave.open(str(dest), "wb") as w: w.setnchannels(1); w.setsampwidth(width); w.setframerate(rate); w.writeframes(pcm)
     return {"path": dest, "duration": round(t, 3), "sentences": timings, "mouth_events": events}
 
+def build_dialogue(engine: Voicevox, items: list[dict], dest: Path, dictionary: dict[str, str] | None = None, lead: float = 0.3, tail: float = 0.8, pause: float = 0.28) -> dict:
+    """掛け合い: items=[{text, voice, speaker}] をセリフごとに話者の声で合成して連結。口パクは話者ごとに分けて返す。"""
+    timings, pcm, rate, width, t = [], b"", 24000, 2, lead; by: dict[str, list] = {}; allev: list = []
+    for it in items:
+        v = it["voice"]
+        if hasattr(engine, "synth_ex"): wav, q = engine.synth_ex(normalize(it["text"], dictionary), v)
+        else: wav, q = engine.synth(normalize(it["text"], dictionary), v), None
+        rate, width, frames = _wav_info(wav); dur = len(frames) / (rate * width)
+        tm = {"text": it["text"], "start": round(t, 3), "dur": round(dur, 3), "speaker": it["speaker"]}
+        if q: tm["spans"] = _spans(q, dur, t); ev = _mora_events(q, float(v.get("speed", 1.0)), t); by.setdefault(it["speaker"], []).extend(ev); allev += ev
+        timings.append(tm); gap = float(v.get("pause", pause)); pcm += frames + b"\x00" * int(rate * gap) * width; t += dur + gap
+    pcm = b"\x00" * int(rate * lead) * width + pcm + b"\x00" * int(rate * tail) * width; t += tail
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(dest), "wb") as w: w.setnchannels(1); w.setsampwidth(width); w.setframerate(rate); w.writeframes(pcm)
+    return {"path": dest, "duration": round(t, 3), "sentences": timings, "mouth_events": allev, "mouth_events_by": by}
+
 def _spans(q: dict, dur: float, offset: float) -> list[list[float]]:
     """audio_query から「声が出ている区間」(息継ぎ=pause_moraで区切る)の絶対時刻を返す。字幕のカラオケ同期に使う。
     audio_queryの長さは話速適用前の値なので、実際のwavの長さに合わせて全体を伸縮する。"""

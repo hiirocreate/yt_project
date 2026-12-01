@@ -22,6 +22,16 @@ def pick_for_project(db, genre_id: str, media: list[str] | None = None) -> tuple
         if v and v["status"] == "approved": return c, v
     return None
 
+def pick_cast(db, genre_id: str, media: list[str] | None = None, n: int = 2) -> list[tuple[dict, dict]]:
+    """掛け合い用: ジャンルに割り当てられた承認済みキャラを最大n人(登録順)。"""
+    out = []
+    for c in db.q("select * from characters where status='approved' and archived_at is null and %s = any(genre_ids) and current_version_id is not null order by created_at", [genre_id]):
+        if media and not set(media) & set(c["media"]): continue
+        v = db.get("character_versions", c["current_version_id"])
+        if v and v["status"] == "approved": out.append((c, v))
+        if len(out) >= n: break
+    return out
+
 def load_version(ctx, version: dict) -> tuple[dict, Path]:
     """承認済み版の画像群をDriveからキャッシュへ取得(版IDごと。同じ版は再ダウンロードしない)。"""
     d = ctx.tmp("char_cache") / str(version["id"])
@@ -104,6 +114,21 @@ def prepare(ctx, project: dict, scenes: list[dict], durs: list[float], narr_meta
     rep = check_track(tr, model, d, wav, events, fps, puppet_level=level); rep["lipsync_source"] = src; rep["layouts"] = [(s.layout, s.visible, round(s.scale, 2)) for s in tl]
     return {"track": tr, "report": rep, "model": model, "character": ch, "version": ver}
 
+
+def prepare_member(ctx, char_id: str, ver_id: str, seed: int, scenes: list[dict], durs: list[float], events: list[dict], wav: Path, cards: list[Path | None],
+                   layout: str, fps: int = 30, level: str = "full") -> dict:
+    """掛け合いの1人ぶんのトラック(立ち位置を固定)。wav はこの話者の声だけを残した音声(口パク同期の検査用)。"""
+    ver = ctx.db.get("character_versions", ver_id); ch = ctx.db.get("characters", char_id); model, d = load_version(ctx, ver)
+    puppet = T.Puppet(model, d); puppet.static = puppet.static or level == "static" or ver["fallback_level"] != "full"
+    total = sum(durs)
+    if not events: events = lipsync.amplitude_events(wav)               # 音素情報が無ければ、この話者の声だけの音量から口パク
+    mw = lipsync.weights(events, fps, total)
+    sc = [{**s, "char_layout": layout, "char_visible": True} for s in scenes]; cb = [card_bbox(c) for c in cards]
+    tl = T.build_timeline(sc, durs, layout, tuple(model["canvas"]), cb)
+    tr = T.Track(puppet, tl, mw, fps, total, seed=seed); tr.cards = cb
+    from .qc import check_track
+    rep = check_track(tr, model, d, wav, events, fps, puppet_level=level)
+    return {"track": tr, "report": rep, "name": ch["name"]}
 
 def h_character_preview(ctx, job: dict) -> dict:
     """管理画面で編集した版(モデルJSONのみ変更・画像は共有)のプレビュー動画を生成し、レビュー待ちにする。再モデル化(画像処理)はしない。"""

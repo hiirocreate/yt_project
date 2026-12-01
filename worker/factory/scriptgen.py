@@ -20,7 +20,7 @@ def choose_structure(db: Repo, genre_id: str, rnd: random.Random | None = None) 
     recent = [r["structure"] for r in last]; pool = [k for k in STRUCTURES if k not in recent] or list(STRUCTURES)
     return rnd.choice(pool)
 
-def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, material: str, sources: list[dict], revise: str = "", character: dict | None = None) -> str:
+def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, material: str, sources: list[dict], revise: str = "", character: dict | None = None, cast: list[dict] | None = None) -> str:
     n = int(target_sec * CHARS_PER_SEC)
     src = "\n".join(f"- [{s['rank']}] {s['title']} {s['url']}" for s in sources) or "（情報源なし）"
     char = ""
@@ -28,6 +28,11 @@ def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, mate
         char = (f"\n【キャラクター】解説役は「{character['name']}」。口調・性格: {character.get('personality') or '親しみやすく元気'}。台本はこのキャラクターのセリフとして自然な話し言葉にする。"
                 "各sceneに emotion(neutral|smile|surprise|confused|serious|sad|angry|cry|depressed|panic)、gesture(idle|explain|point|think|surprise|joy|trouble)、必要なら char_layout(left|right|bottom|center|small)、"
                 "図解に集中させたい場面は char_visible:false を付ける。表情やジェスチャーは場面の内容に合う時だけ付け、頻繁に変えない（同じ表情が続いてよい）。")
+    if cast and len(cast) >= 2:
+        who = " / ".join(f"{m['role']}=「{m['name']}」(口調・性格: {m.get('personality') or '自然な話し言葉'})" for m in cast)
+        char = (f"\n【掛け合い】{who} の2人の会話で進める。役割: Aは解説役、Bは聞き役(驚く・質問する・ツッコむ)。"
+                "各sceneに lines:[{\"speaker\":\"A|B\",\"text\":\"1文(25字以内)\",\"emotion\":\"neutral|smile|surprise|confused|serious|sad|angry|cry|depressed|panic\"}] を2〜4個。"
+                "Bのセリフは全体の3〜4割。説明の丸投げではなく、自然なリアクションと短いやり取りにする。narrationは各linesのtextを順につなげたものにする。")
     return f"""ショート動画の台本を日本語で作ってください。{char}目標尺{target_sec}秒、ナレーション合計およそ{n}文字(±12%)。
 ジャンル: {genre['name']} / 文体: {genre.get('tone') or '親しみやすく簡潔'} / 想定視聴者: {genre.get('audience','')}
 テーマ: {topic['title']} / 独自の切り口: {topic.get('angle','')}
@@ -53,11 +58,24 @@ def validate(s: dict, target_sec: int) -> list[str]:
     if sum(1 for x in sc if (x.get("visual") or {}).get("type") == "ai") > 3: errs.append("AI映像シーンが多すぎる")
     return errs
 
-def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material: str, sources: list[dict], structure: str, tries: int = 3, character: dict | None = None) -> dict:
+def normalize_dialogue(s: dict, roles: list[str]) -> list[str]:
+    """掛け合い台本を整える: 各sceneの lines を検証し、narration を lines から作り直す。"""
+    errs = []; used = set()
+    for i, sc in enumerate(s.get("scenes") or []):
+        lines = [l for l in (sc.get("lines") or []) if isinstance(l, dict) and (l.get("text") or "").strip()]
+        for l in lines:
+            l["speaker"] = l.get("speaker") if l.get("speaker") in roles else roles[0]; l["text"] = l["text"].strip(); used.add(l["speaker"])
+        if not lines: errs.append(f"scene{i}にlinesが無い"); continue
+        sc["lines"] = lines; sc["narration"] = "".join(l["text"] if re.search(r"[。！？!?]$", l["text"]) else l["text"] + "。" for l in lines)
+    if len(used) < len(roles): errs.append("全員が話していない")
+    return errs
+
+def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material: str, sources: list[dict], structure: str, tries: int = 3, character: dict | None = None, cast: list[dict] | None = None) -> dict:
     revise = ""
     for _ in range(tries):
-        s, meta = llm.json(build_prompt(topic, genre, structure, target_sec, material, sources, revise, character), temperature=0.85)
-        errs = validate(s, target_sec)
+        s, meta = llm.json(build_prompt(topic, genre, structure, target_sec, material, sources, revise, character, cast), temperature=0.85)
+        errs = normalize_dialogue(s, [m["role"] for m in cast]) if cast else []
+        errs += validate(s, target_sec)
         if not errs: s["structure"] = structure; s["narration"] = "".join(x["narration"] for x in s["scenes"]); s["_provider"] = meta["provider"]; return s
         revise = "前回の問題を直してください: " + " / ".join(errs)
     raise HoldForReview("台本の品質条件を満たせませんでした", {"errors": errs})

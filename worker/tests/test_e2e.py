@@ -34,6 +34,9 @@ class FakeLLM:
                                "visual": {"type": "ai" if i == 1 else "stock" if i in (0, 3) else "motion", "query": "mountain landscape", "prompt": "A snowy mountain at sunrise, single continuous shot, no text, no dialogue."},
                                "importance": 0.9 if i == 1 else 0.4, "emphasis": ["日本一"] if i == 0 else [],
                                "emotion": ["smile", "neutral", "surprise", "neutral", "serious", "smile"][i], "gesture": ["explain", "idle", "surprise", "point", "idle", "joy"][i]})
+            if "【掛け合い】" in prompt:                     # 掛け合い: 各シーンをA/Bのセリフに分ける
+                for sc_ in scenes:
+                    t = sc_["narration"]; h = max(len(t) // 2, 4); sc_["lines"] = [{"speaker": "A", "text": t[:h], "emotion": "smile"}, {"speaker": "B", "text": t[h:], "emotion": "surprise"}]
             return {"title": "富士山の標高の秘密", "hook": "日本一の山の高さ、知っていますか？", "scenes": scenes, "caption": "富士山の標高について解説", "hashtags": ["#富士山", "#雑学"], "facts": [], "bgm_mood": "calm"}, {"provider": "fake"}
         if "事実主張を" in prompt: return {"claims": [{"claim": "標高3776m", "verdict": "SUPPORTED", "note": ""}], "fabricated_quote": False}, {"provider": "fake"}
         raise AssertionError("unexpected prompt: " + prompt[:60])
