@@ -147,7 +147,8 @@ def caption_mode(sc: dict, idx: int, mode: str = "mix") -> str:
     return "karaoke" if sc.get("si", 0) % 2 == 0 else "pop"
 
 def to_ass(screens: list[dict], preset: str = "pop", emphasis: list[str] | None = None, width: int = 1080, height: int = 1920,
-           highlight: str | None = None, size: int | None = None, mode: str = "mix", accent: str | None = None, speakers: dict | None = None) -> str:
+           highlight: str | None = None, size: int | None = None, mode: str = "mix", accent: str | None = None, speakers: dict | None = None,
+           center_free: bool = True) -> str:
     """字幕ASS。見せ方は画面ごとに karaoke(読み上げ位置で色が変わる) / pop(文節が読まれる瞬間に弾んで出る) / impact(画面中央に大きく) / plain を切り替える。
     文字は丸ゴシック極太+二重縁取り(外側=アクセント色、内側=黒)で、テロップらしい見た目にする。"""
     st = PRESETS.get(preset, PRESETS["pop"]); sz = size or st["size"]
@@ -178,7 +179,9 @@ def to_ass(screens: list[dict], preset: str = "pop", emphasis: list[str] | None 
         if md == "impact":
             text = "\\N".join("".join(_strip_end(p) if (li == len(sc["lines"]) - 1 and j == len(ln) - 1) else p for j, (p, _, _) in enumerate(ln)) for li, ln in enumerate(sc["lines"]))
             longest = max(sum(len(p) for p, _, _ in ln) for ln in sc["lines"]); fs = min(int(sz * 1.35), int((width - 140) / max(longest, 1) * 0.95))
-            yy = int(height * 0.46); anim = f"\\an5\\pos({cx},{yy})\\fs{fs}\\frz-3\\fscx40\\fscy40\\t(0,140,\\fscx112\\fscy112)\\t(140,240,\\fscx100\\fscy100)\\t(240,300,\\frz-1)\\fad(0,120)"
+            # 画面中央が空いていれば中央に、キャラクターがいる動画では字幕帯の位置に大きく出す(キャラと重ねない)
+            pos = f"\\an5\\pos({cx},{int(height * 0.46)})" if center_free else f"\\an2\\pos({cx},{y})"
+            anim = f"{pos}\\fs{fs}\\frz-3\\fscx40\\fscy40\\t(0,140,\\fscx112\\fscy112)\\t(140,240,\\fscx100\\fscy100)\\t(240,300,\\frz-1)\\fad(0,120)"
             ev.append(f"Dialogue: 0,{s0},{s1},ImpactBack,,0,0,0,,{{{anim}\\3c{ring}&\\1c{ring}&}}{text}")
             ev.append(f"Dialogue: 1,{s0},{s1},Impact,,0,0,0,,{{{anim}}}{text}")
             continue

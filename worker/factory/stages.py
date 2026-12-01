@@ -207,7 +207,7 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
     screens = subtitles.timeline(sents)
     ass_text = subtitles.to_ass(screens, (g.get("subtitle") or {}).get("preset", "pop"), emphasis, highlight=(g.get("subtitle") or {}).get("highlight"), size=(g.get("subtitle") or {}).get("size"),
                                 accent=(g.get("style") or {}).get("accent"), mode=(g.get("subtitle") or {}).get("mode", "mix"),
-                                speakers={m["role"]: m["name"] for m in cast} if dialogue else None)
+                                speakers={m["role"]: m["name"] for m in cast} if dialogue else None, center_free=not p["character_id"])
     ass = work / "subtitles.ass"; ass.write_text(ass_text, encoding="utf-8")
     meta = {"scene_durs": durs, "duration": res["duration"], "asr": asr_res, "voice": vset, "sentences": sents, "mouth_events": res.get("mouth_events", []), "mouth_events_by": res.get("mouth_events_by") if dialogue else None, "dialogue": dialogue, "sfx_cues": subtitles.sfx_cues(screens, emphasis)}
     wu = ctx.drive.upload(wav, folders["Audio"], "narration.wav", "audio/wav"); au = ctx.drive.upload(ass, folders["Subtitles"], "subtitles.ass", "text/plain")
