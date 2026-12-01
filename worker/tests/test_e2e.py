@@ -166,6 +166,7 @@ def test_publish_is_separate_trigger_and_per_platform(ctx):
         if runner.run(ctx, ALL, max_jobs=30) == {"ok": 0, "failed": 0, "hold": 0}: break
     p = db.where("video_projects")[0]; assert p["status"] == "ready" and FakeYT.uploads == []
     pjs = db.q("select * from publishing_jobs order by platform"); assert [x["platform"] for x in pjs] == ["tiktok", "youtube"] and all(x["status"] == "queued" and x["scheduled_at"] for x in pjs)
+    db.q("update publishing_jobs set scheduled_at=now() + interval '3 hours'")      # 実時刻に依存しないよう予約を3時間後に固定
     assert publishing.publish_due(ctx)["queued"] == []                    # 予約時刻前は何もしない
     yt = [x for x in pjs if x["platform"] == "youtube"][0]; db.q("update publishing_jobs set scheduled_at=now() where id=%s", [yt["id"]])
     assert publishing.publish_due(ctx)["queued"] == [str(yt["id"])]; runner.run(ctx, ALL, max_jobs=10)
