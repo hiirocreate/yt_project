@@ -79,3 +79,16 @@ def test_pixabay_search_parses_hits_and_is_optional():
     r = Pixabay("K", H()).search("mountain"); assert len(r) == 1 and r[0]["creator"] == "u" and r[0]["url"].startswith("https://")
     assert Pixabay("").search("x") == [] and Pexels("").search("x") == []       # キーが無ければ空(モーション背景へフォールバック)
     assert Pixabay.license["commercial"] and Pixabay.source == "pixabay"
+
+def test_firecrawl_research_feeds_material_and_sources():
+    from factory.sources import Firecrawl, gather
+    class H:
+        def json(self, m, u, **kw):
+            assert u.endswith("/v2/search") and kw["headers"]["Authorization"] == "Bearer K" and kw["json"]["scrapeOptions"]["formats"] == [{"type": "markdown"}]
+            return {"success": True, "data": {"web": [
+                {"url": "https://example.com/blog", "title": "ブログ", "markdown": "# 見出し\n[リンク](https://x)本文です。" * 20},
+                {"url": "https://www.gsi.go.jp/x", "title": "国土地理院", "markdown": "富士山の標高は3776メートルです。" * 10},
+                {"url": "https://short.example", "title": "短い", "markdown": "短"}]}}
+    got = gather({"title": "富士山の標高", "keywords": ["富士山"]}, web=Firecrawl("K", H()))
+    assert [s["rank"] for s in got["sources"]] == ["gov", "other"] and "国土地理院" in got["material"] and "](" not in got["material"]
+    assert Firecrawl("").search("x") == []

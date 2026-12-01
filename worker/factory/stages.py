@@ -69,7 +69,7 @@ def h_plan(ctx: Ctx, job: dict) -> dict:
 # ---------------------------------------------------------------- script
 def h_script(ctx: Ctx, job: dict) -> dict:
     db = ctx.db; p = db.get("video_projects", job["project_id"]); g = db.get("genres", p["genre_id"]); topic = p["topic"]
-    got = sources.gather(topic, ctx.grounded, ctx.wiki); structure = scriptgen.choose_structure(db, g["id"], random.Random(str(p["id"])))
+    got = sources.gather(topic, ctx.grounded, ctx.wiki, getattr(ctx, "web", None)); structure = scriptgen.choose_structure(db, g["id"], random.Random(str(p["id"])))
     chrow = db.get("characters", p["character_id"]) if p["character_id"] else None
     script = scriptgen.generate(ctx.llm, db, topic, g, int(p["duration_target"]), got["material"], got["sources"], structure, character=chrow)
     report = factcheck.check(ctx.llm, script, got["material"], got["sources"], topic, g)

@@ -14,7 +14,7 @@ class Env:
     gemini_key: str = ""            # 無料枠プロジェクト（テキスト）
     gemini_paid_key: str = ""       # 有料プロジェクト（Omni動画/グラウンディング）。予算で制限
     groq_key: str = ""
-    pexels_key: str = ""; pixabay_key: str = ""
+    pexels_key: str = ""; pixabay_key: str = ""; firecrawl_key: str = ""
     voicevox_url: str = "http://127.0.0.1:50021"
     google_client_id: str = ""; google_client_secret: str = ""; google_refresh_token: str = ""
     drive_root_id: str = ""
@@ -29,7 +29,7 @@ class Env:
     def load(cls) -> "Env":
         g = os.environ.get
         return cls(database_url=g("DATABASE_URL", ""), gemini_key=g("GEMINI_API_KEY", ""), gemini_paid_key=g("GEMINI_PAID_API_KEY", ""),
-                   groq_key=g("GROQ_API_KEY", ""), pexels_key=g("PEXELS_API_KEY", ""), pixabay_key=g("PIXABAY_API_KEY", ""), voicevox_url=g("VOICEVOX_URL", "http://127.0.0.1:50021"),
+                   groq_key=g("GROQ_API_KEY", ""), pexels_key=g("PEXELS_API_KEY", ""), pixabay_key=g("PIXABAY_API_KEY", ""), firecrawl_key=g("FIRECRAWL_API_KEY", ""), voicevox_url=g("VOICEVOX_URL", "http://127.0.0.1:50021"),
                    google_client_id=g("GOOGLE_CLIENT_ID", ""), google_client_secret=g("GOOGLE_CLIENT_SECRET", ""), google_refresh_token=g("GOOGLE_REFRESH_TOKEN", ""),
                    drive_root_id=g("DRIVE_ROOT_FOLDER_ID", ""), tiktok_client_key=g("TIKTOK_CLIENT_KEY", ""), tiktok_client_secret=g("TIKTOK_CLIENT_SECRET", ""),
                    token_key=g("TOKEN_ENCRYPTION_KEY", ""), github_token=g("GITHUB_TOKEN", ""), github_repo=g("GITHUB_REPOSITORY", ""),

@@ -9,7 +9,7 @@ from .db import Repo
 class Ctx:
     """ジョブ実行に必要な依存。テストでは偽物を注入する。"""
     db: Repo; env: Env; drive: object; llm: object; grounded: object | None = None; omni: object | None = None
-    pexels: object | None = None; voicevox: object | None = None; wiki: object | None = None; asr: object | None = None
+    pexels: object | None = None; voicevox: object | None = None; wiki: object | None = None; asr: object | None = None; web: object | None = None
     youtube_factory: object | None = None; tiktok_factory: object | None = None
     work: Path = field(default_factory=lambda: Path("/tmp/svf")); now: callable = lambda: dt.datetime.now(dt.timezone.utc)  # type: ignore[assignment]
     fontsdir: str | None = None
@@ -25,7 +25,7 @@ def build(env: Env | None = None) -> Ctx:
     from .omni import Omni
     from .stock import Pexels, Pixabay
     from .voice import Voicevox
-    from .sources import Wikipedia
+    from .sources import Wikipedia, Firecrawl
     from .publish_youtube import YouTube
     from .publish_tiktok import TikTok
     env = env or Env.load(); db = connect(env.database_url); http = Http(); models = db.setting("models")
@@ -51,5 +51,5 @@ def build(env: Env | None = None) -> Ctx:
             from .crypto import decrypt_json; refresh = decrypt_json(row["value"]["token_enc"], env.token_key)["refresh_token"]
         if cfg and not root: root = cfg["value"].get("root_id", "")
     return Ctx(db=db, env=env, drive=Drive(env.google_client_id, env.google_client_secret, refresh, root, http), llm=llm, grounded=grounded,
-               omni=Omni(env.gemini_paid_key, db, http) if env.gemini_paid_key else None, pexels=(Pixabay(env.pixabay_key, http) if env.pixabay_key and not env.pexels_key else Pexels(env.pexels_key, http)), voicevox=Voicevox(env.voicevox_url, http), wiki=Wikipedia(http),
+               omni=Omni(env.gemini_paid_key, db, http) if env.gemini_paid_key else None, pexels=(Pixabay(env.pixabay_key, http) if env.pixabay_key and not env.pexels_key else Pexels(env.pexels_key, http)), voicevox=Voicevox(env.voicevox_url, http), wiki=Wikipedia(http), web=Firecrawl(env.firecrawl_key, http) if env.firecrawl_key else None,
                youtube_factory=yt, tiktok_factory=tt, work=work, fontsdir="/usr/share/fonts/opentype/noto", asr=asr)

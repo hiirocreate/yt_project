@@ -1,4 +1,4 @@
-"""情報源: 優先順位 公的機関 > 公式 > 学術 > 報道 > その他。Geminiのグラウンディング(有料キー・無料の月5,000検索枠内)またはWikipedia(無料)から取得。"""
+"""情報源: 優先順位 公的機関 > 公式 > 学術 > 報道 > その他。Firecrawl(Web検索+本文取得)・Geminiのグラウンディング(有料キー)・Wikipedia(無料)から取得。"""
 from __future__ import annotations
 import re
 from urllib.parse import urlparse
@@ -33,7 +33,35 @@ class Wikipedia:
         p = sorted(pages.values(), key=lambda x: x.get("index", 0))[0]
         return {"url": p.get("fullurl"), "title": p.get("title"), "text": p.get("extract", ""), "license": "CC BY-SA 4.0", "rank": "other"}
 
-def gather(topic: dict, grounded_llm=None, wiki: Wikipedia | None = None) -> dict:
+class Firecrawl:
+    """Firecrawl Search API(v2): Web検索+上位ページ本文(Markdown)を取得。https://docs.firecrawl.dev/api-reference/endpoint/search
+    1回の検索で上位数件のページ本文まで取れるため、台本の根拠資料に使う。キーが無ければ使わない。"""
+    API = "https://api.firecrawl.dev/v2/search"
+    def __init__(self, key: str, http: Http | None = None, limit: int = 4): self.key, self.http, self.limit = key, http or Http(), limit
+
+    def search(self, query: str) -> list[dict]:
+        if not self.key: return []
+        r = self.http.json("POST", self.API, headers={"Authorization": f"Bearer {self.key}"}, timeout=120, service="firecrawl",
+                           json={"query": query[:300], "limit": self.limit, "sources": [{"type": "web"}], "country": "JP",
+                                 "scrapeOptions": {"formats": [{"type": "markdown"}], "onlyMainContent": True}})
+        d = r.get("data") or {}; items = d.get("web", []) if isinstance(d, dict) else d
+        out = []
+        for it in items or []:
+            url = it.get("url") or (it.get("metadata") or {}).get("sourceURL")
+            if not url or not url.startswith("http"): continue
+            text = clean_markdown(it.get("markdown") or it.get("description") or "")
+            if len(text) < 80: continue
+            out.append({"url": url, "title": (it.get("title") or (it.get("metadata") or {}).get("title") or url)[:200], "text": text[:3500], "rank": rank_of(url)})
+        return out
+
+def clean_markdown(md: str) -> str:
+    """リンク・画像・空行の多いMarkdownを本文中心のテキストへ。"""
+    md = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", md); md = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", md)
+    lines = [l.strip() for l in md.splitlines()]
+    lines = [l for l in lines if l and not re.fullmatch(r"[#*|\-_=> ]+", l) and len(l) > 1]
+    return "\n".join(lines)
+
+def gather(topic: dict, grounded_llm=None, wiki: Wikipedia | None = None, web: Firecrawl | None = None) -> dict:
     """戻り値: {material: str, sources: [{url,title,rank,license?}]}。取得不能なら sources=[]（呼び出し側で保留）。"""
     material, sources = [], []
     if grounded_llm:
@@ -41,6 +69,16 @@ def gather(topic: dict, grounded_llm=None, wiki: Wikipedia | None = None) -> dic
             r = grounded_llm.complete(f"次のテーマについて、日本語で事実のみを箇条書きで調べて要約してください。数値・固有名詞は出典に基づくものだけ。不明な点は「不明」と書く。\nテーマ: {topic['title']}\n切り口: {topic.get('angle', '')}", grounded=True, temperature=0.2)
             material.append(r["text"])
             for s in r["sources"]: sources.append({"url": s["url"], "title": s["title"], "rank": rank_of(s["url"])})
+        except Exception: pass
+    if web and web.key:
+        try:
+            q = " ".join([topic["title"], *(topic.get("keywords") or [])[:3]])
+            found = sorted(web.search(q), key=lambda s: RANKS.index(s["rank"]))       # 公的機関・学術・報道を優先
+            budget = 9000
+            for s in found:
+                if budget <= 0: break
+                body = s["text"][:min(3500, budget)]; budget -= len(body)
+                material.append(f"【出典: {s['title']} ({s['url']})】\n{body}"); sources.append({"url": s["url"], "title": s["title"], "rank": s["rank"]})
         except Exception: pass
     if wiki:
         try:
