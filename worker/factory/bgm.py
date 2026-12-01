@@ -30,6 +30,9 @@ SFX = {   # 自作効果音(ffmpeg合成・権利クリア)。kind: (式, 長さ
     "ding":   ("0.38*sin(2*PI*1318.5*t)*exp(-5*t)+0.22*sin(2*PI*1975.5*t)*exp(-7*t)+0.12*sin(2*PI*2637*t)*exp(-9*t)", 0.7, "aecho=0.8:0.5:60:0.2"),
     "impact": ("0.95*sin(2*PI*(48+150*exp(-10*t))*t)*exp(-4.5*t)+0.25*(random(0)*2-1)*exp(-30*t)", 0.9, "lowpass=f=1800"),
     "tick":   ("0.55*sin(2*PI*2200*t)*exp(-55*t)+0.3*sin(2*PI*3300*t)*exp(-70*t)", 0.08, "highpass=f=800"),
+    "question": ("0.45*sin(2*PI*(if(lt(t,0.09),880,1320))*t)*exp(-9*mod(t,0.09)/0.09*0.3)*if(lt(t,0.22),1,0)", 0.3, "highpass=f=300"),
+    "coin":   ("0.35*sin(2*PI*(if(lt(t,0.07),988,1319))*t)*exp(-4*t)+0.15*sin(2*PI*2638*t)*exp(-8*t)", 0.5, "highpass=f=400"),
+    "hit":    ("0.8*sin(2*PI*(90+260*exp(-18*t))*t)*exp(-9*t)+0.2*(random(0)*2-1)*exp(-40*t)", 0.4, "lowpass=f=3000"),
     "rise":   ("0.25*sin(2*PI*(300+900*t*t)*t)*min(1,t*6)*exp(-1.5*t)", 0.5, "lowpass=f=5000"),
 }
 

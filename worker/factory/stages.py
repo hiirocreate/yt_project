@@ -204,11 +204,11 @@ def _sfx(ctx: Ctx, work: Path) -> Path:
     register_asset(ctx, f, "generated_whoosh.wav", "sfx", ctx.drive.ensure_path("01_CommonAssets/SoundEffects"), "audio/wav", {"name": "自作(ffmpeg生成・CC0相当)", "commercial": True, "youtube": True, "tiktok": True}, source="generated", genres=[])
     return f
 
-SFX_PRIORITY = ["impact", "whoosh", "ding", "rise", "tick", "pop"]
+SFX_PRIORITY = ["impact", "whoosh", "hit", "question", "ding", "coin", "rise", "tick", "pop"]
 def _sfx_events(level: str, durs: list[float], on_screens: list, cues: dict, whoosh: Path, work: Path) -> list[tuple[float, Path, float]]:
-    """効果音の配置。level: off|light|normal|many。近すぎる音は優先度の高い方だけ残す(うるさくしない)。"""
+    """効果音の配置。level: off|light|normal|many|max。近すぎる音は優先度の高い方だけ残す(重なって濁らないように)。"""
     if level == "off": return []
-    n = {"light": 1, "normal": 2, "many": 3}.get(level, 3); ev: list[tuple[str, float, float]] = [("impact", 0.05, 0.5)]
+    n = {"light": 1, "normal": 2, "many": 3, "max": 4}.get(level, 4); ev: list[tuple[str, float, float]] = [("impact", 0.05, 0.55)]
     cum = 0.0
     for d in durs[:-1]: cum += d; ev.append(("whoosh", max(cum - 0.12, 0), 0.32))
     if n >= 2:
@@ -218,10 +218,19 @@ def _sfx_events(level: str, durs: list[float], on_screens: list, cues: dict, who
             cum += d
         ev += [("ding", t, 0.26) for t in cues.get("ding", [])]
         if durs: ev.append(("rise", max(sum(durs) - 1.4, 0), 0.22))           # 締めの盛り上げ
-    if n >= 3: ev += [("pop", t, 0.13) for t in cues.get("pop", [])[1:]]
+    if n >= 3:
+        ev += [("pop", t, 0.16 if n >= 4 else 0.13) for t in cues.get("pop", [])[1:]]
+        ev += [("question", t, 0.3) for t in cues.get("question", [])] + [("hit", t, 0.32) for t in cues.get("exclaim", [])]
+    if n >= 4:
+        ev += [("coin", t, 0.24) for t in cues.get("number", [])]
+        cum = 0.0
+        for d in durs:                                                   # 長い場面の中ほどにも軽いアクセント
+            if d >= 4.0: ev.append(("tick", cum + d / 2, 0.18))
+            cum += d
+    gap = 0.18 if n >= 4 else 0.3
     ev.sort(key=lambda e: SFX_PRIORITY.index(e[0])); kept: list[tuple[str, float, float]] = []
     for e in ev:
-        if all(abs(e[1] - k[1]) >= 0.3 for k in kept): kept.append(e)
+        if all(abs(e[1] - k[1]) >= gap for k in kept): kept.append(e)
     paths: dict[str, Path] = {"whoosh": whoosh}
     for k in {e[0] for e in kept} - {"whoosh"}: paths[k] = bgmgen.generate_sfx(k, work / f"sfx_{k}.wav")
     return sorted([(t, paths[k], v) for k, t, v in kept], key=lambda x: x[0])
@@ -255,7 +264,7 @@ def h_render(ctx: Ctx, job: dict) -> dict:
     mood = (g.get("bgm") or {}).get("mood") or "calm"; bgm_path = _bgm(ctx, g, mood, work); sfx_path = _sfx(ctx, work)
     tpl = g.get("template") if g.get("template") in ("calm", "punchy", "standard") else ("calm" if mood == "calm" else "punchy" if mood in ("upbeat", "tense") else "standard")       # ジャンルのテンプレート優先
     tr = render.pick_transitions(len(clips), int(uuid.UUID(pid).int % 10_000), tpl)
-    sfx_events = _sfx_events(db.setting("video").get("sfx_level", "many"), durs, [s["on_screen"] for s in scenes], nar["meta"].get("sfx_cues") or {}, sfx_path, work)
+    sfx_events = _sfx_events(db.setting("video").get("sfx_level", "max"), durs, [s["on_screen"] for s in scenes], nar["meta"].get("sfx_cues") or {}, sfx_path, work)
     ver = int(p["version"]); out = work / f"{pid}_v{ver}.mp4"
     render.assemble(clips, durs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx_events=sfx_events, fontsdir=ctx.fontsdir, overlay=overlay)
     folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid)

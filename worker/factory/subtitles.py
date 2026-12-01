@@ -169,7 +169,7 @@ def to_ass(screens: list[dict], preset: str = "pop", emphasis: list[str] | None 
 
 def sfx_cues(screens: list[dict], emphasis: list[str] | None = None) -> dict:
     """効果音のきっかけ: 字幕が切り替わる瞬間(pop)と、強調語が読まれる瞬間(ding)。"""
-    emp = [e for e in (emphasis or []) if e]; pops, dings = [], []
+    emp = [e for e in (emphasis or []) if e]; pops, dings, qs, ex, nums = [], [], [], [], []
     for sc in screens:
         pops.append(round(sc["start"], 3)); full = ""; marks = []
         for ln in sc["lines"]:
@@ -177,4 +177,9 @@ def sfx_cues(screens: list[dict], emphasis: list[str] | None = None) -> dict:
         for e in emp:
             i = full.find(e)
             if i >= 0: dings.append(round(max(a for k, a in marks if k <= i), 3))
-    return {"pop": pops, "ding": sorted(set(dings))}
+        end = round(sc["lines"][-1][-1][2], 3)
+        if re.search(r"[？?]", full): qs.append(end)                     # 疑問文の終わり: ピコン
+        if re.search(r"[！!]", full): ex.append(end)                     # 感嘆: ドッ
+        m = re.search(r"[0-9０-９]", full)
+        if m: nums.append(round(max(a for k, a in marks if k <= m.start()), 3))   # 数字の登場: チャリン
+    return {"pop": pops, "ding": sorted(set(dings)), "question": qs, "exclaim": ex, "number": sorted(set(nums))}
