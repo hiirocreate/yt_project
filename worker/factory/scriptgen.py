@@ -70,14 +70,17 @@ def normalize_dialogue(s: dict, roles: list[str]) -> list[str]:
     if len(used) < len(roles): errs.append("全員が話していない")
     return errs
 
-def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material: str, sources: list[dict], structure: str, tries: int = 3, character: dict | None = None, cast: list[dict] | None = None) -> dict:
-    revise = ""
+def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material: str, sources: list[dict], structure: str, tries: int = 3, character: dict | None = None, cast: list[dict] | None = None,
+             feedback: str = "") -> dict:
+    """feedback: やり直しの原因(前回の確認待ち理由・品質検査の不合格項目)。同じ問題を繰り返さないよう最初から修正指示として渡す。"""
+    base_fix = f"前回の制作で次の問題がありました。原因を踏まえて、同じ問題が起きないように書き直してください: {feedback}" if feedback else ""
+    revise = base_fix
     for _ in range(tries):
         s, meta = llm.json(build_prompt(topic, genre, structure, target_sec, material, sources, revise, character, cast), temperature=0.85)
         errs = normalize_dialogue(s, [m["role"] for m in cast]) if cast else []
         errs += validate(s, target_sec)
         if not errs: s["structure"] = structure; s["narration"] = "".join(x["narration"] for x in s["scenes"]); s["_provider"] = meta["provider"]; return s
-        revise = "前回の問題を直してください: " + " / ".join(errs)
+        revise = (base_fix + " / " if base_fix else "") + "前回の問題を直してください: " + " / ".join(errs)
     raise HoldForReview("台本の品質条件を満たせませんでした", {"errors": errs})
 
 def check_similarity(db: Repo, genre_id: str, script: dict, topic: dict, project_id: str, limit: float) -> dict:

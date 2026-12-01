@@ -88,8 +88,11 @@ def h_script(ctx: Ctx, job: dict) -> dict:
     db = ctx.db; p = db.get("video_projects", job["project_id"]); g = db.get("genres", p["genre_id"]); topic = p["topic"]
     got = sources.gather(topic, ctx.grounded, ctx.wiki, getattr(ctx, "web", None)); structure = scriptgen.choose_structure(db, g["id"], random.Random(str(p["id"])))
     chrow = db.get("characters", p["character_id"]) if p["character_id"] else None
-    cast = cast_of(db, p)
-    script = scriptgen.generate(ctx.llm, db, topic, g, int(p["duration_target"]), got["material"], got["sources"], structure, character=chrow,
+    cast = cast_of(db, p); pl = job.get("payload") or {}; target = int(p["duration_target"]); feedback = (pl.get("feedback") or "").strip()
+    prev = pl.get("prev_duration"); vcfg = db.setting("video")
+    if prev and any("尺" in f for f in pl.get("failed") or []):              # 前回の尺の過不足を補正(文字数の目標を実測に合わせて増減)
+        target = int(min(max(target * target / float(prev), vcfg["min_sec"]), 180)) if float(prev) > 0 else target
+    script = scriptgen.generate(ctx.llm, db, topic, g, target, got["material"], got["sources"], structure, character=chrow, feedback=feedback,
                                 cast=[{"role": m["role"], "name": m["name"], "personality": m["row"].get("personality")} for m in cast] if len(cast) >= 2 else None)
     report = factcheck.check(ctx.llm, script, got["material"], got["sources"], topic, g)
     if report.get("needs_hedge"): script = factcheck.hedge(ctx.llm, script, report["needs_hedge"])        # 断定を避ける表現へ

@@ -53,7 +53,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const { data: ch } = await a.sb.from("characters").select("id,current_version_id").eq("status", "approved").is("archived_at", null).contains("genre_ids", [cur.genre_id]).not("current_version_id", "is", null).order("created_at").limit(1).maybeSingle();
     if (ch) await a.sb.from("video_projects").update({ character_id: ch.id, character_version_id: ch.current_version_id, character_fallback: null }).eq("id", id);
   }
+  // やり直しの原因(確認待ちの理由・品質検査の不合格項目)を次の工程へ渡し、同じ失敗を繰り返さないようにする
+  const { data: full } = await a.sb.from("video_projects").select("hold_reason,hold_detail,duration_sec,duration_target").eq("id", id).single();
+  const { data: qr } = await a.sb.from("quality_reports").select("checks").eq("project_id", id).eq("passed", false).order("created_at", { ascending: false }).limit(1).maybeSingle();
+  const fails = [...(((full?.hold_detail as any)?.failed ?? []) as { name: string; detail?: string }[]), ...((qr?.checks ?? []) as any[]).filter((c) => !c.passed).map((c) => ({ name: c.name, detail: c.detail }))];
+  const uniq = [...new Map(fails.map((f) => [f.name, f])).values()];
+  const feedback = [full?.hold_reason, ...uniq.map((f) => `${f.name}: ${f.detail ?? ""}`)].filter(Boolean).join(" / ").slice(0, 800);
   await a.sb.from("video_projects").update({ version: ver, status: kind === "script" ? "scripting" : "render", stage: kind === "script" ? "scripting" : "render", hold_reason: null, hold_detail: null }).eq("id", id);
-  await a.sb.from("video_jobs").insert({ kind, project_id: id, payload: { manual: b.data.action }, idempotency_key: `${kind}:${id}:v${ver}:m${tag}` });
+  await a.sb.from("video_jobs").insert({ kind, project_id: id, payload: { manual: b.data.action, feedback, failed: uniq.map((f) => f.name), prev_duration: full?.duration_sec ?? null }, idempotency_key: `${kind}:${id}:v${ver}:m${tag}` });
   await dispatch(kind === "script" ? "script-generation.yml" : "video-rendering.yml"); return Response.json({ ok: true });
 }

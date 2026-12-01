@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase/server";
 import { ActionButton, Badge, Section } from "@/components/ui";
 import { AutoRefresh, ProgressBar } from "@/components/Progress";
+import { HoldPanel } from "@/components/HoldPanel";
 import { isPublishing, PublishBar } from "@/components/PublishBar";
 import { fmtDate, JOB_KIND, PROJECT_STATUS, PUB_STATUS } from "@/lib/labels";
 
@@ -16,16 +17,13 @@ export default async function VideoDetail({ params }: { params: Promise<{ id: st
   const sc = scripts?.[0] as any; const q = qc?.[0] as any; const finalReady = !!p.final_drive_file_id;
   return <div>
     <div className="flex items-start justify-between gap-3 mb-3"><div><h1 className="text-xl font-bold">{p.title ?? "（企画中）"}</h1><div className="text-sm text-slate-400">{(p as any).genres?.name}{(p as any).characters?.name ? ` ・ ${(p as any).characters.name}` : ""} ・ v{p.version}</div></div><Badge s={p.status} label={PROJECT_STATUS[p.status]} /></div>
-    {p.status === "hold" && <div role="alert" className="card p-4 mb-4 border-amber-600/60"><b>確認が必要です</b><p className="text-sm my-1">{p.hold_reason}</p>{p.hold_detail && <pre className="text-xs text-slate-400 whitespace-pre-wrap break-words max-h-40 overflow-auto">{JSON.stringify(p.hold_detail, null, 1)}</pre>}<div className="mt-2"><div className="flex flex-wrap gap-2">{p.stage === "qc" && p.final_drive_file_id && <ActionButton url={`/api/projects/${id}/action`} body={{ action: "qc_override" }} label="✓ 確認したのでこのまま通す" acc done="投稿の準備に進みます" confirm="品質検査の不合格項目を確認しました。このまま投稿の準備に進めますか？（記録が残ります）" />}
-      <ActionButton url={`/api/projects/${id}/action`} body={{ action: "rerender" }} label="編集からやり直す" confirm="編集から作り直します。よろしいですか？" />
-      <ActionButton url={`/api/projects/${id}/action`} body={{ action: "regenerate" }} label="台本から作り直す（尺不足はこちら）" confirm="台本から作り直します（音声・編集もやり直し）。よろしいですか？" />
-      <ActionButton url={`/api/projects/${id}/resume`} label="この工程を再実行" /></div></div></div>}
+    {p.status === "hold" && <HoldPanel p={p as any} />}
     <div className="flex flex-wrap gap-2 mb-4">
       {["planned", "scripting", "assets", "voice", "render", "qc", "upload", "failed"].includes(p.status) && <ActionButton url={`/api/projects/${id}/action`} body={{ action: "kick" }} label="▶ 今すぐ処理を開始" done="起動しました。数分お待ちください" />}
       {!["cancelled", "published", "ready"].includes(p.status) && <ActionButton url={`/api/projects/${id}/action`} body={{ action: "cancel" }} label="⏹ 途中で止める" confirm="この動画の制作を中止します（実行中の工程は終わり次第止まります）。よろしいですか？" />}
       {p.status !== "published" && <ActionButton danger url={`/api/projects/${id}/action`} body={{ action: "delete" }} to="/videos" label="🗑 削除" confirm="この動画を一覧から削除します。元に戻せません（Drive上のファイルは残ります）。よろしいですか？" />}
     </div>
-    {!["scripting", "assets", "voice", "render", "qc", "upload"].includes(p.status) && <div className="flex flex-wrap gap-2 mb-4"><ActionButton url={`/api/projects/${id}/action`} body={{ action: "rerender" }} label="再編集（編集からやり直し）" confirm="新しいバージョンとして編集をやり直します。よろしいですか？" /><ActionButton url={`/api/projects/${id}/action`} body={{ action: "regenerate" }} label="再生成（台本から）" confirm="台本から作り直します（AI動画の費用が発生する場合があります）。よろしいですか？" /><ActionButton url={`/api/projects/${id}/action`} body={{ action: "hold_publish" }} label="投稿を保留" /></div>}
+    {!["scripting", "assets", "voice", "render", "qc", "upload", "hold"].includes(p.status) && <div className="flex flex-wrap gap-2 mb-4"><ActionButton url={`/api/projects/${id}/action`} body={{ action: "rerender" }} label="再編集（編集からやり直し）" confirm="新しいバージョンとして編集をやり直します。よろしいですか？" /><ActionButton url={`/api/projects/${id}/action`} body={{ action: "regenerate" }} label="再生成（台本から）" confirm="台本から作り直します（AI動画の費用が発生する場合があります）。よろしいですか？" /><ActionButton url={`/api/projects/${id}/action`} body={{ action: "hold_publish" }} label="投稿を保留" /></div>}
     {finalReady && <Section title="プレビュー"><video className="rounded-xl bg-black w-full max-w-[360px] mx-auto" controls playsInline preload="metadata" src={`/api/media/${p.final_drive_file_id}`} /><p className="text-xs text-slate-500 text-center mt-1">端末には保存されません（Driveから直接再生）</p></Section>}
     <Section title="制作の進み具合"><div className="card p-3 mb-3"><ProgressBar jobs={(jobs ?? []) as any} status={p.status} detail /></div><div className="flex flex-wrap gap-2">{(jobs ?? []).map((j) => <span key={j.id} className="text-xs"><Badge s={j.status} label={`${JOB_KIND[j.kind] ?? j.kind}${j.attempts > 1 ? ` (${j.attempts}回目)` : ""}`} /></span>)}</div>
       {(jobs ?? []).filter((j) => j.status === "FAILED").map((j) => <div key={j.id} className="card p-3 mt-2 text-sm"><b>{JOB_KIND[j.kind]}</b> が失敗: <span className="text-slate-400 break-words">{j.error}</span><div className="mt-2"><ActionButton url={`/api/jobs/${j.id}/retry`} label="再実行" /></div></div>)}</Section>

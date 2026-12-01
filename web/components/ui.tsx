@@ -15,10 +15,10 @@ export function Busy({ on, children }: { on: boolean; children: ReactNode }) { r
 export function Badge({ s, label }: { s: string; label?: string }) { return <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs ${badge(s)}`}>{label ?? s}</span>; }
 
 /** 押すとAPIを呼び、成功したら画面を更新。失敗は平易な文で表示。 */
-export function ActionButton({ url, method = "POST", body, label, done, danger, acc, confirm: ask, to }: { to?: string; url: string; method?: string; body?: unknown; label: ReactNode; done?: string; danger?: boolean; acc?: boolean; confirm?: string }) {
+export function ActionButton({ url, method = "POST", body, label, done, danger, acc, confirm: ask, to, wide }: { to?: string; wide?: boolean; url: string; method?: string; body?: unknown; label: ReactNode; done?: string; danger?: boolean; acc?: boolean; confirm?: string }) {
   const r = useRouter(); const [busy, setBusy] = useState(false); const [msg, setMsg] = useState("");
-  return <span className="inline-flex flex-col gap-1">
-    <button disabled={busy} className={`btn ${danger ? "btn-danger" : acc ? "btn-acc" : ""} disabled:opacity-50`} onClick={async () => {
+  return <span className={`${wide ? "flex w-full" : "inline-flex"} flex-col gap-1`}>
+    <button disabled={busy} className={`btn ${danger ? "btn-danger" : acc ? "btn-acc" : ""} ${wide ? "w-full !justify-start text-left !py-3" : ""} disabled:opacity-50`} onClick={async () => {
       if (ask && !confirm(ask)) return; setBusy(true); setMsg(""); const x = await api(url, method, body); setBusy(false);
       if (x.ok) { setMsg(done ?? ""); if (to) r.push(to); else r.refresh(); } else setMsg(friendly(x.data)); }}><Busy on={busy}>{label}</Busy></button>
     {msg && <span role="status" className={`text-xs ${msg === done ? "text-emerald-300" : "text-amber-300"}`}>{msg}</span>}</span>;

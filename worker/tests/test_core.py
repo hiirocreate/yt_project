@@ -118,3 +118,15 @@ def test_groq_shrinks_prompt_on_tpm_limit():
     prompt = "指示: 台本を書く。\n\n" + "資料" * 3000 + "\n\n出力はJSON"
     GroqText("k", "openai/gpt-oss-120b", H()).complete(prompt)
     assert H.sizes[0] > 3000 and H.sizes[-1] <= 3000
+
+def test_regenerate_passes_failure_reason_to_script_prompt():
+    from factory import scriptgen
+    seen = []
+    class L:
+        def json(self, prompt, **kw):
+            seen.append(prompt); sc = [{"narration": "あ" * 70, "on_screen": {"headline": "見出し"}, "visual": {"type": "motion"}} for _ in range(6)]
+            return {"title": "t", "scenes": sc}, {"provider": "fake"}
+    class D:
+        def q(self, *a, **k): return []
+    scriptgen.generate(L(), D(), {"title": "x"}, {"name": "g"}, 60, "", [], "shock", feedback="動画尺: 41.0秒 (基準70〜90秒)")
+    assert "動画尺: 41.0秒" in seen[0] and "同じ問題が起きないように" in seen[0]
