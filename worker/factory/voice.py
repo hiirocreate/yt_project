@@ -20,7 +20,7 @@ class Voicevox:
     def speakers(self) -> list[dict]:
         """話者(モデル)とスタイルの一覧: [{name, styles:[{name,id}]}]（管理画面で名前から選ぶため）。"""
         r = self.http.json("GET", f"{self.base}/speakers", service="voicevox")
-        return [{"name": sp["name"], "styles": [{"name": st["name"], "id": st["id"]} for st in sp.get("styles", []) if st.get("type", "talk") == "talk"]} for sp in r]
+        return [{"name": sp["name"], "styles": [{"name": st["name"], "id": st["id"]} for st in sp.get("styles", []) if st.get("type", "talk") == "talk"]} for sp in r if any(st.get("type", "talk") == "talk" for st in sp.get("styles", []))]
 
     def synth_ex(self, text: str, v: dict) -> tuple[bytes, dict]:
         """音声と、口パク用のクエリ(モーラ/音素タイミング)を返す。"""
