@@ -175,9 +175,10 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
         except HoldForReview: raise
         except Exception as e: asr_res = None
     emphasis = [e for s in (_latest_script(db, pid)["scenes"]) for e in (s.get("emphasis") or [])]
-    ass_text = subtitles.to_ass(subtitles.timeline(sents), (g.get("subtitle") or {}).get("preset", "pop"), emphasis, highlight=(g.get("subtitle") or {}).get("highlight"), size=(g.get("subtitle") or {}).get("size"))
+    screens = subtitles.timeline(sents)
+    ass_text = subtitles.to_ass(screens, (g.get("subtitle") or {}).get("preset", "pop"), emphasis, highlight=(g.get("subtitle") or {}).get("highlight"), size=(g.get("subtitle") or {}).get("size"))
     ass = work / "subtitles.ass"; ass.write_text(ass_text, encoding="utf-8")
-    meta = {"scene_durs": durs, "duration": res["duration"], "asr": asr_res, "voice": vset, "sentences": sents, "mouth_events": res.get("mouth_events", [])}
+    meta = {"scene_durs": durs, "duration": res["duration"], "asr": asr_res, "voice": vset, "sentences": sents, "mouth_events": res.get("mouth_events", []), "sfx_cues": subtitles.sfx_cues(screens, emphasis)}
     wu = ctx.drive.upload(wav, folders["Audio"], "narration.wav", "audio/wav"); au = ctx.drive.upload(ass, folders["Subtitles"], "subtitles.ass", "text/plain")
     db.q("delete from generated_files where project_id=%s and kind in ('narration','subtitles')", [pid])
     db.insert("generated_files", {"project_id": pid, "kind": "narration", "name": "narration.wav", "drive_file_id": wu["id"], "sha256": wu["sha256"], "size_bytes": wu["size"], "meta": meta})
@@ -202,6 +203,28 @@ def _sfx(ctx: Ctx, work: Path) -> Path:
     f = bgmgen.generate_whoosh(work / "whoosh.wav")
     register_asset(ctx, f, "generated_whoosh.wav", "sfx", ctx.drive.ensure_path("01_CommonAssets/SoundEffects"), "audio/wav", {"name": "自作(ffmpeg生成・CC0相当)", "commercial": True, "youtube": True, "tiktok": True}, source="generated", genres=[])
     return f
+
+SFX_PRIORITY = ["impact", "whoosh", "ding", "rise", "tick", "pop"]
+def _sfx_events(level: str, durs: list[float], on_screens: list, cues: dict, whoosh: Path, work: Path) -> list[tuple[float, Path, float]]:
+    """効果音の配置。level: off|light|normal|many。近すぎる音は優先度の高い方だけ残す(うるさくしない)。"""
+    if level == "off": return []
+    n = {"light": 1, "normal": 2, "many": 3}.get(level, 3); ev: list[tuple[str, float, float]] = [("impact", 0.05, 0.5)]
+    cum = 0.0
+    for d in durs[:-1]: cum += d; ev.append(("whoosh", max(cum - 0.12, 0), 0.32))
+    if n >= 2:
+        cum = 0.0
+        for d, o in zip(durs, on_screens):
+            if o: ev.append(("tick", cum + 0.14, 0.22))
+            cum += d
+        ev += [("ding", t, 0.26) for t in cues.get("ding", [])]
+        if durs: ev.append(("rise", max(sum(durs) - 1.4, 0), 0.22))           # 締めの盛り上げ
+    if n >= 3: ev += [("pop", t, 0.13) for t in cues.get("pop", [])[1:]]
+    ev.sort(key=lambda e: SFX_PRIORITY.index(e[0])); kept: list[tuple[str, float, float]] = []
+    for e in ev:
+        if all(abs(e[1] - k[1]) >= 0.3 for k in kept): kept.append(e)
+    paths: dict[str, Path] = {"whoosh": whoosh}
+    for k in {e[0] for e in kept} - {"whoosh"}: paths[k] = bgmgen.generate_sfx(k, work / f"sfx_{k}.wav")
+    return sorted([(t, paths[k], v) for k, t, v in kept], key=lambda x: x[0])
 
 def _character_overlay(ctx: Ctx, p: dict, scenes: list[dict], durs: list[float], nar_meta: dict, wav: Path, cards: list[Path | None]) -> tuple[object | None, dict]:
     """キャラクターの縮退: ①フル(口パク/瞬き/表情/モーション) → ②静止画キャラ → ③キャラ無し。QCで問題があれば縮退し、結果を記録する(動画制作は止めない)。
@@ -232,8 +255,9 @@ def h_render(ctx: Ctx, job: dict) -> dict:
     mood = (g.get("bgm") or {}).get("mood") or "calm"; bgm_path = _bgm(ctx, g, mood, work); sfx_path = _sfx(ctx, work)
     tpl = g.get("template") if g.get("template") in ("calm", "punchy", "standard") else ("calm" if mood == "calm" else "punchy" if mood in ("upbeat", "tense") else "standard")       # ジャンルのテンプレート優先
     tr = render.pick_transitions(len(clips), int(uuid.UUID(pid).int % 10_000), tpl)
+    sfx_events = _sfx_events(db.setting("video").get("sfx_level", "many"), durs, [s["on_screen"] for s in scenes], nar["meta"].get("sfx_cues") or {}, sfx_path, work)
     ver = int(p["version"]); out = work / f"{pid}_v{ver}.mp4"
-    render.assemble(clips, durs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx=sfx_path, fontsdir=ctx.fontsdir, overlay=overlay)
+    render.assemble(clips, durs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx_events=sfx_events, fontsdir=ctx.fontsdir, overlay=overlay)
     folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid)
     thumb = cards.thumbnail(render.extract_frame(out, min(1.5, sum(durs) / 3), work / "frame.png"), p["title"] or "", style, work / "thumbnail.jpg")
     fu = ctx.drive.upload(out, folders["Final"], out.name, "video/mp4"); tu = ctx.drive.upload(thumb, folders["Final"], "thumbnail.jpg", "image/jpeg")

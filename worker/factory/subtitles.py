@@ -165,3 +165,16 @@ def to_ass(screens: list[dict], preset: str = "pop", emphasis: list[str] | None 
                     parts.append(f"{{\\kf{dur}}}{shown}")
         ev.append(f"Dialogue: 0,{_ts(sc['start'])},{_ts(sc['end'])},Default,,0,0,0,,{''.join(parts)}")
     return head + "\n".join(ev) + "\n"
+
+
+def sfx_cues(screens: list[dict], emphasis: list[str] | None = None) -> dict:
+    """効果音のきっかけ: 字幕が切り替わる瞬間(pop)と、強調語が読まれる瞬間(ding)。"""
+    emp = [e for e in (emphasis or []) if e]; pops, dings = [], []
+    for sc in screens:
+        pops.append(round(sc["start"], 3)); full = ""; marks = []
+        for ln in sc["lines"]:
+            for p, a, _ in ln: marks.append((len(full), a)); full += p
+        for e in emp:
+            i = full.find(e)
+            if i >= 0: dings.append(round(max(a for k, a in marks if k <= i), 3))
+    return {"pop": pops, "ding": sorted(set(dings))}

@@ -54,16 +54,22 @@ def pick_transitions(n: int, seed: int, template: str = "standard") -> list[str]
     return out
 
 def assemble(clips: list[Path], durs: list[float], transitions: list[str], xf: float, ass: Path, narration: Path, out: Path,
-             bgm: Path | None = None, bgm_volume: float = 0.14, sfx: Path | None = None, fontsdir: str | None = None, fps: int = FPS, crf: int = 18, preset: str = "medium", overlay=None):
+             bgm: Path | None = None, bgm_volume: float = 0.14, sfx: Path | None = None, sfx_events: list | None = None, fontsdir: str | None = None, fps: int = FPS, crf: int = 18, preset: str = "medium", overlay=None):
     """clips[i]の長さ = durs[i] + xf(最後を除く)。xfadeのoffsetは累積durs。"""
     n = len(clips); args = ["ffmpeg", "-y", "-v", "error"]
     for c in clips: args += ["-i", str(c)]
     args += ["-i", str(narration)]; ai = n
     if bgm: args += ["-stream_loop", "-1", "-i", str(bgm)]
-    if sfx: args += ["-i", str(sfx)]
+    if sfx and not sfx_events and n > 1:                          # 旧方式: 場面転換ごとに同じ効果音
+        cum = 0.0; sfx_events = []
+        for i in range(n - 1): cum += durs[i]; sfx_events.append((max(cum - 0.1, 0), sfx, 0.35))
+    groups: dict[str, list] = {}
+    for t, pth, vol in sfx_events or []: groups.setdefault(str(pth), []).append((t, vol))
+    sfx_inputs = list(groups)
+    for pth in sfx_inputs: args += ["-i", pth]
     oi = None
     if overlay is not None and overlay.view:                       # キャラクタートラック(RGBAフレームをパイプで受け取る)
-        vx, vy, vw, vh = overlay.view; oi = n + 1 + (1 if bgm else 0) + (1 if sfx else 0)
+        vx, vy, vw, vh = overlay.view; oi = n + 1 + (1 if bgm else 0) + len(sfx_inputs)
         args += ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{vw}x{vh}", "-r", str(fps), "-i", "-"]
     f: list[str] = []
     if n == 1: f.append("[0:v]null[vx]")
@@ -83,11 +89,12 @@ def assemble(clips: list[Path], durs: list[float], transitions: list[str], xf: f
     if bgm:
         mix.append(f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume={bgm_volume}[bg0]; [bg0][narsc]sidechaincompress=threshold=0.04:ratio=10:attack=15:release=400[bgd]"); labels.append("[bgd]"); idx += 1
     else: mix.append("[narsc]anullsink")
-    if sfx and n > 1:
-        cuts = []; cum = 0.0
-        for i in range(n - 1): cum += durs[i]; cuts.append(max(int((cum - 0.1) * 1000), 0))
-        mix.append(f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.35,asplit={len(cuts)}" + "".join(f"[s{i}]" for i in range(len(cuts))))
-        for i, ms in enumerate(cuts): mix.append(f"[s{i}]adelay={ms}|{ms}[sd{i}]"); labels.append(f"[sd{i}]")
+    for gi, pth in enumerate(sfx_inputs):                          # 効果音: 種類ごとに分岐→時刻へ遅延→音量
+        evs = groups[pth]; outs = "".join(f"[g{gi}s{i}]" for i in range(len(evs)))
+        mix.append(f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo,asplit={len(evs)}{outs}" if len(evs) > 1 else f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo[g{gi}s0]")
+        for i, (t, vol) in enumerate(evs):
+            ms = max(int(t * 1000), 0); mix.append(f"[g{gi}s{i}]volume={vol},adelay={ms}|{ms}[g{gi}d{i}]"); labels.append(f"[g{gi}d{i}]")
+        idx += 1
     mix.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:normalize=0,alimiter=limit=0.95,loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
     args += ["-filter_complex", ";".join(f + [m.replace('; ', ';') for m in mix]), "-map", "[vout]", "-map", "[aout]", "-t", f"{total:.3f}",
              "-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-r", str(fps), "-pix_fmt", "yuv420p", "-profile:v", "high", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(out)]

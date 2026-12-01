@@ -23,3 +23,17 @@ def generate_whoosh(dest: Path) -> Path:
     run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=d=0.6:c=pink:r=44100:a=0.5", "-af",
          "highpass=f=400,lowpass=f=6000,afade=t=in:d=0.25,afade=t=out:st=0.25:d=0.35,volume=0.8", str(dest)])
     return dest
+
+
+SFX = {   # 自作効果音(ffmpeg合成・権利クリア)。kind: (式, 長さ秒, 後処理)
+    "pop":    ("0.7*sin(2*PI*(520+1100*exp(-28*t))*t)*exp(-22*t)", 0.18, "highpass=f=200"),
+    "ding":   ("0.38*sin(2*PI*1318.5*t)*exp(-5*t)+0.22*sin(2*PI*1975.5*t)*exp(-7*t)+0.12*sin(2*PI*2637*t)*exp(-9*t)", 0.7, "aecho=0.8:0.5:60:0.2"),
+    "impact": ("0.95*sin(2*PI*(48+150*exp(-10*t))*t)*exp(-4.5*t)+0.25*(random(0)*2-1)*exp(-30*t)", 0.9, "lowpass=f=1800"),
+    "tick":   ("0.55*sin(2*PI*2200*t)*exp(-55*t)+0.3*sin(2*PI*3300*t)*exp(-70*t)", 0.08, "highpass=f=800"),
+    "rise":   ("0.25*sin(2*PI*(300+900*t*t)*t)*min(1,t*6)*exp(-1.5*t)", 0.5, "lowpass=f=5000"),
+}
+
+def generate_sfx(kind: str, dest: Path) -> Path:
+    expr, d, post = SFX[kind]; dest.parent.mkdir(parents=True, exist_ok=True)
+    run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"aevalsrc='{expr}':s=44100:d={d}:c=stereo", "-af", f"{post},afade=t=out:st={d * 0.7:.3f}:d={d * 0.3:.3f}", str(dest)])
+    return dest
