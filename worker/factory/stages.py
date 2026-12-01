@@ -58,8 +58,12 @@ def h_plan(ctx: Ctx, job: dict) -> dict:
     except ValueError: raise HoldForReview("重複しない企画を生成できませんでした。ジャンル設定(テーマ)を見直してください", {"genre": g["name"]})
     target = random.Random(str(job["id"])).randint(db.setting("video")["min_sec"], db.setting("video")["max_sec"])
     pick = cs.pick_for_project(db, g["id"], ["youtube", "tiktok"])          # 承認済みキャラクターの現行版を固定(後の更新で過去動画が変わらない)
-    p = db.insert("video_projects", {"genre_id": g["id"], "month": month_key(), "title": topic["title"], "topic": topic, "status": "scripting", "stage": "scripting", "duration_target": target,
-                                      "idempotency_key": f"project:{job['id']}", "character_id": pick[0]["id"] if pick else None, "character_version_id": pick[1]["id"] if pick else None})
+    fields = {"title": topic["title"], "topic": topic, "status": "scripting", "stage": "scripting", "duration_target": target,
+              "character_id": pick[0]["id"] if pick else None, "character_version_id": pick[1]["id"] if pick else None}
+    if job.get("project_id"):                       # 管理画面から作成: 先に作られた(企画中の)プロジェクトを更新する
+        p = set_project(db, job["project_id"], **fields) or db.get("video_projects", job["project_id"])
+    else:
+        p = db.insert("video_projects", {"genre_id": g["id"], "month": month_key(), "idempotency_key": f"project:{job['id']}", **fields})
     enqueue_next(db, "script", p["id"]); return {"project_id": str(p["id"]), "title": topic["title"]}
 
 # ---------------------------------------------------------------- script
