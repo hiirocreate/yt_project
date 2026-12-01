@@ -9,6 +9,8 @@ LAYOUTS = {   # target_h: キャラの高さ / cx: 水平中心 / bottom: 足元
     "bottom": {"target_h": 900, "cx": 540, "bottom": 1264},
     "center": {"target_h": 1000, "cx": 540, "bottom": 1266},
     "small":  {"target_h": 520, "cx": 840, "bottom": 1262},
+    "duo_left":  {"target_h": 620, "cx": 285, "bottom": 1262},      # 掛け合い: 2人並び(上部は図解用に空ける)
+    "duo_right": {"target_h": 620, "cx": 795, "bottom": 1262},
 }
 MIN_SCALE = 0.55
 
@@ -25,7 +27,7 @@ def resolve(layout: str, canvas: tuple[int, int], card_bbox: tuple | None, limit
     s = 1.0
     while s >= MIN_SCALE - 1e-6:
         r = rect_for(layout, canvas, s)
-        if overlap_ratio(r, SUB_RECT) <= limit and (card_bbox is None or overlap_ratio(r, card_bbox) <= limit): return {"visible": True, "scale": s, "rect": r, "layout": layout}
+        if overlap_ratio(r, SUB_RECT) <= limit and (card_bbox is None or max(overlap_ratio(r, card_bbox), overlap_ratio(card_bbox, r)) <= limit): return {"visible": True, "scale": s, "rect": r, "layout": layout}
         s -= 0.08
     return {"visible": False, "scale": 0.0, "rect": rect_for(layout, canvas, MIN_SCALE), "layout": layout}
 

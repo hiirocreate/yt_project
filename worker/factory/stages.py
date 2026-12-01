@@ -291,7 +291,7 @@ def _dialogue_overlay(ctx: Ctx, p: dict, cast: list[dict], scenes: list[dict], d
     speaking = [(s["start"], s["start"] + s["dur"], s.get("speaker")) for s in sents if s.get("speaker")]
     tracks, info = [], {}
     for i, m in enumerate(cast[:2]):
-        role = m["role"]; layout = "left" if i == 0 else "right"
+        role = m["role"]; layout = "duo_left" if i == 0 else "duo_right"
         mscenes = []
         for k, s in enumerate(scenes):         # そのキャラの最初のセリフの表情を場面の表情にする
             mine = [l for l in (script[k].get("lines") or []) if l.get("speaker") == role] if k < len(script) else []

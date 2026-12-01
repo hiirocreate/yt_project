@@ -161,7 +161,7 @@ def to_ass(screens: list[dict], preset: str = "pop", emphasis: list[str] | None 
             f"Style: Back,{font},{sz},{acc},{acc},{acc},&H64000000,0,0,0,0,100,100,1,0,1,15,6,2,90,90,{margin_v},1\n"
             f"Style: Impact,{FONT_IMPACT},{int(sz * 1.35)},{base},{base},&H00101010,&H96000000,0,0,0,0,100,100,2,0,1,10,0,5,70,70,0,1\n"
             f"Style: ImpactBack,{FONT_IMPACT},{int(sz * 1.35)},{acc},{acc},{acc},&H64000000,0,0,0,0,100,100,2,0,1,22,8,5,70,70,0,1\n"
-            f"Style: Name,{font},{int(sz * 0.42)},&H00FFFFFF,&H00FFFFFF,&H00101010,&H00000000,0,0,0,0,100,100,1,0,3,10,0,2,90,90,{margin_v},1\n\n"
+            f"Style: Name,{font},{int(sz * 0.55)},&H00FFFFFF,&H00FFFFFF,&H00101010,&H00000000,0,0,0,0,100,100,1,0,3,10,0,2,90,90,{margin_v},1\n\n"
             "[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n")
     emp = sorted({e for e in (emphasis or []) if e}, key=len, reverse=True); sp_col = {}
     for i, k in enumerate(sorted({sc.get("speaker") for sc in screens if sc.get("speaker")})): sp_col[k] = _bgr(SPEAKER_COLORS[i % len(SPEAKER_COLORS)])
