@@ -50,4 +50,4 @@ jobs:
           TIKTOK_PULL_BASE_URL: ${{ secrets.TIKTOK_PULL_BASE_URL }}
           PULL_URL_SECRET: ${{ secrets.PULL_URL_SECRET }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python -m factory.cli run --kinds voice --max-jobs 4
+        run: python -m factory.cli run --kinds voice,render,qc --max-jobs 12
