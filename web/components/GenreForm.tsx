@@ -11,6 +11,13 @@ export function NewGenre() {
     <div className="flex-1"><Field label="新しいジャンルを追加"><input className="inp" placeholder="ジャンル名" value={name} onChange={(e) => setName(e.target.value)} /></Field></div><button className="btn btn-acc">追加</button>{msg && <span className="text-xs text-amber-300">{msg}</span>}</form>;
 }
 
+const splitList = (s: string) => s.split(/[,\n、]/).map((x) => x.trim()).filter(Boolean);
+/** 入力中の文字列はそのまま保持し（カンマが消えない）、配列だけを親へ返す */
+function ListInput({ value, sep, onList }: { value: string[]; sep: string; onList: (v: string[]) => void }) {
+  const [t, setT] = useState((value ?? []).join(sep));
+  return <input className="inp" value={t} onChange={(e) => { setT(e.target.value); onList(splitList(e.target.value)); }} onBlur={() => setT((v) => splitList(v).join(sep))} />;
+}
+
 type G = Record<string, any>;
 export function GenreForm({ g, characters }: { g: G; characters: { id: string; name: string; genre_ids: string[] }[] }) {
   const r = useRouter(); const [f, setF] = useState<G>(g); const [msg, setMsg] = useState(""); const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
@@ -26,10 +33,10 @@ export function GenreForm({ g, characters }: { g: G; characters: { id: string; n
     <div className="card p-4 grid sm:grid-cols-2 gap-3"><Field label="ジャンル名"><input className="inp" value={f.name} onChange={(e) => set("name", e.target.value)} required /></Field><Field label="チャンネル名"><input className="inp" value={f.channel_name ?? ""} onChange={(e) => set("channel_name", e.target.value)} /></Field>
       <div className="sm:col-span-2"><Field label="コンセプト"><textarea className="inp" rows={2} value={f.concept ?? ""} onChange={(e) => set("concept", e.target.value)} /></Field></div>
       <Field label="想定視聴者"><input className="inp" value={f.audience ?? ""} onChange={(e) => set("audience", e.target.value)} /></Field><Field label="台本の文体"><input className="inp" placeholder="例: 親しみやすく、ですます調" value={f.tone ?? ""} onChange={(e) => set("tone", e.target.value)} /></Field>
-      <div className="sm:col-span-2"><Field label="扱うテーマ（カンマ区切り）"><input className="inp" value={(f.themes ?? []).join("、")} onChange={(e) => set("themes", list(e.target.value))} /></Field></div>
-      <div className="sm:col-span-2"><Field label="禁止テーマ（カンマ区切り）"><input className="inp" value={(f.banned_topics ?? []).join("、")} onChange={(e) => set("banned_topics", list(e.target.value))} /></Field></div></div>
+      <div className="sm:col-span-2"><Field label="扱うテーマ（カンマ区切り）"><ListInput value={f.themes ?? []} sep="、" onList={(v) => set("themes", v)} /></Field></div>
+      <div className="sm:col-span-2"><Field label="禁止テーマ（カンマ区切り）"><ListInput value={f.banned_topics ?? []} sep="、" onList={(v) => set("banned_topics", v)} /></Field></div></div>
     <div className="card p-4 grid grid-cols-2 gap-3"><Field label="月間の制作本数"><input className="inp" type="number" min={0} value={f.monthly_target} onChange={(e) => set("monthly_target", +e.target.value)} /></Field>
-      <Field label="投稿時刻（カンマ区切り・日本時間）"><input className="inp" value={(f.post_times ?? []).join(",")} onChange={(e) => set("post_times", list(e.target.value))} /></Field>
+      <Field label="投稿時刻（カンマ区切り・日本時間）"><ListInput value={f.post_times ?? []} sep="," onList={(v) => set("post_times", v)} /></Field>
       <label className="flex items-center gap-2 col-span-2"><input type="checkbox" checked={!!f.source_policy?.requires_sources} onChange={(e) => sub("source_policy", "requires_sources", e.target.checked)} /> 情報源が確認できない台本は保留する</label></div>
     <div className="card p-4 grid grid-cols-2 gap-3"><h3 className="col-span-2 font-bold">ナレーション（VOICEVOX）</h3>
       <Field label="話者ID" hint="VOICEVOXの話者(スタイル)ID"><input className="inp" type="number" value={f.voice?.speaker ?? 3} onChange={(e) => sub("voice", "speaker", +e.target.value)} /></Field><Field label="クレジット表記"><input className="inp" placeholder="VOICEVOX:ずんだもん" value={f.voice?.credit ?? ""} onChange={(e) => sub("voice", "credit", e.target.value)} /></Field>
