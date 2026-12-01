@@ -8,7 +8,7 @@ export default function Login() {
     e.preventDefault(); setBusy(true); setMsg(""); const sb = supabaseBrowser();
     const { error } = mode === "in" ? await sb.auth.signInWithPassword({ email, password: pw }) : await sb.auth.signUp({ email, password: pw });
     setBusy(false);
-    if (error) return setMsg(mode === "in" ? "メールアドレスまたはパスワードが違います。" : "登録できませんでした。パスワードは8文字以上にしてください。");
+    if (error) return setMsg(mode === "in" ? "メールアドレスまたはパスワードが違います。" : `登録できませんでした: ${error.message}`);
     if (mode === "up") return setMsg("確認メールを送信しました（設定によっては不要です）。最初に登録した方が管理者になります。");
     location.href = "/";
   }
