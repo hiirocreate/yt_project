@@ -26,7 +26,7 @@ def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, mate
     char = ""
     if character:
         char = (f"\n【キャラクター】解説役は「{character['name']}」。口調・性格: {character.get('personality') or '親しみやすく元気'}。台本はこのキャラクターのセリフとして自然な話し言葉にする。"
-                "各sceneに emotion(neutral|smile|surprise|confused|serious|sad|angry)、gesture(idle|explain|point|think|surprise|joy|trouble)、必要なら char_layout(left|right|bottom|center|small)、"
+                "各sceneに emotion(neutral|smile|surprise|confused|serious|sad|angry|cry|depressed|panic)、gesture(idle|explain|point|think|surprise|joy|trouble)、必要なら char_layout(left|right|bottom|center|small)、"
                 "図解に集中させたい場面は char_visible:false を付ける。表情やジェスチャーは場面の内容に合う時だけ付け、頻繁に変えない（同じ表情が続いてよい）。")
     return f"""ショート動画の台本を日本語で作ってください。{char}目標尺{target_sec}秒、ナレーション合計およそ{n}文字(±12%)。
 ジャンル: {genre['name']} / 文体: {genre.get('tone') or '親しみやすく簡潔'} / 想定視聴者: {genre.get('audience','')}

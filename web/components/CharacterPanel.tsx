@@ -12,7 +12,7 @@ const GenrePicker = ({ genres, sel, setSel }: { genres: { id: string; name: stri
 /** 1画面でキャラクターを登録: 名前・使うチャンネル(ジャンル)・声・基本イラスト(・口を開けた差分)・権利確認 → 保存と同時にモデル化を開始。 */
 export function NewCharacter({ genres }: { genres: { id: string; name: string }[] }) {
   const r = useRouter(); const [name, setName] = useState(""); const [sel, setSel] = useState<string[]>([]); const [per, setPer] = useState(""); const [speaker, setSpeaker] = useState(3); const [credit, setCredit] = useState("VOICEVOX:ずんだもん");
-  const [base, setBase] = useState<File | null>(null); const [open, setOpen] = useState<File | null>(null); const [ok, setOk] = useState(false); const [auto, setAuto] = useState(true);
+  const [base, setBase] = useState<File | null>(null); const [vars, setVars] = useState<Record<string, File | null>>({}); const [ok, setOk] = useState(false); const [auto, setAuto] = useState(true);
   const [busy, setBusy] = useState(false); const [step, setStep] = useState(""); const [msg, setMsg] = useState("");
   const prev = (f: File | null) => f ? <img src={URL.createObjectURL(f)} alt="" className="h-24 w-24 object-contain rounded bg-[repeating-conic-gradient(#222_0_25%,#2c2c2c_0_50%)_50%/16px_16px]" /> : null;
   async function submit(e: React.FormEvent) {
@@ -21,8 +21,9 @@ export function NewCharacter({ genres }: { genres: { id: string; name: string }[
       setStep("キャラクターを登録中…"); const c = await api("/api/characters", "POST", { name, genre_ids: sel }); if (!c.ok) throw new Error(c.data?.message ?? "登録できませんでした"); const id = c.data.id as string;
       const sb = supabaseBrowser(); const { data: ch } = await sb.from("characters").select("code,voice").eq("id", id).single();
       await sb.from("characters").update({ personality: per, voice: { ...(ch?.voice ?? {}), speaker, credit } }).eq("id", id);
-      for (const [f, label] of [[base, "base"], [open, "mouth_open"]] as [File | null, string][]) { if (!f) continue;
-        setStep(`画像をアップロード中…（${label === "base" ? "基本" : "口を開けた差分"}）`); const u = await uploadToDrive(f, `06_Characters/${id}`);
+      const todo = [[base, "base"], ...QUICK_VARIANTS.map(([k]) => [vars[k] ?? null, k])] as [File | null, string][]; let n = 0; const tot = todo.filter((x) => x[0]).length;
+      for (const [f, label] of todo) { if (!f) continue; n++;
+        setStep(`画像をアップロード中…（${n}/${tot}：${label === "base" ? "基本" : QUICK_VARIANTS.find((q) => q[0] === label)?.[1]}）`); const u = await uploadToDrive(f, `06_Characters/${id}`);
         if (u.width && Math.min(u.width, u.height ?? 0) < 640) throw new Error("解像度が低すぎます（短辺640px以上の画像にしてください）");
         const { error } = await sb.from("character_assets").insert({ character_id: id, kind: label === "base" ? "original" : "variant", name: u.name, label, drive_file_id: u.id, sha256: u.sha256, width: u.width, height: u.height, source: "chatgpt", meta: { code: ch?.code } }); if (error) throw new Error("画像を登録できませんでした"); }
       await sb.from("character_rights").insert({ character_id: id, kind: "illustration", holder: "自作（ChatGPT生成）", license: "ChatGPT生成画像・商用利用可の範囲で使用", commercial_ok: true, originality_checked: true });
@@ -35,7 +36,9 @@ export function NewCharacter({ genres }: { genres: { id: string; name: string }[
     <div><span className="lbl">使うチャンネル（ジャンル）。複数選べます</span><GenrePicker genres={genres} sel={sel} setSel={setSel} /></div>
     <div className="grid sm:grid-cols-2 gap-3">
       <div><span className="lbl">基本イラスト（必須・正面・口を閉じた状態）</span><input type="file" accept="image/png,image/webp,image/jpeg" className="inp" onChange={(e) => setBase(e.target.files?.[0] ?? null)} />{prev(base)}</div>
-      <div><span className="lbl">口を開けた差分（任意。無ければ自動合成）</span><input type="file" accept="image/png,image/webp,image/jpeg" className="inp" onChange={(e) => setOpen(e.target.files?.[0] ?? null)} />{prev(open)}</div></div>
+    </div>
+    <details className="card p-3" open><summary className="cursor-pointer text-sm font-medium">差分イラスト（任意・あとから追加も可）</summary><p className="text-xs text-slate-500 mt-1">基本イラストと同じデザイン・同じ構図で生成してください。口の差分が無い場合は自動合成、表情が無い場合は近い表情か通常顔で代用します。</p>
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-2">{QUICK_VARIANTS.map(([k, label]) => <div key={k}><span className="lbl">{label}</span><input type="file" accept="image/png,image/webp,image/jpeg" className="inp text-xs" onChange={(e) => setVars((v) => ({ ...v, [k]: e.target.files?.[0] ?? null }))} />{prev(vars[k] ?? null)}</div>)}</div></details>
     <VoicePicker value={speaker} onChange={(id, cr) => { setSpeaker(id); setCredit(cr); }} />
     <Field label="口調・性格（台本に反映・任意）"><textarea className="inp" rows={2} value={per} onChange={(e) => setPer(e.target.value)} /></Field>
     <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={ok} onChange={(e) => setOk(e.target.checked)} /> 自作（ChatGPT生成）の画像で、既存キャラクター・著名人に似ておらず、商用利用できることを確認した</label>
@@ -53,13 +56,18 @@ export function CharacterEdit({ c, genres }: { c: { id: string; name: string; de
       <ActionButton danger method="DELETE" url={`/api/characters/${c.id}`} to="/characters" label="🗑 削除" confirm="このキャラクターを完全に削除します（元に戻せません。Drive上の画像は残ります）。動画で使用済みの場合は削除できません。よろしいですか？" />{msg && <span role="status" className="text-sm text-emerald-300">{msg}</span>}</div></div>;
 }
 
-export const LABELS: [string, string][] = [["base", "基本イラスト（通常・口を閉じた状態）"], ["mouth_open", "口：大きく開いた"], ["mouth_small", "口：小さく開いた"], ["mouth_wide", "口：横に広げた"], ["mouth_round", "口：丸い"], ["mouth_closed", "口：閉じた（任意）"],
-  ["eyes_closed", "目を閉じた状態"], ["expr_smile", "表情：笑顔"], ["expr_surprise", "表情：驚き"], ["expr_confused", "表情：困惑"], ["expr_serious", "表情：真剣"], ["expr_sad", "表情：悲しみ"], ["expr_angry", "表情：怒り"],
+export const LABELS: [string, string][] = [["base", "基本イラスト（通常・口を閉じた状態）"],
+  ["mouth_closed", "口：閉じた"], ["mouth_open", "口：大きく開いた"], ["mouth_small", "口：小さく開いた"], ["mouth_wide", "口：横に広げた（い）"], ["mouth_round", "口：丸い（お・う）"],
+  ["eyes_closed", "目を閉じた（まばたき）"],
+  ["expr_smile", "表情：笑い顔"], ["expr_cry", "表情：泣き顔"], ["expr_angry", "表情：怒り顔"], ["expr_depressed", "表情：落ち込み"], ["expr_panic", "表情：焦り"],
+  ["expr_surprise", "表情：驚き"], ["expr_confused", "表情：困惑"], ["expr_serious", "表情：真剣"], ["expr_sad", "表情：悲しみ"],
   ["pose_explain", "ポーズ：解説"], ["pose_point", "ポーズ：指差し"], ["pose_think", "ポーズ：考える"], ["pose_joy", "ポーズ：喜ぶ"], ["pose_trouble", "ポーズ：困る"], ["pose_surprise", "ポーズ：驚く"]];
+/** 1画面登録で一緒に選べる差分 */
+export const QUICK_VARIANTS: [string, string, string][] = [["mouth_open", "口を開けた", "口を大きく開けた"], ["expr_smile", "笑い顔", "笑顔の"], ["expr_cry", "泣き顔", "涙を流して泣いている"], ["expr_angry", "怒り顔", "怒った"], ["expr_depressed", "落ち込み", "肩を落として落ち込んだ"], ["expr_panic", "焦り", "冷や汗をかいて焦った"], ["eyes_closed", "目を閉じた", "目を閉じた"]];
 
 export const PROMPTS = {
   base: "オリジナルの2Dアニメ調キャラクターを1体作成してください。正面向き、腰から上、背景は透過（無理なら単色の白）、顔のパーツが髪や小物で隠れないこと、腕は体と大きく重ならない、装飾は少なめ。既存のキャラクターや実在の人物に似せないでください。",
-  variant: "添付した基本キャラクターと同じデザイン（髪型・目の色・顔の形・衣装・装飾・体格・画角・位置・サイズ）を完全に維持したまま、【口を大きく開けた】状態だけを変えた画像を1枚作成してください。背景は同じ、構図は変更しないでください。",
+  variant: "添付した基本キャラクターと同じデザイン（髪型・目の色・顔の形・衣装・装飾・体格・画角・位置・サイズ）を完全に維持したまま、【〇〇（例: 泣き顔／笑い顔／怒り顔／落ち込み／焦り／口を大きく開けた）】の状態だけを変えた画像を1枚作成してください。表情差分の場合は口を閉じたまま、背景は同じ、構図は変更しないでください。",
 };
 
 export function OriginalsPanel({ characterId, rows }: { characterId: string; rows: { id: string; label: string | null; name: string; drive_file_id: string; kind: string }[] }) {

@@ -38,6 +38,9 @@ class Puppet:
         f = self.base.copy()
         if pose and pose[0] in self.pose and pose[1] > 0.02: f = Image.blend(f, self.pose[pose[0]], min(pose[1], 1.0))
         if self.static: return f
+        if expr and expr not in self.expr:
+            from .motion import EXPR_FALLBACK
+            expr = next((x for x in EXPR_FALLBACK.get(expr, []) if x in self.expr), None)
         if expr and expr in self.expr: self._paste(f, self.expr[expr])
         if blink > 0.15 and self.eyes:
             for e in self.eyes: self._paste(f, e, min(blink * 1.6, 1.0))

@@ -5,7 +5,7 @@ from PIL import Image
 from . import imaging, synth
 
 MOUTHS = ("small", "open", "wide", "round")
-EXPRESSIONS = ("smile", "surprise", "confused", "serious", "sad", "angry")
+EXPRESSIONS = ("smile", "surprise", "confused", "serious", "sad", "angry", "cry", "depressed", "panic")
 SCHEMA = 1
 
 def head_guess(size: tuple[int, int]) -> tuple[int, int, int, int]:
