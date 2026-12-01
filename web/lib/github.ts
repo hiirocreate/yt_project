@@ -5,4 +5,4 @@ export async function dispatch(workflow: string, ref = "main"): Promise<boolean>
   return r.status === 204;
 }
 export const WORKFLOW_FOR: Record<string, string> = { plan: "daily-planning.yml", script: "script-generation.yml", assets: "video-generation.yml", voice: "voice-generation.yml", render: "video-rendering.yml", qc: "quality-check.yml",
-  drive_upload: "drive-upload.yml", publish_youtube: "youtube-publish.yml", tiktok_upload: "tiktok-upload.yml", tiktok_status: "tiktok-upload.yml", character_model: "character-model.yml", character_preview: "character-model.yml" };
+  drive_upload: "drive-upload.yml", publish_youtube: "publish-scheduler.yml", tiktok_upload: "publish-scheduler.yml", tiktok_status: "publish-scheduler.yml", character_model: "character-model.yml", character_preview: "character-model.yml" };

@@ -1,7 +1,8 @@
 import { notFound } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase/server";
 import { ActionButton, Badge, Section } from "@/components/ui";
-import { ProgressBar } from "@/components/Progress";
+import { AutoRefresh, ProgressBar } from "@/components/Progress";
+import { isPublishing, PublishBar } from "@/components/PublishBar";
 import { fmtDate, JOB_KIND, PROJECT_STATUS, PUB_STATUS } from "@/lib/labels";
 
 export default async function VideoDetail({ params }: { params: Promise<{ id: string }> }) {
@@ -30,7 +31,15 @@ export default async function VideoDetail({ params }: { params: Promise<{ id: st
     {sc?.sources?.length > 0 && <Section title="出典"><ul className="card p-3 text-sm space-y-1 list-disc pl-6">{(sc.sources as any[]).map((s, i) => <li key={i}><a className="underline break-all" href={s.url} target="_blank" rel="noreferrer">{s.title || s.url}</a> <span className="text-xs text-slate-400">({s.rank})</span></li>)}</ul></Section>}
     {(assets ?? []).length > 0 && <Section title="使用素材とライセンス"><div className="card p-3 text-sm space-y-1">{(assets as any[]).map((a, i) => <div key={i}>{a.assets?.name} <span className="text-xs text-slate-400">{a.assets?.source} / {a.assets?.asset_licenses?.license_name ?? "不明"}{a.assets?.asset_licenses?.tiktok_ok && a.assets?.asset_licenses?.youtube_ok ? " ✓" : " ⚠要確認"}</span></div>)}</div></Section>}
     {(usage ?? []).length > 0 && <Section title="AI利用"><div className="card p-3 text-sm space-y-1">{(usage as any[]).map((u, i) => <div key={i} className="flex justify-between"><span>{u.kind} / {u.model}{u.units ? `（${u.units}${u.resolution ? "秒 " + u.resolution : ""}）` : ""}</span><span>${Number(u.cost_usd).toFixed(3)}</span></div>)}</div></Section>}
-    {(pubs ?? []).length > 0 && <Section title="投稿"><div className="space-y-2">{pubs!.map((b) => <div key={b.id} className="card p-3 text-sm flex justify-between gap-2"><span>{b.platform} ・ {fmtDate(b.scheduled_at)}{b.external_url && <> ・ <a className="underline" href={b.external_url} target="_blank" rel="noreferrer">開く</a></>}</span><Badge s={b.status} label={PUB_STATUS[b.status]} /></div>)}</div></Section>}
+    {finalReady && <Section title="投稿（YouTube・TikTokは別々に管理）"><div className="grid sm:grid-cols-2 gap-2">{(["youtube", "tiktok"] as const).map((plat) => { const b = (pubs ?? []).filter((x) => x.platform === plat).sort((x, y) => (x.created_at < y.created_at ? 1 : -1))[0];
+      const can = !b || ["unposted", "failed", "queued", "retry", "needs_human"].includes(b.status); const PL = plat === "youtube" ? "YouTube" : "TikTok";
+      return <div key={plat} className="card p-3 text-sm space-y-2"><div className="flex items-center justify-between gap-2"><b>{PL}</b><Badge s={b?.status ?? "unposted"} label={b ? PUB_STATUS[b.status] : "投稿しない（限定動画の対象外）"} /></div>
+        {b?.scheduled_at && b.status !== "unposted" && <div className="text-xs text-slate-400">予約 {fmtDate(b.scheduled_at)}{b.external_url && <> ・ <a className="underline" href={b.external_url} target="_blank" rel="noreferrer">開く</a></>}</div>}
+        {b?.error && <div className="text-xs text-amber-300 break-words">{b.error}</div>}<PublishBar status={b?.status ?? ""} progress={(b as any)?.progress} />
+        {can && <div className="flex flex-wrap gap-2"><ActionButton url="/api/publish/target" body={{ project_id: id, platform: plat, op: "now" }} label="▶ 今すぐ投稿" acc done="投稿を開始しました" confirm={`${PL}へ今すぐ投稿します。よろしいですか？`} />
+          {(!b || ["unposted", "failed"].includes(b.status)) && <ActionButton url="/api/publish/target" body={{ project_id: id, platform: plat, op: "add" }} label="次の枠に予約" done="予約しました" />}
+          {b && ["queued", "retry", "needs_human"].includes(b.status) && <ActionButton url="/api/publish/target" body={{ project_id: id, platform: plat, op: "cancel" }} label="予約を取り消す" />}</div>}</div>; })}</div>
+      <AutoRefresh on={(pubs ?? []).some((x) => isPublishing(x.status))} /></Section>}
     {(meta ?? []).filter((m) => m.platform !== "master").map((m) => <Section key={m.platform} title={`${m.platform === "youtube" ? "YouTube" : "TikTok"}の投稿文`}><div className="card p-3 text-sm whitespace-pre-wrap break-words"><b>{m.title}</b>{"\n"}{m.description}{"\n"}{(m.hashtags ?? []).join(" ")}</div></Section>)}
   </div>;
 }

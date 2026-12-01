@@ -1,12 +1,14 @@
-name: tiktok-upload
-# TikTok受信箱への転送(Upload API)と投稿状態の確認
+name: publish-scheduler
+# 投稿スケジューラ(制作とは別トリガー): 予約日時が来た未投稿の動画をYouTube/TikTokへ個別に投稿。TikTokの確定状況も確認
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '3 * * * *'
 permissions:
   contents: read
   actions: write          # 次工程のworkflow_dispatch用
 concurrency:
-  group: svf-tiktok-upload
+  group: svf-publish-scheduler
   cancel-in-progress: false
 jobs:
   run:
@@ -38,4 +40,4 @@ jobs:
           TIKTOK_PULL_BASE_URL: ${{ secrets.TIKTOK_PULL_BASE_URL }}
           PULL_URL_SECRET: ${{ secrets.PULL_URL_SECRET }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python -m factory.cli run --kinds tiktok_upload,tiktok_status --max-jobs 8
+        run: python -m factory.cli publish-due

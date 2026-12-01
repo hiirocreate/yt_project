@@ -33,18 +33,64 @@ def h_drive_upload(ctx: Ctx, job: dict) -> dict:
         f = work / name; f.write_text(json.dumps(obj, ensure_ascii=False, indent=2, default=str), encoding="utf-8"); up = ctx.drive.upload(f, folders[sub], name, "application/json")
         db.insert("generated_files", {"project_id": pid, "kind": name.split(".")[0], "name": name, "drive_file_id": up["id"], "sha256": up["sha256"], "size_bytes": up["size"]})
     shutil.rmtree(work, ignore_errors=True)
-    # 投稿待ちキューへ登録（媒体別・アカウント別）
+    # 投稿先を決めて投稿待ちキューへ登録（媒体別）。実際の投稿は publish-scheduler が予約日時に行う（制作と投稿は別トリガー）
     auto = db.setting("automation"); chans = db.q("select * from channels where genre_id=%s and archived_at is null and status in ('connected','expiring')", [g["id"]]); made = []
-    taken = {r["scheduled_at"] for r in db.q("select scheduled_at from publishing_jobs where scheduled_at is not null and status not in ('failed')")}
-    slots = md.schedule_times(g["post_times"], int(auto["publish_per_day"]), taken, ctx.now().astimezone(JST))
+    targets = choose_targets(pid, {c["platform"] for c in chans}, float(auto.get("exclusive_ratio", 0.3)))
     for ch in chans:
-        if not slots: break
-        when = slots.pop(0); key = f"{ch['platform']}:{ch['id']}:{pid}"
-        pj = db.one("select * from publishing_jobs where idempotency_key=%s", [key]) or db.insert("publishing_jobs", {"project_id": pid, "channel_id": ch["id"], "platform": ch["platform"], "status": "queued", "scheduled_at": when, "idempotency_key": key})
-        lead = dt.timedelta(minutes=30) if ch["platform"] == "tiktok" else dt.timedelta(minutes=0)      # TikTokは枠の30分前に受信箱へ転送
-        db.enqueue("publish_youtube" if ch["platform"] == "youtube" else "tiktok_upload", pid, {"publishing_job_id": str(pj["id"])}, idem=f"publish:{pj['id']}", run_after=when - lead); made.append(str(pj["id"]))
+        if ch["platform"] not in targets: continue
+        made.append(str(ensure_publishing_job(db, pid, ch)["id"]))
+    assign_slots(ctx)
     set_project(db, pid, status="ready", stage=None)
-    return {"publishing_jobs": made, "note": "" if chans else "接続済みの投稿先アカウントがありません（管理画面から接続してください）"}
+    return {"publishing_jobs": made, "targets": sorted(targets), "note": "" if chans else "接続済みの投稿先アカウントがありません（管理画面から接続してください）"}
+
+# ---------------------------------------------------------------- 投稿予約（スケジューラ）
+PUBLISH_KINDS = ["publish_youtube", "tiktok_upload", "tiktok_status"]
+DUE_WINDOW = dt.timedelta(minutes=60)          # 1時間ごとのスケジューラで取りこぼさないよう、予約の60分前から処理対象にする
+
+def choose_targets(pid: str, platforms: set[str], exclusive_ratio: float) -> set[str]:
+    """投稿先を決める。一定割合を片方だけの限定動画にして、両方のフォロワーに価値を作る。"""
+    import random
+    if len(platforms) < 2: return set(platforms)
+    rng = random.Random(f"targets:{pid}")
+    return {rng.choice(sorted(platforms))} if rng.random() < max(0.0, min(exclusive_ratio, 1.0)) else set(platforms)
+
+def ensure_publishing_job(db, pid: str, ch: dict, scheduled_at=None) -> dict:
+    key = f"{ch['platform']}:{ch['id']}:{pid}"
+    pj = db.one("select * from publishing_jobs where idempotency_key=%s", [key])
+    if pj:
+        if pj["status"] in ("unposted", "failed"): pj = db.update("publishing_jobs", pj["id"], {"status": "queued", "scheduled_at": scheduled_at, "error": None})
+        return pj
+    return db.insert("publishing_jobs", {"project_id": pid, "channel_id": ch["id"], "platform": ch["platform"], "status": "queued", "scheduled_at": scheduled_at, "idempotency_key": key})
+
+def assign_slots(ctx: Ctx) -> int:
+    """予約日時が未設定の投稿に、ジャンルの投稿時刻から空き枠を割り当てる（媒体ごとに1日の上限を守る）。"""
+    db = ctx.db; auto = db.setting("automation"); per_day = int(auto["publish_per_day"]); n = 0
+    rows = db.q("""select j.id, j.platform, g.post_times from publishing_jobs j join video_projects p on p.id=j.project_id join genres g on g.id=p.genre_id
+                   where j.status='queued' and j.scheduled_at is null order by j.created_at""")
+    taken: dict[str, set] = {}
+    for r in rows:
+        if r["platform"] not in taken: taken[r["platform"]] = {x["scheduled_at"] for x in db.q("select scheduled_at from publishing_jobs where platform=%s and scheduled_at is not null and status not in ('failed','unposted')", [r["platform"]])}
+        slots = md.schedule_times(r["post_times"] or ["18:00"], per_day, taken[r["platform"]], ctx.now().astimezone(JST))
+        if not slots: continue
+        db.update("publishing_jobs", r["id"], {"scheduled_at": slots[0]}); taken[r["platform"]].add(slots[0]); n += 1
+    return n
+
+def publish_due(ctx: Ctx) -> dict:
+    """予約日時が近づいた未投稿の投稿を実行キューに入れる（YouTube/TikTokは独立。片方が投稿済みでももう片方は投稿できる）。"""
+    db = ctx.db; assign_slots(ctx); queued = []
+    rows = db.q("select * from publishing_jobs where status in ('queued','retry') and scheduled_at is not null and scheduled_at <= %s order by scheduled_at", [ctx.now() + DUE_WINDOW])
+    for pj in rows:
+        if db.one("select 1 from video_jobs where payload->>'publishing_job_id'=%s and status in ('PENDING','RUNNING','RETRYING') limit 1", [str(pj["id"])]): continue
+        kind = "publish_youtube" if pj["platform"] == "youtube" else "tiktok_upload"
+        if db.enqueue(kind, str(pj["project_id"]), {"publishing_job_id": str(pj["id"])}, idem=f"publish:{pj['id']}:{pj['scheduled_at'].isoformat()}"): queued.append(str(pj["id"]))
+    return {"queued": queued}
+
+_HAS_PROGRESS: dict[int, bool] = {}
+def progress(db, pj_id, pct: int):
+    """投稿の進み具合(%)を記録（0003_publish_progress.sql 未適用なら何もしない）。"""
+    k = id(db)
+    if k not in _HAS_PROGRESS: _HAS_PROGRESS[k] = bool(db.one("select 1 from information_schema.columns where table_name='publishing_jobs' and column_name='progress'"))
+    if _HAS_PROGRESS[k]: db.q("update publishing_jobs set progress=%s where id=%s", [max(0, min(100, int(pct))), pj_id])
 
 # ---------------------------------------------------------------- YouTube
 def _channel_creds(ctx: Ctx, ch: dict) -> dict:
@@ -65,12 +111,17 @@ def h_publish_youtube(ctx: Ctx, job: dict) -> dict:
     if n >= min(int(auto["publish_per_day"]) * max(db.one("select count(*) c from channels where platform='youtube' and archived_at is null")["c"], 1), 90):
         db.update("publishing_jobs", pj["id"], {"status": "retry"}); db.enqueue("publish_youtube", str(p["id"]), job["payload"], idem=f"publish:{pj['id']}:next:{today}", run_after=ctx.now() + dt.timedelta(hours=12)); return {"deferred": "daily limit"}
     creds = _channel_creds(ctx, ch); yt = ctx.youtube_factory(creds["refresh_token"]); meta = db.one("select * from metadata where project_id=%s and platform='youtube'", [p["id"]])
-    work = ctx.tmp(f"yt_{pj['id']}"); video = ctx.drive.download(p["final_drive_file_id"], work / "v.mp4"); db.update("publishing_jobs", pj["id"], {"status": "publishing", "attempts": pj["attempts"] + 1})
+    db.update("publishing_jobs", pj["id"], {"status": "publishing", "attempts": pj["attempts"] + 1}); progress(db, pj["id"], 2)
+    work = ctx.tmp(f"yt_{pj['id']}"); video = ctx.drive.download(p["final_drive_file_id"], work / "v.mp4"); progress(db, pj["id"], 10)
     vis = auto.get("youtube_visibility", "private") if ch["api_audited"] else "private"      # 未監査プロジェクトは非公開固定
+    sched = pj.get("scheduled_at"); publish_at = None
+    if vis == "public" and sched and sched > ctx.now() + dt.timedelta(minutes=5):           # 予約時刻ちょうどに公開(非公開でアップ→指定時刻に公開)
+        vis, publish_at = "private", sched.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
-        res = yt.upload(video, meta, bool(p["contains_ai"]), vis, None)
+        res = yt.upload(video, meta, bool(p["contains_ai"]), vis, publish_at, on_progress=lambda f: progress(db, pj["id"], 10 + int(f * 85)))
     except AuthExpired: _mark_auth(ctx, ch, pj); raise
-    db.update("publishing_jobs", pj["id"], {"status": "published", "external_id": res["id"], "external_url": res["url"], "published_at": ctx.now(), "error": None}); log(db, pj["id"], "published", **res, visibility=vis)
+    db.update("publishing_jobs", pj["id"], {"status": "published", "external_id": res["id"], "external_url": res["url"], "published_at": sched if publish_at else ctx.now(), "error": None}); progress(db, pj["id"], 100)
+    log(db, pj["id"], "published", **res, visibility=vis, publish_at=publish_at)
     if p["thumbnail_drive_file_id"]:
         try: ctx.drive.download(p["thumbnail_drive_file_id"], work / "t.jpg"); yt.set_thumbnail(res["id"], work / "t.jpg")
         except Exception: pass
@@ -82,7 +133,7 @@ def h_tiktok_upload(ctx: Ctx, job: dict) -> dict:
     if pj["status"] in ("tiktok_confirm_wait", "tiktok_post_wait", "published", "tiktok_transferring") and pj["tiktok_publish_id"]: return {"skipped": "already transferred"}
     if db.setting("automation").get("paused"): raise HoldForReview("自動処理が一時停止中です")
     creds = _channel_creds(ctx, ch); tt = ctx.tiktok_factory(creds["refresh_token"]); meta = db.one("select * from metadata where project_id=%s and platform='tiktok'", [p["id"]])
-    db.update("publishing_jobs", pj["id"], {"status": "api_transfer_wait", "attempts": pj["attempts"] + 1}); work = ctx.tmp(f"tt_{pj['id']}")
+    db.update("publishing_jobs", pj["id"], {"status": "api_transfer_wait", "attempts": pj["attempts"] + 1}); progress(db, pj["id"], 5); work = ctx.tmp(f"tt_{pj['id']}")
     try:
         if ch["tiktok_mode"] == "direct" and ch["api_audited"] and job["payload"].get("consent"):
             info = tt.creator_info(); video = ctx.drive.download(p["final_drive_file_id"], work / "v.mp4")
@@ -94,7 +145,7 @@ def h_tiktok_upload(ctx: Ctx, job: dict) -> dict:
     except AuthExpired: _mark_auth(ctx, ch, pj); raise
     finally: shutil.rmtree(work, ignore_errors=True)
     if tt.new_refresh: db.update("channels", ch["id"], {"token_enc": encrypt_json({**creds, "refresh_token": tt.new_refresh}, ctx.env.token_key)})
-    db.update("publishing_jobs", pj["id"], {"status": "tiktok_transferring", "tiktok_publish_id": publish_id, "error": None}); log(db, pj["id"], "tiktok_transfer_started", publish_id=publish_id)
+    db.update("publishing_jobs", pj["id"], {"status": "tiktok_transferring", "tiktok_publish_id": publish_id, "error": None}); progress(db, pj["id"], 60); log(db, pj["id"], "tiktok_transfer_started", publish_id=publish_id)
     db.enqueue("tiktok_status", str(p["id"]), {"publishing_job_id": str(pj["id"]), "n": 0}, idem=f"tiktok_status:{pj['id']}:0", run_after=ctx.now() + dt.timedelta(minutes=3))
     return {"publish_id": publish_id}
 
@@ -108,6 +159,7 @@ def h_tiktok_status(ctx: Ctx, job: dict) -> dict:
         patch |= {"external_id": st["post_id"], "published_at": ctx.now(), "external_url": f"https://www.tiktok.com/@/video/{st['post_id']}" if st["post_id"] else None}; set_project(db, pj["project_id"], status="published")
     elif st["state"] == "failed": patch |= {"error": f"TikTok側で失敗: {st['fail_reason']}"}
     db.update("publishing_jobs", pj["id"], patch); log(db, pj["id"], "tiktok_status", **st)
+    progress(db, pj["id"], {"published": 100, "tiktok_confirm_wait": 85, "tiktok_post_wait": 90, "tiktok_transferring": 70}.get(st["state"], 60))
     if st["state"] in ("tiktok_transferring", "tiktok_confirm_wait"):
         if n >= 96:                                                              # 約2日間確定されなければ人間確認へ
             db.update("publishing_jobs", pj["id"], {"status": "needs_human", "error": "TikTokアプリでの投稿確定が行われていません"}); return {"state": "stale"}

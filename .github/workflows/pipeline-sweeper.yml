@@ -22,7 +22,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           kinds=$(psql "$DATABASE_URL" -tAc "select distinct kind from video_jobs where status in ('PENDING','RETRYING') and run_after <= now()") || exit 1
+          # 投稿系(publish_youtube/tiktok_*)は publish-scheduler が毎時実行するためここでは起動しない
           declare -A WF=( [script]=script-generation.yml [assets]=video-generation.yml [voice]=voice-generation.yml [render]=video-rendering.yml [qc]=quality-check.yml [drive_upload]=drive-upload.yml \
-            [publish_youtube]=youtube-publish.yml [tiktok_upload]=tiktok-upload.yml [tiktok_status]=tiktok-upload.yml [character_model]=character-model.yml [character_preview]=character-model.yml [plan]=daily-planning.yml )
+            [character_model]=character-model.yml [character_preview]=character-model.yml [plan]=daily-planning.yml )
           for k in $kinds; do echo "$k"; done | while read -r k; do w="${WF[$k]:-}"; [ -n "$w" ] && echo "$w"; done | sort -u | while read -r w; do echo "dispatch $w"; gh workflow run "$w" --repo "$GITHUB_REPOSITORY" || true; done
           echo "pending kinds: $(echo $kinds | tr '\n' ' ')"

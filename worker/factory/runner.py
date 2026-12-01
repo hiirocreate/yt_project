@@ -10,7 +10,7 @@ from .http import redact
 HANDLERS = {"plan": stages.h_plan, "script": stages.h_script, "assets": stages.h_assets, "voice": stages.h_voice, "render": stages.h_render, "qc": stages.h_qc,
             "drive_upload": publishing.h_drive_upload, "publish_youtube": publishing.h_publish_youtube, "tiktok_upload": publishing.h_tiktok_upload, "tiktok_status": publishing.h_tiktok_status, "report": publishing.h_report, "character_model": h_character_model, "character_preview": h_character_preview}
 WORKFLOWS = {"daily-planning.yml": ["plan"], "script-generation.yml": ["script"], "video-generation.yml": ["assets"], "voice-generation.yml": ["voice"], "video-rendering.yml": ["render"],
-             "quality-check.yml": ["qc"], "drive-upload.yml": ["drive_upload"], "youtube-publish.yml": ["publish_youtube"], "tiktok-upload.yml": ["tiktok_upload", "tiktok_status"], "daily-report.yml": ["report"], "character-model.yml": ["character_model", "character_preview"]}
+             "quality-check.yml": ["qc"], "drive-upload.yml": ["drive_upload"], "publish-scheduler.yml": ["publish_youtube", "tiktok_upload", "tiktok_status"], "daily-report.yml": ["report"], "character-model.yml": ["character_model", "character_preview"]}
 
 def run(ctx: Ctx, kinds: list[str], max_jobs: int = 10, max_seconds: int = 3000, worker: str | None = None) -> dict:
     db = ctx.db; worker = worker or f"gha-{os.environ.get('GITHUB_RUN_ID', 'local')}"; t0 = time.time(); done = {"ok": 0, "failed": 0, "hold": 0}

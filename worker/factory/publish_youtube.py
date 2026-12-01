@@ -19,7 +19,7 @@ class YouTube:
         except FactoryError as e: raise AuthExpired("YouTube") from e
         self._t = r["access_token"]; return self._t
 
-    def upload(self, path: Path, meta: dict, contains_ai: bool, visibility: str = "private", publish_at: str | None = None) -> dict:
+    def upload(self, path: Path, meta: dict, contains_ai: bool, visibility: str = "private", publish_at: str | None = None, on_progress=None) -> dict:
         status = {"privacyStatus": visibility, "selfDeclaredMadeForKids": False, "containsSyntheticMedia": bool(contains_ai)}
         if publish_at and visibility == "private": status["publishAt"] = publish_at          # 予約公開(private→指定時刻にpublic)
         body = {"snippet": {"title": meta["title"][:100], "description": meta["description"][:5000], "tags": [t.lstrip("#") for t in meta.get("hashtags", [])][:15], "categoryId": "22", "defaultLanguage": "ja", "defaultAudioLanguage": "ja"}, "status": status}
@@ -33,8 +33,11 @@ class YouTube:
                 r = self.http.request("PUT", session, data=data, ok=(200, 201, 308), service="youtube", timeout=300,
                                       headers={"Authorization": f"Bearer {self._token()}", "Content-Length": str(len(data)), "Content-Range": f"bytes {offset}-{end}/{size}"})
                 if r.status_code in (200, 201):
-                    vid = r.json()["id"]; return {"id": vid, "url": f"https://www.youtube.com/shorts/{vid}"}
+                    vid = r.json()["id"]
+                    if on_progress: on_progress(1.0)
+                    return {"id": vid, "url": f"https://www.youtube.com/shorts/{vid}"}
                 rng = r.headers.get("Range"); offset = int(rng.split("-")[1]) + 1 if rng else offset
+                if on_progress and size: on_progress(min(offset / size, 0.99))
 
     def set_thumbnail(self, video_id: str, thumb: Path) -> bool:
         """thumbnails.set(50 units)。チャンネルの電話認証が必要。失敗しても投稿自体は成功扱い。"""

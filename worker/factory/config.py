@@ -45,5 +45,5 @@ DEFAULT_SETTINGS = {
     "models": {"text": "gemini-3.6-flash", "grounded": "gemini-3.5-flash-lite", "groq": "llama-3.3-70b-versatile"},
     "quality": {"min_lufs": -20, "max_lufs": -10, "max_black_sec": 1.5, "max_silence_sec": 2.5, "similarity_block": 0.55, "asr_min_ratio": 0.85},
     "storage": {"min_free_gb": 2},
-    "automation": {"paused": False, "auto_publish_youtube": True, "youtube_visibility": "private", "publish_per_day": 2},
+    "automation": {"paused": False, "auto_publish_youtube": True, "youtube_visibility": "private", "publish_per_day": 2, "exclusive_ratio": 0.3},
 }

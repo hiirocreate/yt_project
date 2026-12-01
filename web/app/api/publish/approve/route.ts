@@ -15,5 +15,5 @@ export async function POST(req: Request) {
   await a.sb.from("publishing_jobs").update({ status: "queued", error: null, ...(p.data.now ? { scheduled_at: new Date().toISOString() } : {}) }).eq("id", pj.id);
   const kind = pj.platform === "youtube" ? "publish_youtube" : "tiktok_upload";
   await a.sb.from("video_jobs").insert({ kind, project_id: pj.project_id, payload: { publishing_job_id: pj.id, consent: p.data.consent ?? false, privacy: p.data.privacy ?? "SELF_ONLY" }, idempotency_key: `publish:${pj.id}:m${randomUUID().slice(0, 6)}` });
-  await dispatch(pj.platform === "youtube" ? "youtube-publish.yml" : "tiktok-upload.yml"); return Response.json({ ok: true });
+  await dispatch("publish-scheduler.yml"); return Response.json({ ok: true });
 }

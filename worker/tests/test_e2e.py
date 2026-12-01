@@ -65,7 +65,9 @@ class FakePexels:
 class FakeYT:
     uploads = []
     def __init__(self, refresh): pass
-    def upload(self, path, meta, ai, vis, publish_at): FakeYT.uploads.append((meta["title"], ai, vis)); return {"id": "yt123", "url": "https://www.youtube.com/shorts/yt123"}
+    def upload(self, path, meta, ai, vis, publish_at, on_progress=None):
+        if on_progress: on_progress(0.5)
+        FakeYT.uploads.append((meta["title"], ai, vis)); return {"id": "yt123", "url": "https://www.youtube.com/shorts/yt123"}
     def set_thumbnail(self, vid, p): return True
 
 class FakeTT:
@@ -80,6 +82,7 @@ def ctx(db, tmp_path):
     db.set_setting("video", {"min_sec": 10, "max_sec": 12, "fps": 30, "width": 1080, "height": 1920})
     g = db.where("genres", slug="genre-a")[0]; db.update("genres", g["id"], {"monthly_target": 1, "post_times": ["12:00", "19:00"], "name": "ジャンルA", "voice": {**g["voice"], "credit": "VOICEVOX:ずんだもん"}})
     db.update("genres", db.where("genres", slug="genre-b")[0]["id"], {"monthly_target": 0})
+    db.set_setting("automation", {**db.setting("automation"), "exclusive_ratio": 0})      # 既定テストは両媒体へ投稿
     for plat in ("youtube", "tiktok"):
         db.insert("channels", {"genre_id": g["id"], "platform": plat, "display_name": plat, "status": "connected", "auto_publish": True, "token_enc": encrypt_json({"refresh_token": "r"}, KEY)})
     FakeYT.uploads = []; FakeTT.states = ["tiktok_confirm_wait", "published"]; FakeTT.transfers = []
@@ -92,7 +95,10 @@ def ctx(db, tmp_path):
 def drain(ctx, rounds=12):
     for _ in range(rounds):
         ctx.db.q("update video_jobs set run_after=now() where status in ('PENDING','RETRYING')")
+        ctx.db.q("update publishing_jobs set scheduled_at=now() where status in ('queued','retry') and scheduled_at is not null")   # 予約日時が来たことにする
+        due = publishing.publish_due(ctx)
         r = runner.run(ctx, ALL, max_jobs=30)
+        if due["queued"]: continue
         if r == {"ok": 0, "failed": 0, "hold": 0}: break
 
 def test_full_pipeline_to_publish(ctx):
@@ -150,3 +156,25 @@ def test_auth_expired_marks_channel_and_needs_human(ctx):
         def upload(self, *a, **k): raise AuthExpired("YouTube")
     ctx.youtube_factory = Bad; stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx)
     pj = db.one("select * from publishing_jobs where platform='youtube'"); assert pj["status"] == "needs_human" and db.one("select status from channels where platform='youtube'")["status"] == "expired"
+
+
+def test_publish_is_separate_trigger_and_per_platform(ctx):
+    """制作だけでは投稿されず、スケジューラが予約日時に投稿。YouTube投稿済みでもTikTokは別に投稿できる。"""
+    db = ctx.db; ctx.drive.init_tree([]); stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9))))
+    for _ in range(12):
+        db.q("update video_jobs set run_after=now() where status in ('PENDING','RETRYING')")
+        if runner.run(ctx, ALL, max_jobs=30) == {"ok": 0, "failed": 0, "hold": 0}: break
+    p = db.where("video_projects")[0]; assert p["status"] == "ready" and FakeYT.uploads == []
+    pjs = db.q("select * from publishing_jobs order by platform"); assert [x["platform"] for x in pjs] == ["tiktok", "youtube"] and all(x["status"] == "queued" and x["scheduled_at"] for x in pjs)
+    assert publishing.publish_due(ctx)["queued"] == []                    # 予約時刻前は何もしない
+    yt = [x for x in pjs if x["platform"] == "youtube"][0]; db.q("update publishing_jobs set scheduled_at=now() where id=%s", [yt["id"]])
+    assert publishing.publish_due(ctx)["queued"] == [str(yt["id"])]; runner.run(ctx, ALL, max_jobs=10)
+    assert len(FakeYT.uploads) == 1 and db.get("publishing_jobs", yt["id"])["status"] == "published" and db.get("publishing_jobs", yt["id"])["progress"] == 100
+    tt = [x for x in pjs if x["platform"] == "tiktok"][0]; assert db.get("publishing_jobs", tt["id"])["status"] == "queued"     # TikTokは未投稿のまま
+    db.q("update publishing_jobs set scheduled_at=now() where id=%s", [tt["id"]]); publishing.publish_due(ctx); drain(ctx)
+    assert db.get("publishing_jobs", tt["id"])["status"] == "published"
+
+def test_exclusive_targets():
+    pl = {"youtube", "tiktok"}; res = [publishing.choose_targets(f"p{i}", pl, 0.3) for i in range(400)]
+    ex = [r for r in res if len(r) == 1]; assert 80 <= len(ex) <= 160 and {next(iter(r)) for r in ex} == pl      # 約3割が片方だけ(両媒体に分散)
+    assert publishing.choose_targets("x", pl, 0) == pl and publishing.choose_targets("x", {"youtube"}, 1) == {"youtube"}
