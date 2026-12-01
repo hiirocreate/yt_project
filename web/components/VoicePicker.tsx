@@ -8,7 +8,7 @@ import { api, Spinner } from "./ui";
 export function VoicePicker({ value, onChange }: { value: number; onChange: (id: number, credit: string) => void }) {
   const [list, setList] = useState<Speaker[]>(DEFAULT_SPEAKERS); const [synced, setSynced] = useState<string | null>(null); const [busy, setBusy] = useState(false); const [msg, setMsg] = useState("");
   useEffect(() => { supabaseBrowser().from("system_settings").select("value").eq("key", "voicevox_speakers").maybeSingle().then(({ data }) => { const v = data?.value as { list?: Speaker[]; synced_at?: string } | undefined; const ok = (v?.list ?? []).filter((sp) => sp?.name && Array.isArray(sp.styles) && sp.styles.some((st) => typeof st?.id === "number")).map((sp) => ({ ...sp, styles: sp.styles.filter((st) => typeof st?.id === "number") }));
-    if (ok.length) { setList(ok); setSynced(v.synced_at ?? null); } }); }, []);
+    if (ok.length) { setList(ok); setSynced(v?.synced_at ?? null); } }); }, []);
   const safe = list.length ? list : DEFAULT_SPEAKERS; const cur = findVoice(safe, value) ?? { speaker: safe[0], style: safe[0].styles[0] };
   const pick = (sp: Speaker, id: number) => onChange(id, voiceCredit(sp.name));
   return <div className="space-y-2">
