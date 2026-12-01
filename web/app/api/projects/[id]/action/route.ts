@@ -3,7 +3,7 @@ import { deny, requireAdmin } from "@/lib/auth";
 import { dispatch, WORKFLOW_FOR } from "@/lib/github";
 import { randomUUID } from "node:crypto";
 
-const Body = z.object({ action: z.enum(["regenerate", "rerender", "hold_publish", "cancel", "delete", "kick"]) });
+const Body = z.object({ action: z.enum(["regenerate", "rerender", "hold_publish", "cancel", "delete", "kick", "qc_override"]) });
 /** 動画管理: 再生成(台本から) / 再編集(編集からやり直し・新バージョン) / 投稿保留。 */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const a = await requireAdmin(); if (!a) return deny(); const { id } = await params; const b = Body.safeParse(await req.json().catch(() => null)); if (!b.success) return Response.json({ message: "入力が正しくありません" }, { status: 400 });
@@ -12,6 +12,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (b.data.action === "hold_publish") {
     await a.sb.from("publishing_jobs").update({ status: "needs_human" }).eq("project_id", id).in("status", ["queued", "retry", "api_transfer_wait"]);
     await a.sb.from("video_jobs").update({ status: "CANCELLED" }).eq("project_id", id).in("kind", ["publish_youtube", "tiktok_upload"]).in("status", ["PENDING", "RETRYING"]); return Response.json({ ok: true });
+  }
+  if (b.data.action === "qc_override") {      // 品質検査の不合格を人が確認したうえで通す(記録を残す)
+    const { data: cur } = await a.sb.from("video_projects").select("status,stage,final_drive_file_id").eq("id", id).single();
+    if (!cur || cur.status !== "hold" || cur.stage !== "qc" || !cur.final_drive_file_id) return Response.json({ message: "品質検査で止まっている動画ではありません" }, { status: 409 });
+    await a.sb.from("video_jobs").update({ status: "CANCELLED" }).eq("project_id", id).eq("kind", "qc").in("status", ["HOLD", "PENDING", "RETRYING"]);
+    await a.sb.from("quality_reports").insert({ project_id: id, version: p.version, passed: true, checks: [{ name: "管理者による承認", passed: true, severity: "warning", detail: "品質検査の不合格を確認のうえ通過させました" }], summary: "管理者が手動で承認" });
+    await a.sb.from("video_projects").update({ status: "upload", stage: "upload", hold_reason: null, hold_detail: null }).eq("id", id);
+    await a.sb.from("video_jobs").insert({ kind: "drive_upload", project_id: id, payload: { override: true }, idempotency_key: `drive_upload:${id}:v${p.version}:o${tag}` });
+    await dispatch("drive-upload.yml"); return Response.json({ ok: true });
   }
   if (b.data.action === "cancel") {      // 途中停止: 未着手の工程を取り消し、動画を「中止」にする（実行中の工程は完了後に止まる）
     await a.sb.from("video_jobs").update({ status: "CANCELLED" }).eq("project_id", id).in("status", ["PENDING", "RETRYING", "HOLD"]);
