@@ -51,7 +51,15 @@ def phrases(text: str) -> list[str]:
     for p in out:
         if merged and (len(p) == 1 and _kind(p) != "o" or _kind(p[0]) == "p"): merged[-1] += p
         else: merged.append(p)
-    return merged
+    # 長すぎる文節(ひらがなの連続など)は、真ん中に近い助詞・て形の後ろで分ける
+    out2: list[str] = []
+    for p in merged:
+        while len(p) > MAX_LINE + 3:
+            cands = [k for k in range(4, len(p) - 3) if p[k - 1] in "をにがはでとて、" and _kind(p[k]) != "p" and p[k] not in SMALL]
+            if not cands: break
+            k = min(cands, key=lambda k: abs(k - len(p) / 2)); out2.append(p[:k]); p = p[k:]
+        out2.append(p)
+    return out2
 
 def mora_weight(c: str) -> float:
     """1文字あたりのおおよその読み時間(モーラ数)。音声の時刻を文字へ配分するのに使う。"""
@@ -96,19 +104,20 @@ def char_times(text: str, start: float, end: float, spans: list[tuple[float, flo
     return out
 
 def timeline(sentences: list[dict], words: list[dict] | None = None) -> list[dict]:
-    """sentences: [{text,start,dur,spans?}] → 画面ごとの {start,end,lines:[[(文節, 開始, 終了, 強調?)]]}。"""
+    """sentences: [{text,start,dur,spans?,speaker?}] → 画面ごとの {start,end,lines:[[(文節,開始,終了)]],si,speaker,first,last}。"""
     out: list[dict] = []
-    for s in sentences:
+    for si, s in enumerate(sentences):
         text = s["text"]; st, en = float(s["start"]), float(s["start"]) + float(s["dur"])
-        ct = char_times(text, st, en, [tuple(x) for x in s.get("spans") or []] or None); i = 0
-        for blk in blocks(text):
+        ct = char_times(text, st, en, [tuple(x) for x in s.get("spans") or []] or None); i = 0; bl = blocks(text)
+        for bi, blk in enumerate(bl):
             lines = []
             for ln in wrap(blk):
                 row = []
                 for p in ln:
                     a = ct[i][0]; b = ct[i + len(p) - 1][1]; row.append((p, a, b)); i += len(p)
                 lines.append(row)
-            out.append({"start": lines[0][0][1], "end": lines[-1][-1][2], "lines": lines, "text": "".join(p for ln in lines for p, _, _ in ln)})
+            out.append({"start": lines[0][0][1], "end": lines[-1][-1][2], "lines": lines, "text": "".join(p for ln in lines for p, _, _ in ln),
+                        "si": si, "speaker": s.get("speaker"), "sentence": text, "first": bi == 0, "last": bi == len(bl) - 1})
     # 画面の切り替えで空白が出ないよう、次の画面の開始まで表示を延長(最大0.6秒)
     for a, b in zip(out, out[1:]): a["end"] = max(a["end"], min(b["start"], a["end"] + 0.6))
     if out: out[-1]["end"] += 0.4
@@ -124,46 +133,82 @@ def _ts(x: float) -> str:
 def _bgr(hex_: str) -> str:
     return f"&H00{hex_[5:7]}{hex_[3:5]}{hex_[1:3]}".upper()
 
+FONT_MAIN = "Rounded Mplus 1c ExtraBold"      # assets/fonts (SIL OFL)。無い環境では libass が代替フォントを使う
+FONT_IMPACT = "Dela Gothic One"
+SPEAKER_COLORS = ["#FFE14D", "#5CE1FF", "#FF8FB1", "#9CFF7A"]   # 掛け合い: 話者ごとの縁取り色
+
+def caption_mode(sc: dict, idx: int, mode: str = "mix") -> str:
+    """画面ごとの見せ方。mix: 冒頭=インパクト / 感嘆=インパクト / 疑問=ポップ / それ以外は文ごとにカラオケとポップを交互。"""
+    if mode != "mix": return mode
+    if idx == 0: return "impact"
+    t = sc.get("sentence") or sc["text"]
+    if re.search(r"[！!]$", t.strip()) and len(t) <= 22: return "impact"
+    if re.search(r"[？?]", t): return "pop"
+    return "karaoke" if sc.get("si", 0) % 2 == 0 else "pop"
+
 def to_ass(screens: list[dict], preset: str = "pop", emphasis: list[str] | None = None, width: int = 1080, height: int = 1920,
-           highlight: str | None = None, size: int | None = None) -> str:
+           highlight: str | None = None, size: int | None = None, mode: str = "mix", accent: str | None = None, speakers: dict | None = None) -> str:
+    """字幕ASS。見せ方は画面ごとに karaoke(読み上げ位置で色が変わる) / pop(文節が読まれる瞬間に弾んで出る) / impact(画面中央に大きく) / plain を切り替える。
+    文字は丸ゴシック極太+二重縁取り(外側=アクセント色、内側=黒)で、テロップらしい見た目にする。"""
     st = PRESETS.get(preset, PRESETS["pop"]); sz = size or st["size"]
     hi = _bgr(highlight) if highlight and re.fullmatch(r"#[0-9a-fA-F]{6}", highlight) else st["hi"]
-    base, emc = st["base"], st["emph"]
-    margin_v = int(height * 0.22)         # 下端のTikTok/Shorts UI領域を避ける
-    # カラオケ: SecondaryColour(読む前) → PrimaryColour(読んだ後)
+    acc = _bgr(accent) if accent and re.fullmatch(r"#[0-9a-fA-F]{6}", accent) else hi
+    base, emc = st["base"], st["emph"]; font = FONT_MAIN if preset != "doc" else st["font"]
+    margin_v = int(height * 0.22); y = height - margin_v; cx = width // 2
     head = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\n"
             "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\n"
-            f"Style: Default,{st['font']},{sz},{hi},{base},&H00101010,{st['box']},{st['bold']},0,0,0,100,100,2,0,{st['border']},{st['outline']},{st['shadow']},2,90,90,{margin_v},1\n\n"
+            f"Style: Default,{font},{sz},{hi},{base},&H00101010,&H96000000,0,0,0,0,100,100,1,0,1,7,0,2,90,90,{margin_v},1\n"
+            f"Style: Back,{font},{sz},{acc},{acc},{acc},&H64000000,0,0,0,0,100,100,1,0,1,15,6,2,90,90,{margin_v},1\n"
+            f"Style: Impact,{FONT_IMPACT},{int(sz * 1.35)},{base},{base},&H00101010,&H96000000,0,0,0,0,100,100,2,0,1,10,0,5,70,70,0,1\n"
+            f"Style: ImpactBack,{FONT_IMPACT},{int(sz * 1.35)},{acc},{acc},{acc},&H64000000,0,0,0,0,100,100,2,0,1,22,8,5,70,70,0,1\n"
+            f"Style: Name,{font},{int(sz * 0.42)},&H00FFFFFF,&H00FFFFFF,&H00101010,&H00000000,0,0,0,0,100,100,1,0,3,10,0,2,90,90,{margin_v},1\n\n"
             "[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n")
-    emp = sorted({e for e in (emphasis or []) if e}, key=len, reverse=True)
+    emp = sorted({e for e in (emphasis or []) if e}, key=len, reverse=True); sp_col = {}
+    for i, k in enumerate(sorted({sc.get("speaker") for sc in screens if sc.get("speaker")})): sp_col[k] = _bgr(SPEAKER_COLORS[i % len(SPEAKER_COLORS)])
     ev = []
-    for sc in screens:
-        longest = max(sum(len(p) for p, _, _ in ln) for ln in sc["lines"])
-        fit = int((width - 180) / max(longest, 1) * 0.96); fs = min(sz, fit)
-        y = height - margin_v
+    for idx, sc in enumerate(screens):
+        md = caption_mode(sc, idx, mode); s0, s1 = _ts(sc["start"]), _ts(sc["end"])
         flat = [p for ln in sc["lines"] for p, _, _ in ln]; full = "".join(flat); hit = [False] * len(full)
-        for e in emp:                                            # 強調語が文節をまたいでも、かかる文節すべてを強調
+        for e in emp:
             for m in re.finditer(re.escape(e), full):
                 for k in range(m.start(), m.end()): hit[k] = True
         emph_ph, pos = [], 0
         for p in flat: emph_ph.append(any(hit[pos:pos + len(p)])); pos += len(p)
-        pi = 0
-        # 登場エフェクト: 下から少しスライド+フェード、わずかに拡大して戻る（画面ごと）
-        parts = [f"{{\\an2\\move({width // 2},{y + 36},{width // 2},{y},0,180)\\fad(90,70)\\fs{fs}\\fscx92\\fscy92\\t(0,160,\\fscx103\\fscy103)\\t(160,260,\\fscx100\\fscy100)}}"]; t = sc["start"]
+        ring = sp_col.get(sc.get("speaker"), acc)
+        if md == "impact":
+            text = "\\N".join("".join(_strip_end(p) if (li == len(sc["lines"]) - 1 and j == len(ln) - 1) else p for j, (p, _, _) in enumerate(ln)) for li, ln in enumerate(sc["lines"]))
+            longest = max(sum(len(p) for p, _, _ in ln) for ln in sc["lines"]); fs = min(int(sz * 1.35), int((width - 140) / max(longest, 1) * 0.95))
+            yy = int(height * 0.46); anim = f"\\an5\\pos({cx},{yy})\\fs{fs}\\frz-3\\fscx40\\fscy40\\t(0,140,\\fscx112\\fscy112)\\t(140,240,\\fscx100\\fscy100)\\t(240,300,\\frz-1)\\fad(0,120)"
+            ev.append(f"Dialogue: 0,{s0},{s1},ImpactBack,,0,0,0,,{{{anim}\\3c{ring}&\\1c{ring}&}}{text}")
+            ev.append(f"Dialogue: 1,{s0},{s1},Impact,,0,0,0,,{{{anim}}}{text}")
+            continue
+        longest = max(sum(len(p) for p, _, _ in ln) for ln in sc["lines"]); fs = min(sz, int((width - 180) / max(longest, 1) * 0.96))
+        enter = f"\\an2\\move({cx},{y + 30},{cx},{y},0,160)\\fad(80,60)\\fs{fs}" if sc.get("first", True) else f"\\an2\\pos({cx},{y})\\fad(40,60)\\fs{fs}"
+        fg, bg = [f"{{{enter}}}"], [f"{{{enter}\\3c{ring}&\\1c{ring}&\\2c{ring}&}}"]; t = sc["start"]; pi = 0
         for li, ln in enumerate(sc["lines"]):
-            if li: parts.append("\\N")
-            for p, a, b in ln:
-                gap = int(round((a - t) * 100))
-                if gap > 0: parts.append(f"{{\\k{gap}}}")
-                dur = max(int(round((b - a) * 100)), 1); t = a + dur / 100
-                shown = _strip_end(p) if (li == len(sc["lines"]) - 1 and p == ln[-1][0]) else p
-                is_emph = emph_ph[pi]; pi += 1
-                if is_emph:          # 強調語: 別色 + 読まれる瞬間にポンと拡大
-                    off = int((a - sc["start"]) * 1000)
-                    parts.append(f"{{\\kf{dur}\\1c{emc}&\\2c{base}&\\bord{st['outline'] + 2}\\t({off},{off + 110},\\fscx122\\fscy122)\\t({off + 110},{off + 260},\\fscx108\\fscy108)}}{shown}{{\\1c{hi}&\\2c{base}&\\bord{st['outline']}\\fscx100\\fscy100}}")
-                else:
-                    parts.append(f"{{\\kf{dur}}}{shown}")
-        ev.append(f"Dialogue: 0,{_ts(sc['start'])},{_ts(sc['end'])},Default,,0,0,0,,{''.join(parts)}")
+            if li: fg.append("\\N"); bg.append("\\N")
+            for j, (p, a, b) in enumerate(ln):
+                shown = _strip_end(p) if (li == len(sc["lines"]) - 1 and j == len(ln) - 1) else p
+                is_emph = emph_ph[pi]; pi += 1; off = max(int((a - sc["start"]) * 1000), 0)
+                if md == "karaoke":
+                    gap = int(round((a - t) * 100)); dur = max(int(round((b - a) * 100)), 1); t = a + dur / 100
+                    k = (f"{{\\k{gap}}}" if gap > 0 else "")
+                    if is_emph:
+                        fg.append(f"{k}{{\\kf{dur}\\1c{emc}&\\t({off},{off + 110},\\fscx118\\fscy118)\\t({off + 110},{off + 240},\\fscx106\\fscy106)}}{shown}{{\\1c{hi}&\\fscx100\\fscy100}}")
+                        bg.append(f"{k}{{\\kf{dur}\\t({off},{off + 110},\\fscx118\\fscy118)\\t({off + 110},{off + 240},\\fscx106\\fscy106)}}{shown}{{\\fscx100\\fscy100}}")
+                    else: fg.append(f"{k}{{\\kf{dur}}}{shown}"); bg.append(f"{k}{{\\kf{dur}}}{shown}")
+                else:   # pop / plain: 文節が読まれる瞬間に出る(popは弾む)。強調語は別色
+                    col = f"\\1c{emc}&" if is_emph else f"\\1c{base}&"
+                    if md == "pop":
+                        a0 = f"\\alpha&HFF&\\t({off},{off + 1},\\alpha&H00&)\\fscx70\\fscy70\\t({off},{off + 120},\\fscx{116 if is_emph else 108}\\fscy{116 if is_emph else 108})\\t({off + 120},{off + 220},\\fscx100\\fscy100)"
+                    else: a0 = ""
+                    fg.append(f"{{{col}{a0}}}{shown}"); bg.append(f"{{{a0}}}{shown}")
+        if md == "plain": fg[0] = fg[0].replace("\\fad(80,60)", "\\fad(160,80)")
+        ev.append(f"Dialogue: 0,{s0},{s1},Back,,0,0,0,,{''.join(bg)}")
+        ev.append(f"Dialogue: 1,{s0},{s1},Default,,0,0,0,,{''.join(fg)}")
+        if sc.get("speaker") and sc.get("first") and speakers and speakers.get(sc["speaker"]):     # 掛け合い: 話者名タグ
+            nl = len(sc["lines"]); ny = y - int(fs * 1.25 * nl) - 18
+            ev.append(f"Dialogue: 2,{s0},{s1},Name,,0,0,0,,{{\\an2\\pos({cx},{ny})\\3c{ring}&\\4c{ring}&\\1c&H00101010&\\fad(80,60)}} {speakers[sc['speaker']]} ")
     return head + "\n".join(ev) + "\n"
 
 

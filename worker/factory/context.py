@@ -52,4 +52,4 @@ def build(env: Env | None = None) -> Ctx:
         if cfg and not root: root = cfg["value"].get("root_id", "")
     return Ctx(db=db, env=env, drive=Drive(env.google_client_id, env.google_client_secret, refresh, root, http), llm=llm, grounded=grounded,
                omni=Omni(env.gemini_paid_key, db, http) if env.gemini_paid_key else None, pexels=(Pixabay(env.pixabay_key, http) if env.pixabay_key and not env.pexels_key else Pexels(env.pexels_key, http)), voicevox=Voicevox(env.voicevox_url, http), wiki=Wikipedia(http), web=Firecrawl(env.firecrawl_key, http) if env.firecrawl_key else None,
-               youtube_factory=yt, tiktok_factory=tt, work=work, fontsdir="/usr/share/fonts/opentype/noto", asr=asr)
+               youtube_factory=yt, tiktok_factory=tt, work=work, fontsdir=str(Path(__file__).resolve().parent.parent / "assets" / "fonts"), asr=asr)

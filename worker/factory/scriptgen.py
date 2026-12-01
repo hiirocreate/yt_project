@@ -39,9 +39,9 @@ def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, mate
 {src}
 {('【修正指示】' + revise) if revise else ''}
 出力JSON: {{"title":"","hook":"","scenes":[{{"narration":"1〜2文","on_screen":{{"headline":"12字以内","sub":"","number":"","unit":"","bullets":[],"label":""}},
-"visual":{{"type":"ai|stock|motion","query":"英語の検索語","prompt":"英語の映像プロンプト(単一の連続ショット/文字や会話なし)"}},"importance":0-1,"emphasis":["強調語"],"fact_refs":["資料の根拠となる一文"]}}],
+"visual":{{"type":"ai|stock|motion","query":"英語の検索語","prompt":"英語の映像プロンプト(単一の連続ショット/文字や会話なし)"}},"importance":0-1,"emphasis":["強調語"],"sfx":"none|reveal|question|shock|funny|tension|sad","fact_refs":["資料の根拠となる一文"]}}],
 "caption":"投稿用キャプション","hashtags":["#",""],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
-scenesは6〜10個、ナレーションは自然な話し言葉。on_screenの数値は資料にあるものだけ。AI映像(type=ai)は最も重要な1〜2シーンのみ。"""
+scenesは6〜10個、ナレーションは自然な話し言葉。sfx(効果音)は場面の感情に本当に合う時だけ付け、半分以上のシーンは none にする(鳴らしすぎない)。on_screenの数値は資料にあるものだけ。AI映像(type=ai)は最も重要な1〜2シーンのみ。"""
 
 def validate(s: dict, target_sec: int) -> list[str]:
     errs = []; sc = s.get("scenes") or []

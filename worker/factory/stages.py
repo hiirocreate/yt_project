@@ -176,7 +176,8 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
         except Exception as e: asr_res = None
     emphasis = [e for s in (_latest_script(db, pid)["scenes"]) for e in (s.get("emphasis") or [])]
     screens = subtitles.timeline(sents)
-    ass_text = subtitles.to_ass(screens, (g.get("subtitle") or {}).get("preset", "pop"), emphasis, highlight=(g.get("subtitle") or {}).get("highlight"), size=(g.get("subtitle") or {}).get("size"))
+    ass_text = subtitles.to_ass(screens, (g.get("subtitle") or {}).get("preset", "pop"), emphasis, highlight=(g.get("subtitle") or {}).get("highlight"), size=(g.get("subtitle") or {}).get("size"),
+                                accent=(g.get("style") or {}).get("accent"), mode=(g.get("subtitle") or {}).get("mode", "mix"))
     ass = work / "subtitles.ass"; ass.write_text(ass_text, encoding="utf-8")
     meta = {"scene_durs": durs, "duration": res["duration"], "asr": asr_res, "voice": vset, "sentences": sents, "mouth_events": res.get("mouth_events", []), "sfx_cues": subtitles.sfx_cues(screens, emphasis)}
     wu = ctx.drive.upload(wav, folders["Audio"], "narration.wav", "audio/wav"); au = ctx.drive.upload(ass, folders["Subtitles"], "subtitles.ass", "text/plain")
@@ -205,34 +206,45 @@ def _sfx(ctx: Ctx, work: Path) -> Path:
     return f
 
 SFX_PRIORITY = ["impact", "whoosh", "hit", "question", "ding", "coin", "rise", "tick", "pop"]
-def _sfx_events(level: str, durs: list[float], on_screens: list, cues: dict, whoosh: Path, work: Path) -> list[tuple[float, Path, float]]:
-    """効果音の配置。level: off|light|normal|many|max。近すぎる音は優先度の高い方だけ残す(重なって濁らないように)。"""
+SCENE_SFX = {"reveal": "ding", "question": "question", "shock": "hit", "funny": "pop", "tension": "rise"}       # 台本の場面タグ → 効果音
+SFX_KEYWORDS = {"whoosh": ["whoosh", "swish", "場面転換", "シュッ"], "impact": ["impact", "boom", "衝撃", "ドーン"], "hit": ["hit", "shock", "驚き", "ドン"],
+                "ding": ["ding", "reveal", "bell", "決定", "キラーン", "ひらめき"], "question": ["question", "疑問", "はてな", "ピコン"], "pop": ["pop", "funny", "ポン", "コミカル", "笑い"],
+                "rise": ["rise", "tension", "緊張", "上昇"], "coin": ["coin", "チャリン"], "tick": ["tick", "click", "カチ"]}
+
+def _sfx_events(level: str, durs: list[float], scenes: list[dict], cues: dict, whoosh: Path, work: Path, library: list[dict] | None = None, fetch=None) -> list[tuple[float, Path, float]]:
+    """効果音の配置(場面に合うものだけ)。level: off|light|normal|many|max。
+    normal: 冒頭のドン・場面転換・台本が指定した場面の感情(驚き/疑問/ひらめき/コミカル/緊張)・強調語。
+    素材ライブラリに名前で分類された効果音(例: 「驚き_xxx.mp3」)があれば、自作音より優先して使う。"""
     if level == "off": return []
-    n = {"light": 1, "normal": 2, "many": 3, "max": 4}.get(level, 4); ev: list[tuple[str, float, float]] = [("impact", 0.05, 0.55)]
+    n = {"light": 1, "normal": 2, "many": 3, "max": 4}.get(level, 2); ev: list[tuple[str, float, float]] = [("impact", 0.05, 0.45)]
     cum = 0.0
-    for d in durs[:-1]: cum += d; ev.append(("whoosh", max(cum - 0.12, 0), 0.32))
+    for d in durs[:-1]: cum += d; ev.append(("whoosh", max(cum - 0.12, 0), 0.22))
     if n >= 2:
         cum = 0.0
-        for d, o in zip(durs, on_screens):
-            if o: ev.append(("tick", cum + 0.14, 0.22))
+        for d, sc in zip(durs, scenes):
+            k = SCENE_SFX.get((sc.get("sfx") or "none"))
+            if k: ev.append((k, cum + min(0.25, d / 3), 0.3))
             cum += d
-        ev += [("ding", t, 0.26) for t in cues.get("ding", [])]
-        if durs: ev.append(("rise", max(sum(durs) - 1.4, 0), 0.22))           # 締めの盛り上げ
+        ev += [("ding", t, 0.22) for t in cues.get("ding", [])[:3]]        # 強調語は最大3回
     if n >= 3:
-        ev += [("pop", t, 0.16 if n >= 4 else 0.13) for t in cues.get("pop", [])[1:]]
-        ev += [("question", t, 0.3) for t in cues.get("question", [])] + [("hit", t, 0.32) for t in cues.get("exclaim", [])]
-    if n >= 4:
-        ev += [("coin", t, 0.24) for t in cues.get("number", [])]
+        ev += [("question", t, 0.28) for t in cues.get("question", [])] + [("hit", t, 0.3) for t in cues.get("exclaim", [])]
         cum = 0.0
-        for d in durs:                                                   # 長い場面の中ほどにも軽いアクセント
-            if d >= 4.0: ev.append(("tick", cum + d / 2, 0.18))
+        for d, sc in zip(durs, scenes):
+            if sc.get("on_screen"): ev.append(("tick", cum + 0.14, 0.18))
             cum += d
-    gap = 0.18 if n >= 4 else 0.3
+    if n >= 4:
+        ev += [("pop", t, 0.12) for t in cues.get("pop", [])[1:]] + [("coin", t, 0.2) for t in cues.get("number", [])]
+    gap = 0.18 if n >= 4 else 0.45
     ev.sort(key=lambda e: SFX_PRIORITY.index(e[0])); kept: list[tuple[str, float, float]] = []
     for e in ev:
         if all(abs(e[1] - k[1]) >= gap for k in kept): kept.append(e)
     paths: dict[str, Path] = {"whoosh": whoosh}
-    for k in {e[0] for e in kept} - {"whoosh"}: paths[k] = bgmgen.generate_sfx(k, work / f"sfx_{k}.wav")
+    for k in {e[0] for e in kept} - {"whoosh"}:
+        lib = next((a for a in (library or []) if any(w.lower() in (a.get("name") or "").lower() for w in SFX_KEYWORDS.get(k, []))), None)
+        if lib and fetch:
+            try: paths[k] = fetch(lib, work / f"lib_{k}{Path(lib['name']).suffix or '.wav'}"); continue
+            except Exception: pass
+        paths[k] = bgmgen.generate_sfx(k, work / f"sfx_{k}.wav")
     return sorted([(t, paths[k], v) for k, t, v in kept], key=lambda x: x[0])
 
 def _character_overlay(ctx: Ctx, p: dict, scenes: list[dict], durs: list[float], nar_meta: dict, wav: Path, cards: list[Path | None]) -> tuple[object | None, dict]:
@@ -264,7 +276,10 @@ def h_render(ctx: Ctx, job: dict) -> dict:
     mood = (g.get("bgm") or {}).get("mood") or "calm"; bgm_path = _bgm(ctx, g, mood, work); sfx_path = _sfx(ctx, work)
     tpl = g.get("template") if g.get("template") in ("calm", "punchy", "standard") else ("calm" if mood == "calm" else "punchy" if mood in ("upbeat", "tense") else "standard")       # ジャンルのテンプレート優先
     tr = render.pick_transitions(len(clips), int(uuid.UUID(pid).int % 10_000), tpl)
-    sfx_events = _sfx_events(db.setting("video").get("sfx_level", "max"), durs, [s["on_screen"] for s in scenes], nar["meta"].get("sfx_cues") or {}, sfx_path, work)
+    script_scenes = sc.get("scenes") or []
+    sfx_scenes = [{"on_screen": s["on_screen"], "sfx": (script_scenes[i] if i < len(script_scenes) else {}).get("sfx")} for i, s in enumerate(scenes)]
+    sfx_events = _sfx_events(db.setting("video").get("sfx_level", "normal"), durs, sfx_scenes, nar["meta"].get("sfx_cues") or {}, sfx_path, work,
+                             library=_usable_assets(db, ["sfx"], g["slug"], ctx.now()), fetch=lambda a, dest: ctx.drive.download(a["drive_file_id"], dest))
     ver = int(p["version"]); out = work / f"{pid}_v{ver}.mp4"
     render.assemble(clips, durs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx_events=sfx_events, fontsdir=ctx.fontsdir, overlay=overlay)
     folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid)
