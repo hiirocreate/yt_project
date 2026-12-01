@@ -128,8 +128,8 @@ def h_assets(ctx: Ctx, job: dict) -> dict:
                     for item in ctx.pexels.search(vis.get("query") or "abstract background", 6):
                         f = ctx.pexels.download(item, work / f"stock_{item['id']}.mp4"); sha = sha256_file(f); ex = db.one("select id from assets where sha256=%s", [sha])
                         if ex and str(ex["id"]) in used_recent: continue
-                        from .stock import LICENSE
-                        a = ex or register_asset(ctx, f, f"pexels_{item['id']}.mp4", "video", bg_folder, "video/mp4", LICENSE, source="pexels", source_url=item["page"], creator=item["creator"],
+                        src = getattr(ctx.pexels, "source", "pexels"); lic = getattr(ctx.pexels, "license", None) or __import__("factory.stock", fromlist=["LICENSE"]).LICENSE      # PexelsまたはPixabay
+                        a = ex or register_asset(ctx, f, f"{src}_{item['id']}.mp4", "video", bg_folder, "video/mp4", lic, source=src, source_url=item["page"], creator=item["creator"],
                                                  tags=(vis.get("query") or "").lower().split(), genres=[], duration_sec=item.get("duration"))
                         kind, drive_id, asset_id = "video", a["drive_file_id"], a["id"]; break
                 except Exception as e: log.append(f"scene{i}: ストック取得失敗→モーション背景 ({type(e).__name__})")

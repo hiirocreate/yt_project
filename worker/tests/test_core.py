@@ -71,3 +71,11 @@ def test_schedule_respects_per_day():
 def test_token_crypto_roundtrip():
     k = base64.b64encode(os.urandom(32)).decode(); blob = encrypt_json({"refresh_token": "abc"}, k)
     assert "abc" not in blob and decrypt_json(blob, k) == {"refresh_token": "abc"}
+
+def test_pixabay_search_parses_hits_and_is_optional():
+    from factory.stock import Pixabay, Pexels
+    class H:
+        def json(self, m, u, **kw): assert kw["params"]["key"] == "K"; return {"hits": [{"id": 1, "pageURL": "https://pixabay.com/videos/x-1/", "user": "u", "duration": 9, "videos": {"large": {"url": "https://cdn.pixabay.com/a.mp4", "width": 1920, "height": 1080}}}, {"id": 2, "videos": {}}]}
+    r = Pixabay("K", H()).search("mountain"); assert len(r) == 1 and r[0]["creator"] == "u" and r[0]["url"].startswith("https://")
+    assert Pixabay("").search("x") == [] and Pexels("").search("x") == []       # キーが無ければ空(モーション背景へフォールバック)
+    assert Pixabay.license["commercial"] and Pixabay.source == "pixabay"

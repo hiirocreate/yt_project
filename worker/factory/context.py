@@ -23,7 +23,7 @@ def build(env: Env | None = None) -> Ctx:
     from .llm import GeminiText, GroqText, LLMRouter
     from .drive import Drive
     from .omni import Omni
-    from .stock import Pexels
+    from .stock import Pexels, Pixabay
     from .voice import Voicevox
     from .sources import Wikipedia
     from .publish_youtube import YouTube
@@ -51,5 +51,5 @@ def build(env: Env | None = None) -> Ctx:
             from .crypto import decrypt_json; refresh = decrypt_json(row["value"]["token_enc"], env.token_key)["refresh_token"]
         if cfg and not root: root = cfg["value"].get("root_id", "")
     return Ctx(db=db, env=env, drive=Drive(env.google_client_id, env.google_client_secret, refresh, root, http), llm=llm, grounded=grounded,
-               omni=Omni(env.gemini_paid_key, db, http) if env.gemini_paid_key else None, pexels=Pexels(env.pexels_key, http), voicevox=Voicevox(env.voicevox_url, http), wiki=Wikipedia(http),
+               omni=Omni(env.gemini_paid_key, db, http) if env.gemini_paid_key else None, pexels=(Pixabay(env.pixabay_key, http) if env.pixabay_key and not env.pexels_key else Pexels(env.pexels_key, http)), voicevox=Voicevox(env.voicevox_url, http), wiki=Wikipedia(http),
                youtube_factory=yt, tiktok_factory=tt, work=work, fontsdir="/usr/share/fonts/opentype/noto", asr=asr)
