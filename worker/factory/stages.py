@@ -157,6 +157,8 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
     narr = "".join(s["narration"] for s in scenes); wav = work / "narration.wav"
     chrow = db.get("characters", p["character_id"]) if p["character_id"] else None
     vset = {**g["voice"], **({k: v for k, v in (chrow["voice"] or {}).items() if k != "credit"} if chrow else {})}      # キャラ設定(VOICEVOX話者等)を優先
+    from . import reading
+    dictionary = {**reading.llm_readings(ctx.llm, narr), **dictionary}            # 難読語・同形異音語の読み(LLM) < 登録辞書(優先)
     res = build_narration(ctx.voicevox, narr, vset, wav, dictionary)
     # シーンごとの尺 = 所属する文の合計。先頭は導入の無音、最後は余韻を含める
     sents = res["sentences"]; k = 0; durs = []; t0 = 0.0
@@ -221,7 +223,7 @@ def h_render(ctx: Ctx, job: dict) -> dict:
     db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = db.get("genres", p["genre_id"]); work = ctx.tmp(f"render_{pid}"); sc = _latest_script(db, pid)
     scenes = sorted(db.where("video_scenes", project_id=pid), key=lambda r: r["idx"]); nar = _file(db, pid, "narration"); ass = _file(db, pid, "subtitles"); durs = nar["meta"]["scene_durs"]
     ctx.drive.download(nar["drive_file_id"], work / "narration.wav"); ctx.drive.download(ass["drive_file_id"], work / "subtitles.ass")
-    style = {**(g.get("style") or {})}; xf = 0.35; clips = []; has_char = bool(p["character_id"])
+    style = {**(g.get("style") or {})}; xf = 0.3; clips = []; has_char = bool(p["character_id"])
     for s, d in zip(scenes, durs):
         kind, path = ("video", ctx.drive.download(s["drive_file_id"], work / f"in_{s['idx']}.mp4")) if s["drive_file_id"] else ("motion", None)
         clips.append(render.scene_clip({"idx": s["idx"], "dur": d, "kind": kind, "path": path, "on_screen": s["on_screen"]}, work / f"clip_{s['idx']}.mp4", work, style, xf if s["idx"] < len(scenes) - 1 else 0, hook=(s["idx"] == 0),

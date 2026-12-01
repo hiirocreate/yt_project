@@ -7,7 +7,7 @@ from pathlib import Path
 from . import cards
 
 W, H, FPS = 1080, 1920, 30
-XFADES = ["fade", "slideleft", "wipeup", "circleopen", "smoothleft", "fadeblack", "wiperight", "slideup"]
+XFADES = ["fade", "smoothleft", "smoothup", "fade", "smoothright", "zoomin"]       # 短尺向けに控えめで自然な遷移のみ
 
 def run(cmd: list[str], what: str = "ffmpeg"):
     r = subprocess.run(cmd, capture_output=True, text=True)
@@ -47,7 +47,7 @@ def scene_clip(scene: dict, out: Path, work: Path, style: dict, extra: float, fp
 
 def pick_transitions(n: int, seed: int, template: str = "standard") -> list[str]:
     """単調な繰り返しを避けつつ、内容に合うテンプレートの範囲で遷移を選ぶ（連続同一は禁止）。"""
-    pool = {"standard": XFADES, "calm": ["fade", "smoothleft", "fadeblack"], "punchy": ["slideleft", "wipeup", "circleopen", "slideup", "wiperight"]}.get(template, XFADES)
+    pool = {"standard": XFADES, "calm": ["fade", "smoothleft", "fade"], "punchy": ["smoothleft", "smoothup", "zoomin", "smoothright"]}.get(template, XFADES)
     r = random.Random(seed); out: list[str] = []
     for _ in range(max(n - 1, 0)):
         c = r.choice([t for t in pool if not out or t != out[-1]] or pool); out.append(c)

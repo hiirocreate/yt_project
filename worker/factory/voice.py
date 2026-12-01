@@ -44,13 +44,33 @@ def build_narration(engine: Voicevox, narration: str, voice: dict, dest: Path, d
         if hasattr(engine, "synth_ex"): wav, q = engine.synth_ex(normalize(s, dictionary), voice)
         else: wav, q = engine.synth(normalize(s, dictionary), voice), None
         rate, width, frames = _wav_info(wav)
-        dur = len(frames) / (rate * width); timings.append({"text": s, "start": round(t, 3), "dur": round(dur, 3)})
+        dur = len(frames) / (rate * width); tm = {"text": s, "start": round(t, 3), "dur": round(dur, 3)}
+        if q: tm["spans"] = _spans(q, dur, t)
+        timings.append(tm)
         if q: events += _mora_events(q, float(voice.get("speed", 1.0)), t)
         gap = b"\x00" * int(rate * pause) * width; pcm += frames + gap; t += dur + pause
     pcm = b"\x00" * int(rate * lead) * width + pcm + b"\x00" * int(rate * tail) * width; t += tail
     dest.parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(dest), "wb") as w: w.setnchannels(1); w.setsampwidth(width); w.setframerate(rate); w.writeframes(pcm)
     return {"path": dest, "duration": round(t, 3), "sentences": timings, "mouth_events": events}
+
+def _spans(q: dict, dur: float, offset: float) -> list[list[float]]:
+    """audio_query から「声が出ている区間」(息継ぎ=pause_moraで区切る)の絶対時刻を返す。字幕のカラオケ同期に使う。
+    audio_queryの長さは話速適用前の値なので、実際のwavの長さに合わせて全体を伸縮する。"""
+    t = float(q.get("prePhonemeLength", 0.1)); spans: list[list[float]] = []; cur = None
+    for ap in q.get("accent_phrases", []):
+        for m in ap.get("moras", []):
+            d = float(m.get("consonant_length") or 0) + float(m.get("vowel_length") or 0)
+            if cur is None: cur = [t, t]
+            t += d; cur[1] = t
+        pm = ap.get("pause_mora")
+        if pm:
+            if cur: spans.append(cur); cur = None
+            t += float(pm.get("vowel_length") or 0)
+    if cur: spans.append(cur)
+    total = t + float(q.get("postPhonemeLength", 0.1))
+    k = dur / total if total > 0 else 1.0
+    return [[round(offset + a * k, 3), round(offset + b * k, 3)] for a, b in spans]
 
 def _mora_events(q: dict, speed: float, offset: float) -> list[dict]:
     """audio_queryのアクセント句→口形イベント(絶対時刻)。音素情報が無い場合は空(呼び出し側が音量から簡易口パクに切替)。"""
