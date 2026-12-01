@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { deny, requireAdmin } from "@/lib/auth";
-import { dispatch } from "@/lib/github";
+import { dispatch, WORKFLOW_FOR } from "@/lib/github";
 import { randomUUID } from "node:crypto";
 
-const Body = z.object({ action: z.enum(["regenerate", "rerender", "hold_publish"]) });
+const Body = z.object({ action: z.enum(["regenerate", "rerender", "hold_publish", "cancel", "delete", "kick"]) });
 /** 動画管理: 再生成(台本から) / 再編集(編集からやり直し・新バージョン) / 投稿保留。 */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const a = await requireAdmin(); if (!a) return deny(); const { id } = await params; const b = Body.safeParse(await req.json().catch(() => null)); if (!b.success) return Response.json({ message: "入力が正しくありません" }, { status: 400 });
@@ -12,6 +12,29 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (b.data.action === "hold_publish") {
     await a.sb.from("publishing_jobs").update({ status: "needs_human" }).eq("project_id", id).in("status", ["queued", "retry", "api_transfer_wait"]);
     await a.sb.from("video_jobs").update({ status: "CANCELLED" }).eq("project_id", id).in("kind", ["publish_youtube", "tiktok_upload"]).in("status", ["PENDING", "RETRYING"]); return Response.json({ ok: true });
+  }
+  if (b.data.action === "cancel") {      // 途中停止: 未着手の工程を取り消し、動画を「中止」にする（実行中の工程は完了後に止まる）
+    await a.sb.from("video_jobs").update({ status: "CANCELLED" }).eq("project_id", id).in("status", ["PENDING", "RETRYING", "HOLD"]);
+    await a.sb.from("publishing_jobs").update({ status: "needs_human" }).eq("project_id", id).in("status", ["queued", "retry", "api_transfer_wait"]);
+    await a.sb.from("video_projects").update({ status: "cancelled", hold_reason: "管理画面から中止しました" }).eq("id", id); return Response.json({ ok: true });
+  }
+  if (b.data.action === "delete") {      // 削除: 投稿済みは不可（YouTube/TikTok側の動画は消えない）。Drive上のファイルは残る
+    const { count } = await a.sb.from("publishing_jobs").select("id", { count: "exact", head: true }).eq("project_id", id).eq("status", "published");
+    if (p.status === "published" || (count ?? 0) > 0) return Response.json({ message: "投稿済みの動画は削除できません（履歴保護）。" }, { status: 409 });
+    await a.sb.from("video_jobs").update({ status: "CANCELLED" }).eq("project_id", id).in("status", ["PENDING", "RETRYING", "HOLD"]);
+    const { error } = await a.sb.from("video_projects").delete().eq("id", id); if (error) return Response.json({ message: "削除できませんでした" }, { status: 500 }); return Response.json({ ok: true });
+  }
+  if (b.data.action === "kick") {        // 止まっている動画の処理を今すぐ起動する
+    const { data: js } = await a.sb.from("video_jobs").select("kind,status").eq("project_id", id);
+    if (p.status === "planned" && !(js ?? []).some((j) => ["PENDING", "RETRYING", "RUNNING"].includes(j.status))) {
+      const { data: g } = await a.sb.from("video_projects").select("genre_id").eq("id", id).single();
+      await a.sb.from("video_jobs").insert({ kind: "plan", project_id: id, payload: { genre_id: g?.genre_id }, idempotency_key: `plan:kick:${id}:${tag}` });
+    }
+    const { data: pend } = await a.sb.from("video_jobs").select("kind").eq("project_id", id).in("status", ["PENDING", "RETRYING"]);
+    const wfs = [...new Set((pend ?? []).map((j) => WORKFLOW_FOR[j.kind]).filter(Boolean))]; const r = await Promise.all(wfs.map((w) => dispatch(w)));
+    if (!wfs.length) return Response.json({ message: "起動する工程がありません" }, { status: 409 });
+    if (r.some((x) => !x)) return Response.json({ message: "自動起動に失敗しました。VercelのGITHUB_DISPATCH_TOKEN・GITHUB_REPOSITORYと、GitHubのActionsが有効か確認してください。" }, { status: 502 });
+    return Response.json({ ok: true });
   }
   if (["scripting", "assets", "voice", "render", "qc", "upload"].includes(p.status)) return Response.json({ message: "制作中のため、完了してから再実行してください" }, { status: 409 });
   const kind = b.data.action === "regenerate" ? "script" : "render"; const ver = p.version + 1;
