@@ -38,6 +38,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
   if (["scripting", "assets", "voice", "render", "qc", "upload"].includes(p.status)) return Response.json({ message: "制作中のため、完了してから再実行してください" }, { status: 409 });
   const kind = b.data.action === "regenerate" ? "script" : "render"; const ver = p.version + 1;
+  // キャラクター未出演の動画は、承認済みキャラ(ジャンルに割り当て済み)がいれば作り直し時に出演させる
+  const { data: cur } = await a.sb.from("video_projects").select("genre_id,character_id").eq("id", id).single();
+  if (cur && !cur.character_id) {
+    const { data: ch } = await a.sb.from("characters").select("id,current_version_id").eq("status", "approved").is("archived_at", null).contains("genre_ids", [cur.genre_id]).not("current_version_id", "is", null).order("created_at").limit(1).maybeSingle();
+    if (ch) await a.sb.from("video_projects").update({ character_id: ch.id, character_version_id: ch.current_version_id, character_fallback: null }).eq("id", id);
+  }
   await a.sb.from("video_projects").update({ version: ver, status: kind === "script" ? "scripting" : "render", stage: kind === "script" ? "scripting" : "render", hold_reason: null, hold_detail: null }).eq("id", id);
   await a.sb.from("video_jobs").insert({ kind, project_id: id, payload: { manual: b.data.action }, idempotency_key: `${kind}:${id}:v${ver}:m${tag}` });
   await dispatch(kind === "script" ? "script-generation.yml" : "video-rendering.yml"); return Response.json({ ok: true });
