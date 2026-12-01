@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { LegalLinks } from "./LegalLinks";
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 
@@ -49,7 +50,7 @@ export function Sidebar({ badge = 0 }: { badge?: number }) {
       <Link href="/" className="text-lg font-bold mb-4">🎬 Short Video Factory</Link>
       <Link href="/" className={`px-3 py-2 rounded-lg ${path === "/" ? "bg-[#24304f]" : "hover:bg-[#1a2440]"}`}>ダッシュボード {badge > 0 && <span className="ml-1 rounded-full bg-rose-600 text-xs px-2">{badge}</span>}</Link>
       {NAV.map((n) => <Link key={n.href} href={n.href} className={`px-3 py-2 rounded-lg ${n.primary ? "bg-[var(--acc)] text-black font-bold mt-1" : path.startsWith(n.href) ? "bg-[#24304f]" : "hover:bg-[#1a2440]"}`}>{n.icon} {n.label}</Link>)}
-      <form action="/api/logout" method="post" className="mt-auto"><button className="px-3 py-2 text-sm text-slate-400 hover:text-white">ログアウト</button></form>
+      <div className="mt-auto space-y-2"><LegalLinks className="px-3" /><form action="/api/logout" method="post"><button className="px-3 py-2 text-sm text-slate-400 hover:text-white">ログアウト</button></form></div>
     </aside>
   );
 }

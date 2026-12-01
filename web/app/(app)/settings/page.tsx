@@ -1,3 +1,4 @@
+import { LEGAL } from "@/components/LegalLinks";
 import { supabaseServer } from "@/lib/supabase/server";
 import { Badge, Section } from "@/components/ui";
 import { SettingsForm, ChannelRow } from "@/components/SettingsForm";
@@ -9,6 +10,8 @@ export default async function Settings({ searchParams }: { searchParams: Promise
     sb.from("genres").select("id,name").is("archived_at", null), sb.from("system_settings").select("value").eq("key", "drive_auth").maybeSingle(), sb.from("video_jobs").select("updated_at,status").eq("status", "SUCCESS").order("updated_at", { ascending: false }).limit(1)]);
   const s = Object.fromEntries((set ?? []).map((x) => [x.key, x.value])) as Record<string, any>; const err: Record<string, string> = { state: "認証の確認に失敗しました。もう一度お試しください。", denied: "接続がキャンセルされました。", exchange: "接続に失敗しました。", norefresh: "更新用トークンが取得できませんでした。Googleアカウントの「アクセス権」でこのアプリを削除してから再接続してください。", nochannel: "YouTubeチャンネルが見つかりませんでした。", login: "ログインし直してください。" };
   return <div><h1 className="text-xl font-bold mb-4">設定</h1>
+    <section className="mb-6"><h2 className="font-bold mb-2">公開ページ（審査・申請用）</h2><div className="card p-3 space-y-2 text-sm"><p className="text-xs text-slate-400">ログインなしで誰でも見られるページです。YouTube／TikTokの審査やOAuth同意画面に、このURLを登録します。</p>
+      {LEGAL.map(([h, l]) => <div key={h} className="flex flex-wrap items-center justify-between gap-2"><span>{l}</span><a className="btn !min-h-9 !py-1" href={h} target="_blank" rel="noreferrer">開く ↗</a></div>)}</div></section>
     {q.connected && <p role="status" className="card p-3 mb-4 text-emerald-300 text-sm">接続しました（{q.connected}）。</p>}{q.error && <p role="alert" className="card p-3 mb-4 text-amber-300 text-sm">{err[q.error] ?? "接続できませんでした。"}</p>}
     <Section title="外部サービスの接続"><div className="space-y-2">
       <div className="card p-3 flex items-center justify-between gap-2"><div><div className="font-medium">Google Drive（保存先）</div><div className="text-xs text-slate-400">{drive ? "接続済み" : "未接続"}。ルートフォルダ「ShortVideoFactory」を自動作成します。</div></div><a className="btn btn-acc" href="/api/oauth/google/start?purpose=drive">{drive ? "再接続" : "接続"}</a></div>

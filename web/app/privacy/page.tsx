@@ -1,8 +1,11 @@
 import type { Metadata } from "next";
+import Link from "next/link";
+import { LEGAL } from "@/components/LegalLinks";
 export const metadata: Metadata = { title: "プライバシーポリシー" };
 export default function Page() {
   return (
     <main style={{ maxWidth: 760, margin: "0 auto", padding: "24px 16px", lineHeight: 1.8, color: "#e5e7eb" }}>
+      <nav aria-label="PublicNav" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm mb-6 pb-3 border-b border-[var(--line)]"><Link href="/" className="font-bold mr-auto">🎬 Short Video Factory</Link>{LEGAL.map(([h, l]) => <Link key={h} href={h} className="underline text-slate-300 hover:text-white">{l}</Link>)}</nav>
       <h1 style={{ fontSize: 24, fontWeight: 700 }}>プライバシーポリシー</h1>
       <p>本サービス（Short Video Factory）は、運営者本人が自身のチャンネル向けに動画を制作・投稿するための個人用の管理ツールです。一般公開のサービスではなく、運営者が許可した利用者のみが使用します。</p>
       <h2 style={{ fontWeight: 700, marginTop: 16 }}>取得する情報</h2>

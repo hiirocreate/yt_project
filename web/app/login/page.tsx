@@ -1,4 +1,5 @@
 "use client";
+import { LegalLinks } from "@/components/LegalLinks";
 import { useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase/client";
 
@@ -22,6 +23,7 @@ export default function Login() {
         {msg && <p role="alert" className="text-sm text-amber-300">{msg}</p>}
         <button type="button" className="text-xs text-slate-400 underline" onClick={() => setMode(mode === "in" ? "up" : "in")}>{mode === "in" ? "初回のみ: 管理者アカウントを作成" : "ログインへ戻る"}</button>
       </form>
+      <LegalLinks className="justify-center mt-4" />
     </main>
   );
 }
