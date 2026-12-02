@@ -95,18 +95,23 @@ def build(base_raw: Image.Image, variants: dict[str, Image.Image], matte_ok: boo
             model["eyes_closed"].append({"file": name, "box": [b[0] - p, b[1] - p, b[0] - p + patch.width, b[1] - p + patch.height], "source": "synth"})
         report["estimated"].append("eyelids")
     # --- 表情(目・眉などの上半分のみ差し替え。口は口パク側が担当) ---
+    ai_labels = set(opts.get("ai_labels") or []); fw_ = fb[2] - fb[0]
     for e in EXPRESSIONS:
         v = aligned.get(f"expr_{e}")
         if not v: continue
-        bs = imaging.diff_boxes(canvas, v, roi=(roi[0], roi[1], roi[2], mouth_anchor[1] - 2))
+        baked = f"expr_{e}" in ai_labels                 # AIが同じ画風で漫符(怒りマーク等)まで描いた差分 → 頭の周りまで切り出す
+        r_ = imaging.pad_box(fb, int(fw_ * 0.35), (W, H)) if baked else roi
+        bs = imaging.diff_boxes(canvas, v, roi=(r_[0], r_[1], r_[2], mouth_anchor[1] - 2))
         if not bs: continue
-        u = imaging.union(bs[:3]); b = (u[0], u[1], u[2], min(u[3], mouth_anchor[1] - 2))
+        u = imaging.union(bs[:5] if baked else bs[:3]); b = (u[0], u[1], u[2], min(u[3], mouth_anchor[1] - 2))
         if b[3] - b[1] < 8: continue
-        b = imaging.pad_box(b, 3, (W, H)); name = f"expr_{e}.png"; files[name] = imaging.feather_patch(v, canvas, b); model["expressions"][e] = {"file": name, "box": list(b), "source": "variant"}
+        b = imaging.pad_box(b, 3, (W, H)); name = f"expr_{e}.png"; files[name] = imaging.feather_patch(v, canvas, b); model["expressions"][e] = {"file": name, "box": list(b), "source": "variant", "fx_baked": baked}
     # --- ポーズ(全体差し替え。位置合わせ済み) ---
     for label, v in aligned.items():
         if label.startswith("pose_"): name = f"{label}.png"; files[name] = v; model["poses"][label[5:]] = {"file": name, "source": "variant"}
     model["anchors"]["face"] = list(fb)
+    try: model["meta"]["fx_style"] = imaging.line_style(canvas, fb)             # 漫符を画風(線の色・太さ・彩度)に合わせる
+    except Exception: pass
     model["meta"]["fallback_level"] = "full"; report["variants_used"] = sorted(aligned); report["parts"] = len(files)
     return model, files, report
 

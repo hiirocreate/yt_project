@@ -22,7 +22,8 @@ class Puppet:
         self.static = model.get("meta", {}).get("fallback_level") == "static"
         from .fx import Effects
         face = model.get("anchors", {}).get("face"); eyes = [[v * self.k for v in e["box"]] for e in model.get("eyes_closed", []) if e.get("box")]
-        self.fx = Effects(self.size, [v * self.k for v in face] if face else None, self.base, eyes); self.fx_enabled = True
+        self.fx = Effects(self.size, [v * self.k for v in face] if face else None, self.base, eyes, style=model.get("meta", {}).get("fx_style"), scale=self.k)
+        self.fx_baked = {n for n, e in model.get("expressions", {}).items() if e.get("fx_baked")}; self.fx_enabled = True
 
     def _img(self, name: str) -> Image.Image:
         im = Image.open(self.d / name).convert("RGBA"); return im.resize(self.size, Image.LANCZOS) if self.k < 1 else im
@@ -39,7 +40,7 @@ class Puppet:
 
     def compose(self, mouth_w: np.ndarray | None, blink: float, expr: str | None, pose: tuple | None, fx_t: float | None = None) -> Image.Image:
         f = self._compose(mouth_w, blink, expr, pose)
-        if fx_t is not None and self.fx_enabled:                       # 漫符(顔色・怒りマーク・汗など)
+        if fx_t is not None and self.fx_enabled and expr not in self.fx_baked:    # 漫符(顔色・怒りマーク・汗など)。AIが画風どおり描いた表情ならそちらを使う
             L = self.fx.layer(expr, fx_t)
             if L is not None: f.alpha_composite(L)
         return f

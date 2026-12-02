@@ -157,3 +157,20 @@ def same_frame(base_canvas: Image.Image, variant_raw: Image.Image, base_raw_size
     out = Image.new("RGBA", base_canvas.size, (0, 0, 0, 0)); out.paste(variant_raw.crop(tuple(bbox)), (pad, pad))
     res = float(np.abs(_gray_small(base_canvas, 400) - _gray_small(out, 400)).mean())
     return out, {"scale": 1.0, "dx": 0, "dy": 0, "residual": round(res, 2), "method": "same_frame"}
+
+
+def line_style(canvas: Image.Image, face: tuple | None = None) -> dict:
+    """キャラの線画の色と太さ(漫符を画風に合わせるため)。線=不透明で暗い画素。太さは顔付近の暗い画素の連続長の中央値。"""
+    a = np.asarray(canvas.convert("RGBA")).astype(np.int16); rgb, al = a[..., :3], a[..., 3]
+    lum = rgb.mean(axis=2); dark = (al > 200) & (lum < 90)
+    col = tuple(int(x) for x in np.median(rgb[dark], axis=0)) if dark.sum() > 50 else (40, 30, 30)
+    reg = dark[face[1]:face[3], face[0]:face[2]] if face else dark
+    runs = []
+    for row in reg[:: max(reg.shape[0] // 60, 1)]:
+        n = 0
+        for v in row:
+            if v: n += 1
+            elif n: runs.append(n); n = 0
+    w = float(np.median([r for r in runs if r < 40])) if runs else 3.0
+    sat = float(np.mean(np.max(rgb[al > 200], axis=1) - np.min(rgb[al > 200], axis=1))) / 255 if (al > 200).any() else 0.4
+    return {"line_rgb": list(col), "line_w": max(w, 1.5), "saturation": round(sat, 3)}

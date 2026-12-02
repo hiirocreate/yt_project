@@ -86,6 +86,7 @@ def h_character_model(ctx, job: dict) -> dict:
                 variants[lb] = im
             if gen: notes.append(f"差分{len(gen)}枚をAIで自動生成しました")
     elif not ctx.env.gemini_paid_key: notes.append("差分の自動生成には有料のGeminiキー(GEMINI_PAID_API_KEY)が必要です。口と瞬きは自動合成しました")
+    opts["ai_labels"] = sorted({a["label"] for a in originals if a.get("source") == "inpainted" and a.get("label")} | set(locals().get("gen", {}) or {}))
     try: model, files, report = M.build(base_img, variants, opts=opts)
     except Exception as e:
         model, files, report = M.static_model(base_img); report["warnings"].append(f"自動モデル化に失敗({type(e).__name__}: {e})。静止画キャラクターとして保存")    # 静止画フォールバック
