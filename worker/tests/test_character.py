@@ -123,3 +123,14 @@ def test_ai_landmarks_detect_and_use():
     assert rep["face_box_source"] == "ai" and "mouth_anchor_ai" in rep["estimated"] and M.validate(m) == []
     a = m["anchors"]["mouth"]; mx = (lm["mouth"][0] + lm["mouth"][2]) / 2; bb = m["meta"]["source_bbox"]; pad = int(max(bb[2] - bb[0], bb[3] - bb[1]) * 0.04)
     assert abs((a[0] + a[2]) / 2 - (mx - bb[0] + pad)) < 3
+
+def test_pose_variants_accept_arm_changes_but_reject_moved_face():
+    import sys; sys.path.insert(0, str(Path(__file__).parent))
+    from charfix import draw
+    from PIL import ImageDraw
+    from factory.character import model as M
+    base = draw(); W, H = base.size
+    ok = base.copy(); ImageDraw.Draw(ok).rectangle([W * 0.1, H * 0.62, W * 0.35, H * 0.75], fill=(240, 200, 170, 255))     # 腕だけ変化
+    bad = base.copy(); ImageDraw.Draw(bad).ellipse([0, 0, W, H * 0.5], fill=(30, 160, 60, 255))                         # 顔が変わってしまった
+    m, files, rep = M.build(base, {"pose_point": ok, "pose_joy": bad})
+    assert "point" in m["poses"] and "joy" not in m["poses"] and "pose_joy" in rep.get("skipped", [])

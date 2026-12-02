@@ -56,7 +56,17 @@ VARIANTS = {
     "expr_panic": "冷や汗をかいて焦った表情(口は閉じたまま)",
     "expr_cry": "目に涙を浮かべて泣いている表情(口は閉じたまま)",
     "expr_depressed": "目線を落として落ち込んだ表情(口は閉じたまま)",
+    # ポーズ: 顔・頭は動かさず、腕と手だけを変える(口パク・まばたきのパーツが顔に重なり続けるように)
+    "pose_explain": "【ポーズ】片手を胸の前で開いて、何かを説明している腕と手",
+    "pose_point": "【ポーズ】片手の人差し指で斜め上を指している腕と手",
+    "pose_think": "【ポーズ】片手をあごに当てて考えている腕と手",
+    "pose_joy": "【ポーズ】両手を上に挙げて喜んでいる腕と手",
+    "pose_trouble": "【ポーズ】片手で頭の横をかいて困っている腕と手",
+    "pose_surprise": "【ポーズ】両手を胸の前で広げて驚いている腕と手",
 }
+POSE_PROMPT = ("添付したキャラクターイラストを編集してください。変更するのは腕と手だけです: {what}。"
+               "顔・表情・頭の位置と向き・髪・頭の上のお面や帽子・体の向き・服のデザイン・脚・足の位置・背景・構図・キャラの位置と大きさ・画風・線・色は元画像と完全に同じにしてください。"
+               "画像全体のサイズと余白も変えないでください。")
 EDIT_PROMPT = ("添付したキャラクターイラストを編集してください。変更するのはキャラクター本人の顔の中だけです: {what}。"
                "頭の上のお面・帽子・マスコット・アクセサリー、髪型、輪郭、体、服、ポーズ、背景、構図、キャラの位置と大きさ、画風、線の太さ、色はすべて元画像と完全に同じにしてください。"
                "画像全体のサイズと余白も変えないでください。")
@@ -64,7 +74,7 @@ EDIT_PROMPT = ("添付したキャラクターイラストを編集してくだ�
 def edit_one(key: str, model: str, img: Image.Image, what: str, http: Http | None = None) -> Image.Image | None:
     http = http or Http(); data, k = _png_b64(img)
     r = http.json("POST", API.format(model=model), params={"key": key}, service="gemini-image", timeout=180, json={
-        "contents": [{"parts": [{"inline_data": {"mime_type": "image/png", "data": data}}, {"text": EDIT_PROMPT.format(what=what)}]}],
+        "contents": [{"parts": [{"inline_data": {"mime_type": "image/png", "data": data}}, {"text": (POSE_PROMPT.format(what=what.replace("【ポーズ】", "")) if what.startswith("【ポーズ】") else EDIT_PROMPT.format(what=what))}]}],
         "generationConfig": {"responseModalities": ["IMAGE"]}})
     for p in r["candidates"][0]["content"]["parts"]:
         d = p.get("inlineData") or p.get("inline_data")

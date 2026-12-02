@@ -142,3 +142,18 @@ def skin_color(base: Image.Image, box) -> tuple[int, int, int]:
     x0, y0, x1, y1 = pad_box(box, max((box[2] - box[0]) // 2, 6), base.size); arr = np.asarray(base.convert("RGBA").crop((x0, y0, x1, y1))).reshape(-1, 4)
     arr = arr[arr[:, 3] > 200]
     return tuple(int(v) for v in np.median(arr[:, :3], axis=0)) if len(arr) else (240, 200, 180)
+
+
+def region_diff(base: Image.Image, other: Image.Image, box: tuple) -> float:
+    """box内の平均色差(0〜255)。ポーズ差分で顔が動いていないかの判定に使う。"""
+    def arr(im):
+        bg = Image.new("RGBA", im.size, (128, 128, 128, 255)); bg.alpha_composite(im.convert("RGBA")); return np.asarray(bg.convert("RGB").crop(box)).astype(np.int16)
+    a, b = arr(base), arr(other); return float(np.abs(a - b).mean()) if a.size else 999.0
+
+
+def same_frame(base_canvas: Image.Image, variant_raw: Image.Image, base_raw_size: tuple, bbox: tuple, pad: int) -> tuple[Image.Image, dict] | None:
+    """差分が基本イラストと同じ画像サイズ(=AI編集や同じ構図で書き出したもの)なら、基本と同じ切り出しを当てる(腕が広がっても拡大縮小しない)。"""
+    if variant_raw.size != tuple(base_raw_size): return None
+    out = Image.new("RGBA", base_canvas.size, (0, 0, 0, 0)); out.paste(variant_raw.crop(tuple(bbox)), (pad, pad))
+    res = float(np.abs(_gray_small(base_canvas, 400) - _gray_small(out, 400)).mean())
+    return out, {"scale": 1.0, "dx": 0, "dy": 0, "residual": round(res, 2), "method": "same_frame"}

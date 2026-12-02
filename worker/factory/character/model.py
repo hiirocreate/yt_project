@@ -6,6 +6,7 @@ from . import imaging, synth
 
 MOUTHS = ("small", "open", "wide", "round")
 RESIDUAL_MAX = 25.0
+FACE_MOVE_MAX = 22.0
 EXPRESSIONS = ("smile", "surprise", "confused", "serious", "sad", "angry", "cry", "depressed", "panic")
 SCHEMA = 1
 
@@ -33,7 +34,17 @@ def build(base_raw: Image.Image, variants: dict[str, Image.Image], matte_ok: boo
     for label, raw in variants.items():
         try:
             m, _ = imaging.matte(raw)
-            a, info = imaging.align_to(canvas, m); report["alignment"][label] = info
+            sf = imaging.same_frame(canvas, m, base_raw.size, bbox, int(max(bbox[2] - bbox[0], bbox[3] - bbox[1]) * 0.04))
+            if sf and label.startswith("pose_"): a, info = sf                       # ポーズは腕の分だけ外枠が変わるので拡大縮小しない
+            else:
+                a, info = imaging.align_to(canvas, m)
+                if sf and sf[1]["residual"] < info["residual"]: a, info = sf        # 同じ構図ならそのまま重ねた方が正確
+            report["alignment"][label] = info
+            if label.startswith("pose_"):                # ポーズは腕が変わるので全体の残差ではなく「顔が動いていないか」で判定
+                fd = imaging.region_diff(canvas, a, roi)
+                if fd > FACE_MOVE_MAX:
+                    report["warnings"].append(f"{label}: ポーズ差分で顔の位置や形が変わっているため使用しませんでした(顔の差{fd:.1f})"); report.setdefault("skipped", []).append(label); continue
+                aligned[label] = a; continue
             if info["residual"] > RESIDUAL_MAX:            # 構図・デザインがずれた差分は使わない(使うと顔が二重になったり口がずれる)
                 report["warnings"].append(f"{label}: 基本イラストと構図がずれているため使用しませんでした(残差{info['residual']})。ChatGPTの部分編集で作り直すと使えます"); report.setdefault("skipped", []).append(label); continue
             aligned[label] = a
