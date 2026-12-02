@@ -95,3 +95,12 @@ def test_preview_video(tmp_path):
     mdl, d, tr, _ = mk_track(tmp_path); out = tmp_path / "pv.mp4"; preview.render_preview(mdl, d, out, seconds=3.0)
     p = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(out)], capture_output=True, text=True).stdout); v = p["streams"][0]
     assert v["width"] == 1080 and v["height"] == 1920 and float(v["duration"]) > 2.5
+
+def test_misaligned_variants_are_skipped_and_mouth_stays_on_canvas():
+    import sys; sys.path.insert(0, str(Path(__file__).parent))
+    from charfix import draw
+    from factory.character import model as M
+    vs = {"mouth_open": draw(mouth="open", scale=0.97, shift=(14, -9)), "expr_smile": draw(expr="smile", scale=1.3, shift=(160, -200))}
+    m, files, rep = M.build(draw(), vs)
+    assert "expr_smile" in rep.get("skipped", []) and "smile" not in m["expressions"] and M.validate(m) == []
+    W, H = m["canvas"]; assert all(0 <= b["box"][0] and 0 <= b["box"][1] and b["box"][2] <= W and b["box"][3] <= H for b in m["mouths"].values() if b.get("file"))

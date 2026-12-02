@@ -5,6 +5,7 @@ from PIL import Image
 from . import imaging, synth
 
 MOUTHS = ("small", "open", "wide", "round")
+RESIDUAL_MAX = 25.0
 EXPRESSIONS = ("smile", "surprise", "confused", "serious", "sad", "angry", "cry", "depressed", "panic")
 SCHEMA = 1
 
@@ -27,8 +28,10 @@ def build(base_raw: Image.Image, variants: dict[str, Image.Image], matte_ok: boo
     for label, raw in variants.items():
         try:
             m, _ = imaging.matte(raw)
-            a, info = imaging.align_to(canvas, m); aligned[label] = a; report["alignment"][label] = info
-            if info["residual"] > 30: report["warnings"].append(f"{label}: 位置合わせの残差が大きいです({info['residual']})。元キャラとデザインがずれている可能性")
+            a, info = imaging.align_to(canvas, m); report["alignment"][label] = info
+            if info["residual"] > RESIDUAL_MAX:            # 構図・デザインがずれた差分は使わない(使うと顔が二重になったり口がずれる)
+                report["warnings"].append(f"{label}: 基本イラストと構図がずれているため使用しませんでした(残差{info['residual']})。ChatGPTの部分編集で作り直すと使えます"); report.setdefault("skipped", []).append(label); continue
+            aligned[label] = a
         except Exception as e: report["warnings"].append(f"{label}: 取り込み失敗({type(e).__name__}: {e})")
     # --- 口 ---
     mouth_boxes = []
@@ -38,8 +41,12 @@ def build(base_raw: Image.Image, variants: dict[str, Image.Image], matte_ok: boo
             bs = imaging.diff_boxes(canvas, v, roi=roi)[:1]
             if bs: mouth_boxes.append(bs[0])
     mouth_anchor = None
-    if mouth_boxes: mouth_anchor = imaging.pad_box(imaging.union(mouth_boxes), 4, (W, H))
-    else:
+    if mouth_boxes:
+        cand = imaging.pad_box(imaging.union(mouth_boxes), 4, (W, H)); fx0, fy0, fx1, fy1 = fb; cw_, ch_ = cand[2] - cand[0], cand[3] - cand[1]
+        cy = (cand[1] + cand[3]) / 2; ok = fy0 + (fy1 - fy0) * 0.35 <= cy <= fy1 + (fy1 - fy0) * 0.15 and cw_ * ch_ <= (fx1 - fx0) * (fy1 - fy0) * 0.25 and cw_ < (fx1 - fx0) * 0.7
+        if ok: mouth_anchor = cand
+        else: report["warnings"].append("口の差分から求めた位置が顔の範囲として不自然なため、推定位置を使いました")
+    if not mouth_anchor:
         fx0, fy0, fx1, fy1 = fb; fw, fh = fx1 - fx0, fy1 - fy0; mouth_anchor = (int(fx0 + fw * 0.36), int(fy0 + fh * 0.66), int(fx0 + fw * 0.64), int(fy0 + fh * 0.84)); report["estimated"].append("mouth_anchor")
     model["anchors"]["mouth"] = list(mouth_anchor); skin = imaging.skin_color(canvas, mouth_anchor)
     for s in MOUTHS + ("closed",):
@@ -49,7 +56,8 @@ def build(base_raw: Image.Image, variants: dict[str, Image.Image], matte_ok: boo
             model["mouths"][s] = {"file": name, "box": list(mouth_anchor), "source": "variant"}
         elif s != "closed":
             patch = synth.mouth_patch(s, mouth_anchor, skin); name = f"mouth_{s}.png"; files[name] = patch; p = synth.pads(mouth_anchor, "mouth")
-            model["mouths"][s] = {"file": name, "box": [mouth_anchor[0] - p, mouth_anchor[1] - p, mouth_anchor[0] - p + patch.width, mouth_anchor[1] - p + patch.height], "source": "synth"}
+            x0 = min(max(mouth_anchor[0] - p, 0), max(W - patch.width, 0)); y0 = min(max(mouth_anchor[1] - p, 0), max(H - patch.height, 0))     # キャンバス内に収める
+            model["mouths"][s] = {"file": name, "box": [x0, y0, x0 + patch.width, y0 + patch.height], "source": "synth"}
             if "mouth_shapes" not in report["estimated"]: report["estimated"].append("mouth_shapes")
     # 「閉じ口」: 差分が無ければ元絵そのまま(パッチ無し)。元絵の口が開いている/笑顔等で不自然なら closed 差分を登録する
     model["mouths"].setdefault("closed", {"file": None, "box": list(mouth_anchor), "source": "base"})
