@@ -2,12 +2,12 @@
 from __future__ import annotations
 import math, random
 
-EMOTIONS = ("neutral", "smile", "surprise", "confused", "serious", "sad", "angry", "cry", "depressed", "panic")
+EMOTIONS = ("neutral", "smile", "surprise", "confused", "serious", "sad", "angry", "cry", "depressed", "panic", "smug", "mock")
 # 差分が未登録のときに代わりに使う表情（無ければ通常顔）
-EXPR_FALLBACK = {"cry": ["sad"], "depressed": ["sad", "confused"], "panic": ["surprise", "confused"], "sad": ["depressed"], "surprise": ["panic"]}
+EXPR_FALLBACK = {"cry": ["sad"], "depressed": ["sad", "confused"], "panic": ["surprise", "confused"], "smug": ["smile"], "mock": ["smug", "smile"], "sad": ["depressed"], "surprise": ["panic"]}
 GESTURES = ("idle", "explain", "point", "think", "surprise", "joy", "trouble")
-EMOTION_ALIAS = {"通常": "neutral", "笑顔": "smile", "驚き": "surprise", "困惑": "confused", "真剣": "serious", "悲しみ": "sad", "怒り": "angry", "泣き": "cry", "泣き顔": "cry", "落ち込み": "depressed", "焦り": "panic", "crying": "cry", "sadness": "sad", "nervous": "panic", "anxious": "panic", "down": "depressed", "normal": "neutral", "happy": "smile", "surprised": "surprise"}
-DEFAULT_GESTURE = {"neutral": "explain", "smile": "joy", "surprise": "surprise", "confused": "trouble", "serious": "explain", "sad": "trouble", "angry": "explain", "cry": "trouble", "depressed": "trouble", "panic": "surprise"}
+EMOTION_ALIAS = {"通常": "neutral", "笑顔": "smile", "驚き": "surprise", "困惑": "confused", "真剣": "serious", "悲しみ": "sad", "怒り": "angry", "泣き": "cry", "泣き顔": "cry", "落ち込み": "depressed", "焦り": "panic", "ドヤ顔": "smug", "ドヤ": "smug", "得意げ": "smug", "嘲り": "mock", "あざけり": "mock", "馬鹿にする": "mock", "煽り": "mock", "smirk": "smug", "proud": "smug", "mocking": "mock", "crying": "cry", "sadness": "sad", "nervous": "panic", "anxious": "panic", "down": "depressed", "normal": "neutral", "happy": "smile", "surprised": "surprise"}
+DEFAULT_GESTURE = {"neutral": "explain", "smile": "joy", "surprise": "surprise", "confused": "trouble", "serious": "explain", "sad": "trouble", "angry": "explain", "cry": "trouble", "depressed": "trouble", "panic": "surprise", "smug": "joy", "mock": "point"}
 MIN_EXPR_GAP = 2.5          # 表情変更の最短間隔(秒)
 MIN_GESTURE_GAP = 4.0       # ジェスチャーの最短間隔(秒)
 

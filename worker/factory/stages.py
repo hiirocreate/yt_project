@@ -224,15 +224,17 @@ def _file(db: Repo, pid: str, kind: str) -> dict:
     return db.one("select * from generated_files where project_id=%s and kind=%s order by created_at desc limit 1", [pid, kind])
 
 def _bgm(ctx: Ctx, g: dict, mood: str, work: Path) -> Path:
-    db = ctx.db; lib = [a for a in _usable_assets(db, ["bgm"], g["slug"], ctx.now()) if not mood or a.get("mood") in (None, mood)]
-    if lib: return ctx.drive.download(lib[0]["drive_file_id"], work / "bgm.wav")
+    db = ctx.db; allb = _usable_assets(db, ["bgm"], g["slug"], ctx.now())
+    lib = [a for a in allb if a.get("mood") == mood and a.get("source") != "generated"] or [a for a in allb if a.get("mood") in (None, mood)]
+    if lib:                                                   # 同じBGMばかりにならないよう、候補からランダムに選ぶ
+        a = random.Random(f"{g['id']}:{work.name}").choice(lib); return ctx.drive.download(a["drive_file_id"], work / f"bgm{Path(a['name']).suffix or '.wav'}")
     f = bgmgen.generate_bgm(mood or "calm", 120, work / "bgm_gen.wav")      # 自作(権利クリア)。共通素材として1回だけ登録
     register_asset(ctx, f, f"generated_bgm_{mood or 'calm'}.wav", "bgm", ctx.drive.ensure_path("01_CommonAssets/BGM"), "audio/wav", {"name": "自作(ffmpeg生成・CC0相当)", "commercial": True, "youtube": True, "tiktok": True}, source="generated", mood=mood or "calm", genres=[])
     return f
 
 def _sfx(ctx: Ctx, work: Path) -> Path:
-    db = ctx.db; lib = _usable_assets(db, ["sfx"], "", ctx.now())
-    if lib: return ctx.drive.download(lib[0]["drive_file_id"], work / "sfx.wav")
+    db = ctx.db; lib = [a for a in _usable_assets(db, ["sfx"], "", ctx.now()) if any(w in (a["name"] or "").lower() for w in SFX_KEYWORDS["whoosh"])]
+    if lib: a = random.Random(work.name).choice(lib); return ctx.drive.download(a["drive_file_id"], work / f"sfx{Path(a['name']).suffix or '.wav'}")
     f = bgmgen.generate_whoosh(work / "whoosh.wav")
     register_asset(ctx, f, "generated_whoosh.wav", "sfx", ctx.drive.ensure_path("01_CommonAssets/SoundEffects"), "audio/wav", {"name": "自作(ffmpeg生成・CC0相当)", "commercial": True, "youtube": True, "tiktok": True}, source="generated", genres=[])
     return f
@@ -272,7 +274,8 @@ def _sfx_events(level: str, durs: list[float], scenes: list[dict], cues: dict, w
         if all(abs(e[1] - k[1]) >= gap for k in kept): kept.append(e)
     paths: dict[str, Path] = {"whoosh": whoosh}
     for k in {e[0] for e in kept} - {"whoosh"}:
-        lib = next((a for a in (library or []) if any(w.lower() in (a.get("name") or "").lower() for w in SFX_KEYWORDS.get(k, []))), None)
+        cands = [a for a in (library or []) if any(w.lower() in (a.get("name") or "").lower() for w in SFX_KEYWORDS.get(k, []))]
+        lib = random.Random(f"{work.name}:{k}").choice(cands) if cands else None        # 同じ音ばかりにならないよう候補から選ぶ
         if lib and fetch:
             try: paths[k] = fetch(lib, work / f"lib_{k}{Path(lib['name']).suffix or '.wav'}"); continue
             except Exception: pass

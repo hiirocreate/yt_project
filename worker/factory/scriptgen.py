@@ -26,12 +26,12 @@ def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, mate
     char = ""
     if character:
         char = (f"\n【キャラクター】解説役は「{character['name']}」。口調・性格: {character.get('personality') or '親しみやすく元気'}。台本はこのキャラクターのセリフとして自然な話し言葉にする。"
-                "各sceneに emotion(neutral|smile|surprise|confused|serious|sad|angry|cry|depressed|panic)、gesture(idle|explain|point|think|surprise|joy|trouble)、必要なら char_layout(left|right|bottom|center|small)、"
+                "各sceneに emotion(neutral|smile|surprise|confused|serious|sad|angry|cry|depressed|panic|smug|mock)、gesture(idle|explain|point|think|surprise|joy|trouble)、必要なら char_layout(left|right|bottom|center|small)、"
                 "図解に集中させたい場面は char_visible:false を付ける。表情やジェスチャーは場面の内容に合う時だけ付け、頻繁に変えない（同じ表情が続いてよい）。")
     if cast and len(cast) >= 2:
         who = " / ".join(f"{m['role']}=「{m['name']}」(口調・性格: {m.get('personality') or '自然な話し言葉'})" for m in cast)
         char = (f"\n【掛け合い】{who} の2人の会話で進める。役割: Aは解説役、Bは聞き役(驚く・質問する・ツッコむ)。"
-                "各sceneに lines:[{\"speaker\":\"A|B\",\"text\":\"1文(25字以内)\",\"emotion\":\"neutral|smile|surprise|confused|serious|sad|angry|cry|depressed|panic\"}] を2〜4個。"
+                "各sceneに lines:[{\"speaker\":\"A|B\",\"text\":\"1文(25字以内)\",\"emotion\":\"neutral|smile|surprise|confused|serious|sad|angry|cry|depressed|panic|smug|mock\"}] を2〜4個。"
                 "Bのセリフは全体の3〜4割。説明の丸投げではなく、自然なリアクションと短いやり取りにする。narrationは各linesのtextを順につなげたものにする。")
         r = relation or {}
         if r.get("cast_relation"): char += f"2人の関係性・雰囲気: {r['cast_relation']}。この関係が会話の口調・呼び方・ボケとツッコミに自然に表れるようにする。"

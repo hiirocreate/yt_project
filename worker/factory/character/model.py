@@ -7,7 +7,7 @@ from . import imaging, synth
 MOUTHS = ("small", "open", "wide", "round")
 RESIDUAL_MAX = 25.0
 FACE_MOVE_MAX = 22.0
-EXPRESSIONS = ("smile", "surprise", "confused", "serious", "sad", "angry", "cry", "depressed", "panic")
+EXPRESSIONS = ("smile", "surprise", "confused", "serious", "sad", "angry", "cry", "depressed", "panic", "smug", "mock")
 SCHEMA = 1
 
 def head_guess(size: tuple[int, int]) -> tuple[int, int, int, int]:

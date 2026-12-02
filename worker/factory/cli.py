@@ -9,11 +9,15 @@ def main(argv=None):
     sub.add_parser("plan-daily"); sub.add_parser("init-drive"); sub.add_parser("budget"); sub.add_parser("report")
     rc = sub.add_parser("reconcile"); rc.add_argument("--billed", type=float, required=True)
     rs = sub.add_parser("resume"); rs.add_argument("project_id")
-    sub.add_parser("serve"); sub.add_parser("sync-voices"); sub.add_parser("publish-due")
+    sub.add_parser("serve"); sub.add_parser("sync-voices"); sub.add_parser("publish-due"); sub.add_parser("collect-assets")
     a = ap.parse_args(argv)
     if a.cmd == "serve":
         import uvicorn; uvicorn.run("factory.api:app", host="0.0.0.0", port=8000); return 0
     ctx = build()
+    if a.cmd == "collect-assets":
+        from .freeassets import Freesound, collect
+        if not ctx.env.freesound_key: print("FREESOUND_API_KEY が未設定のためスキップ"); return 0
+        print(json.dumps(collect(ctx, Freesound(ctx.env.freesound_key)))); return 0
     if a.cmd == "publish-due":
         from . import publishing; print(json.dumps(publishing.publish_due(ctx)))
         print(json.dumps(runner.run(ctx, publishing.PUBLISH_KINDS, 30, 2400))); print("dispatched:", runner.dispatch_pending(ctx)); return 0

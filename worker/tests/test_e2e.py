@@ -182,3 +182,19 @@ def test_exclusive_targets():
     pl = {"youtube", "tiktok"}; res = [publishing.choose_targets(f"p{i}", pl, 0.3) for i in range(400)]
     ex = [r for r in res if len(r) == 1]; assert 80 <= len(ex) <= 160 and {next(iter(r)) for r in ex} == pl      # 約3割が片方だけ(両媒体に分散)
     assert publishing.choose_targets("x", pl, 0) == pl and publishing.choose_targets("x", {"youtube"}, 1) == {"youtube"}
+
+def test_free_asset_collection_cc0_only(ctx):
+    from factory.freeassets import Freesound, collect
+    class R:
+        def __init__(self, b): self.content = b
+    class H:
+        def json(self, m, u, **kw):
+            q = kw["params"]["query"]; assert 'license:"Creative Commons 0"' in kw["params"]["filter"]
+            return {"results": [{"id": abs(hash(q)) % 10**6, "name": q, "username": "u", "license": "http://creativecommons.org/publicdomain/zero/1.0/", "duration": 1.0, "previews": {"preview-hq-mp3": f"https://cdn.freesound.org/{abs(hash(q))}.mp3"}, "url": f"https://freesound.org/s/{abs(hash(q))}/"},
+                                {"id": 9, "name": "nc", "username": "x", "license": "http://creativecommons.org/licenses/by-nc/4.0/", "previews": {"preview-hq-mp3": "https://cdn.freesound.org/nc.mp3"}, "url": "https://freesound.org/s/9/"}]}
+        def request(self, m, u, **kw): return R(u.encode() * 50)
+    ctx.drive.init_tree([]); got = collect(ctx, Freesound("k", H()), per_sfx=1, per_bgm=1)
+    assert got == {"sfx": 9, "bgm": 4}
+    rows = ctx.db.q("select a.name, a.kind, a.mood, a.source_url, l.commercial_ok from assets a join asset_licenses l on l.asset_id=a.id where a.source='freesound'")
+    assert all(r["commercial_ok"] for r in rows) and not any(r["source_url"].endswith("/s/9/") for r in rows) and {r["mood"] for r in rows if r["kind"] == "bgm"} == {"calm", "upbeat", "tense", "cinematic"}
+    assert collect(ctx, Freesound("k", H()), per_sfx=1, per_bgm=1) == {"sfx": 0, "bgm": 0}          # 2回目は不足分なし

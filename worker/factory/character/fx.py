@@ -11,7 +11,7 @@ import math
 from PIL import Image, ImageDraw, ImageFilter
 
 EFFECTS = {"depressed": ["gloom"], "sad": ["gloom_light"], "cry": ["gloom_light", "tears"], "angry": ["red", "anger"], "panic": ["sweat", "gloom_light"],
-           "smile": ["blush"], "surprise": ["surprise"], "confused": ["sweat_small"]}
+           "smile": ["blush"], "smug": ["sparkle"], "mock": ["shade"], "surprise": ["surprise"], "confused": ["sweat_small"]}
 FADE = 0.25
 
 def _clip(layer: Image.Image, mask: Image.Image) -> Image.Image:
@@ -57,6 +57,12 @@ class Effects:
             for cx in self.eye_x:
                 d.ellipse([cx - fw * 0.1, cy - fh * 0.04, cx + fw * 0.1, cy + fh * 0.04], fill=self._sat((255, 110, 140)) + (120,))
             L = _clip(L.filter(ImageFilter.GaussianBlur(fw * 0.025)), self.mask)
+        elif name == "sparkle":                                                    # ドヤ顔: 頭の横にキラッ
+            cx, cy, r = min(x1 + fw * 0.05, W - fw * 0.12), max(y0 + fh * 0.05, fw * 0.12), fw * 0.1
+            pts = [(cx, cy - r), (cx + r * 0.25, cy - r * 0.25), (cx + r, cy), (cx + r * 0.25, cy + r * 0.25), (cx, cy + r), (cx - r * 0.25, cy + r * 0.25), (cx - r, cy), (cx - r * 0.25, cy - r * 0.25)]
+            d.polygon(pts, fill=self._sat((255, 230, 90)) + (255,), outline=self.line + (255,), width=max(int(self.lw * 0.6), 1))
+        elif name == "shade":                                                      # 嘲り: 目元に薄い影
+            d.rectangle([x0, y0 + (self.eye_mid - y0) * 0.55, x1, self.eye_mid], fill=self._mix((60, 50, 80), 0.3) + (70,)); L = _clip(L.filter(ImageFilter.GaussianBlur(fw * 0.04)), self.mask)
         elif name == "tears":
             for cx in self.eye_x:
                 d.rounded_rectangle([cx - fw * 0.025, self.eye_bot - fh * 0.01, cx + fw * 0.025, y1 + fh * 0.05], radius=int(fw * 0.02), fill=(120, 190, 255, 170))
