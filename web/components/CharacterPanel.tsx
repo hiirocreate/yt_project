@@ -107,8 +107,8 @@ export function RightsPanel({ characterId, character, rights }: { characterId: s
 
 export function BuildPanel({ characterId }: { characterId: string }) {
   const [fb, setFb] = useState(["", "", "", ""]); const [auto, setAuto] = useState(true);
-  return <div className="card p-3 space-y-2"><p className="text-sm">AIがキャラ本人の顔・目・口の位置を見つけ（頭の上のお面や帽子は除外）、足りない差分（口の形・まばたき・笑顔/驚き/悲しみ/怒り/焦り/泣き/落ち込み）を基本イラスト1枚から自動で作ります。</p>
-    <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> 足りない差分をAIで自動生成する（有料キーが必要・1キャラ約$0.4、AI予算の「再生成・編集」枠から。生成済みの差分は次回から再利用）</label>
+  return <div className="card p-3 space-y-2"><p className="text-sm">AIがキャラ本人の顔・目・口の位置を見つけ（頭の上のお面や帽子は除外）、足りない差分（口の形・まばたき・笑顔/驚き/悲しみ/怒り/焦り/泣き/落ち込み・ポーズ6種）を基本イラスト1枚から自動で作ります。</p>
+    <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> 足りない差分をAIで自動生成する（有料キーが必要・1キャラ約$0.7、AI予算の「再生成・編集」枠から。生成済みの差分は次回から再利用）</label>
     <p className="text-sm text-slate-400">登録した画像から、背景透過・パーツ分離・口形/まぶた/表情/ポーズ・プレビューまで自動で作ります（新しい版として保存され、過去の版や動画には影響しません）。</p>
     <details className="text-sm"><summary className="cursor-pointer text-slate-300">顔の位置を手動で指定する（自動推定がずれる場合）</summary><div className="grid grid-cols-4 gap-2 mt-2">{["x1", "y1", "x2", "y2"].map((l, i) => <Field key={l} label={l}><input className="inp" inputMode="numeric" value={fb[i]} onChange={(e) => setFb(fb.map((x, j) => (j === i ? e.target.value : x)))} /></Field>)}</div><p className="text-xs text-slate-500 mt-1">基本イラストの顔の範囲(ピクセル)。空欄なら自動。</p></details>
     <ActionButton url={`/api/characters/${characterId}/build`} body={{ ...(fb.every((x) => x !== "" && !isNaN(+x)) ? { face_box: fb.map(Number) } : {}), auto_variants: auto }} label="モデルを作る（自動）" done="開始しました。完了まで数分かかります。" acc /></div>;
