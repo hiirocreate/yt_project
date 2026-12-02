@@ -38,23 +38,53 @@ def detect_any(keys: list[str], img: Image.Image, models: list[str], http: Http 
             except Exception as e: errs.append(f"{m}: {str(e)[:160]}")
     return {}, errs or ["Geminiのキーが設定されていません"]
 
+FACES_PROMPT = ("このイラストに描かれている「顔のようなもの」をすべて挙げてください。キャラクター本人の顔、頭の上や体に付いたお面・帽子・マスコット・ぬいぐるみ・動物・アクセサリーの顔などを区別します。"
+                "それぞれ label を character_face / mask / mascot / other のどれかにし、box_2d=[ymin,xmin,ymax,xmax](0〜1000に正規化)で、顔の輪郭の内側(髪は含めない)を囲んでください。"
+                '本人の顔は、目・口・頬があり、首と体につながっている顔です。JSONのみ: {"faces":[{"label":"character_face","box_2d":[..]}]}')
+PARTS_PROMPT = ("この画像はキャラクターの顔のアップです。このキャラクターの『左目』『右目』『口』の矩形を box_2d=[ymin,xmin,ymax,xmax](0〜1000に正規化)で返してください。"
+                "目は白目・瞳・まつげを含む範囲。口が線だけの場合も、その線を囲む範囲。頭の上の飾りやお面の目は含めない。"
+                'JSONのみ: {"left_eye":[..],"right_eye":[..],"mouth":[..]}')
+
+def _ask(http: Http, key: str, model: str, img: Image.Image, prompt: str, max_side: int = 1024) -> dict:
+    data, _ = _png_b64(img, max_side)
+    r = http.json("POST", API.format(model=model), params={"key": key}, service="gemini-vision", timeout=120, json={
+        "contents": [{"parts": [{"inline_data": {"mime_type": "image/png", "data": data}}, {"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0}})
+    txt = "".join(p.get("text", "") for p in r["candidates"][0]["content"]["parts"])
+    return json.loads(re.search(r"[\{\[].*[\}\]]", txt, re.S).group(0))
+
+def _boxlike(v):
+    return v.get("box_2d") if isinstance(v, dict) else v
+
 def detect(key: str, img: Image.Image, model: str = "gemini-2.5-flash", http: Http | None = None, raise_errors: bool = False) -> dict:
-    """戻り値: {face, eyes:[l,r], mouth} (元画像のピクセル座標)。妥当性検査を通らなければ {}。"""
+    """2段階: ①画像全体から「顔のようなもの」を全部挙げさせ、本人の顔(character_face のうち最も大きく、体に近いもの)を選ぶ
+    ②その顔の周りを拡大した画像で、目と口を探させる(小さな顔でも正確に)。戻り値: {face, eyes:[l,r], mouth}(元画像座標)。"""
     if not key: return {}
-    http = http or Http(); data, _ = _png_b64(img)
+    http = http or Http(); W, H = img.size
     try:
-        r = http.json("POST", API.format(model=model), params={"key": key}, service="gemini-vision", timeout=120, json={
-            "contents": [{"parts": [{"inline_data": {"mime_type": "image/png", "data": data}}, {"text": DETECT_PROMPT}]}],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0}})
-        txt = "".join(p.get("text", "") for p in r["candidates"][0]["content"]["parts"])
-        j = json.loads(re.search(r"\{.*\}", txt, re.S).group(0))
+        j = _ask(http, key, model, img, FACES_PROMPT)
+        items = j.get("faces", j) if isinstance(j, dict) else j
+        cands = []
+        for it in items if isinstance(items, list) else []:
+            b = _box(_boxlike(it), W, H)
+            if b: cands.append(((it.get("label") if isinstance(it, dict) else "") or "", b))
+        if not cands and isinstance(j, dict) and j.get("face"): cands = [("character_face", _box(_boxlike(j["face"]), W, H))]
+        chars = [c for c in cands if c[0] == "character_face" and c[1]] or [c for c in cands if c[0] not in ("mask", "mascot") and c[1]]
+        if not chars: return {}
+        face = max(chars, key=lambda c: ((c[1][2] - c[1][0]) * (c[1][3] - c[1][1]), c[1][3]))[1]       # 最も大きい(同程度なら下にある)顔
+        fw, fh = face[2] - face[0], face[3] - face[1]; px, py = int(fw * 0.25), int(fh * 0.25)
+        cx0, cy0, cx1, cy1 = max(face[0] - px, 0), max(face[1] - py, 0), min(face[2] + px, W), min(face[3] + py, H)
+        crop = img.crop((cx0, cy0, cx1, cy1)); cw, ch = crop.size
+        p = _ask(http, key, model, crop, PARTS_PROMPT, max_side=768)
+        back = lambda b: (b[0] + cx0, b[1] + cy0, b[2] + cx0, b[3] + cy0) if b else None
+        eyes = [back(_box(_boxlike(p.get(k)), cw, ch)) for k in ("left_eye", "right_eye")]; eyes = [e for e in eyes if e]
+        mouth = back(_box(_boxlike(p.get("mouth")), cw, ch))
     except Exception:
         if raise_errors: raise
         return {}
-    W, H = img.size; face = _box(j.get("face"), W, H); eyes = [b for b in (_box(j.get("left_eye"), W, H), _box(j.get("right_eye"), W, H)) if b]; mouth = _box(j.get("mouth"), W, H)
-    if not face: return {}
-    inside = lambda b: b[0] >= face[0] - 8 and b[2] <= face[2] + 8 and b[1] >= face[1] - 8 and b[3] <= face[3] + 8
+    inside = lambda b: b[0] >= face[0] - fw * 0.1 and b[2] <= face[2] + fw * 0.1 and b[1] >= face[1] - fh * 0.1 and b[3] <= face[3] + fh * 0.1
     eyes = [e for e in eyes if inside(e)]; mouth = mouth if mouth and inside(mouth) and (mouth[1] + mouth[3]) / 2 > (face[1] + face[3]) / 2 else None
+    if eyes and mouth and min(e[3] for e in eyes) > mouth[1]: mouth = None                     # 口が目より上はありえない
     return {"face": face, "eyes": sorted(eyes, key=lambda b: b[0]), "mouth": mouth}
 
 # 生成する差分: ラベル → 指示(顔の中だけを変える)

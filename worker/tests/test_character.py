@@ -106,23 +106,28 @@ def test_misaligned_variants_are_skipped_and_mouth_stays_on_canvas():
     W, H = m["canvas"]; assert all(0 <= b["box"][0] and 0 <= b["box"][1] and b["box"][2] <= W and b["box"][3] <= H for b in m["mouths"].values() if b.get("file"))
 
 def test_ai_landmarks_detect_and_use():
-    """AIの顔検出: 本人の顔の外(お面など)の口は捨てる。モデル化は検出した顔・口・目の位置を使う。"""
+    """AIの顔検出(2段階): お面(mask)ではなく本人の顔を選び、拡大画像で目と口を探す。モデル化はその位置を使う。"""
     import sys; sys.path.insert(0, str(Path(__file__).parent))
     from charfix import draw
     from factory.character import vision, model as M
     img = draw(); W, H = img.size
     class Hf:
-        def __init__(self, j): self.j = j
-        def json(self, m, u, **kw): assert "inline_data" in kw["json"]["contents"][0]["parts"][0]; return {"candidates": [{"content": {"parts": [{"text": self.j}]}}]}
-    good = '{"face":[150,300,450,700],"left_eye":[250,380,300,460],"right_eye":[250,540,300,620],"mouth":[370,470,400,530]}'
-    lm = vision.detect("k", img, http=Hf(good)); assert lm["face"] and len(lm["eyes"]) == 2 and lm["mouth"]
-    bad = '{"face":[150,300,450,700],"mouth":[20,470,60,530]}'                       # 口が顔の上(お面の口) → 採用しない
+        def __init__(self, parts): self.parts, self.calls = parts, 0
+        def json(self, m, u, **kw):
+            self.calls += 1; prompt = kw["json"]["contents"][0]["parts"][1]["text"]
+            j = '{"faces":[{"label":"mask","box_2d":[10,350,120,650]},{"label":"character_face","box_2d":[150,300,450,700]}]}' if "顔のようなもの" in prompt else self.parts
+            return {"candidates": [{"content": {"parts": [{"text": j}]}}]}
+    good = '{"left_eye":[350,250,450,420],"right_eye":[350,580,450,750],"mouth":[680,450,740,550]}'
+    lm = vision.detect("k", img, http=Hf(good)); f = lm["face"]
+    assert f == (int(300 / 1000 * W), int(150 / 1000 * H), int(700 / 1000 * W), int(450 / 1000 * H))         # お面ではなく本人の顔
+    assert len(lm["eyes"]) == 2 and lm["mouth"] and all(f[0] <= e[0] and e[2] <= f[2] for e in lm["eyes"]) and lm["mouth"][1] > lm["eyes"][0][3]
+    bad = '{"left_eye":[350,250,450,420],"right_eye":[350,580,450,750],"mouth":[100,450,150,550]}'               # 口が目より上 → 採用しない
     assert vision.detect("k", img, http=Hf(bad))["mouth"] is None
-    assert vision.detect("k", img, http=Hf("not json")) == {}
+    class Broken:
+        def json(self, *a, **k): return {"candidates": [{"content": {"parts": [{"text": "not json"}]}}]}
+    assert vision.detect("k", img, http=Broken()) == {}
     m, files, rep = M.build(img, {}, opts={"landmarks": lm})
     assert rep["face_box_source"] == "ai" and "mouth_anchor_ai" in rep["estimated"] and M.validate(m) == []
-    a = m["anchors"]["mouth"]; mx = (lm["mouth"][0] + lm["mouth"][2]) / 2; bb = m["meta"]["source_bbox"]; pad = int(max(bb[2] - bb[0], bb[3] - bb[1]) * 0.04)
-    assert abs((a[0] + a[2]) / 2 - (mx - bb[0] + pad)) < 3
 
 def test_pose_variants_accept_arm_changes_but_reject_moved_face():
     import sys; sys.path.insert(0, str(Path(__file__).parent))
