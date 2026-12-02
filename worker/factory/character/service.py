@@ -22,10 +22,11 @@ def pick_for_project(db, genre_id: str, media: list[str] | None = None) -> tuple
         if v and v["status"] == "approved": return c, v
     return None
 
-def pick_cast(db, genre_id: str, media: list[str] | None = None, n: int = 2) -> list[tuple[dict, dict]]:
-    """掛け合い用: ジャンルに割り当てられた承認済みキャラを最大n人(登録順)。"""
-    out = []
-    for c in db.q("select * from characters where status='approved' and archived_at is null and %s = any(genre_ids) and current_version_id is not null order by created_at", [genre_id]):
+def pick_cast(db, genre_id: str, media: list[str] | None = None, n: int = 2, lead_id: str | None = None) -> list[tuple[dict, dict]]:
+    """掛け合い用: ジャンルに割り当てられた承認済みキャラを最大n人。lead_id(解説役)を先頭(A)に、それ以外は登録順。"""
+    out = []; rows = db.q("select * from characters where status='approved' and archived_at is null and %s = any(genre_ids) and current_version_id is not null order by created_at", [genre_id])
+    rows.sort(key=lambda c: 0 if lead_id and str(c["id"]) == str(lead_id) else 1)
+    for c in rows:
         if media and not set(media) & set(c["media"]): continue
         v = db.get("character_versions", c["current_version_id"])
         if v and v["status"] == "approved": out.append((c, v))

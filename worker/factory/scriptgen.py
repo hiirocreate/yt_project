@@ -20,7 +20,7 @@ def choose_structure(db: Repo, genre_id: str, rnd: random.Random | None = None) 
     recent = [r["structure"] for r in last]; pool = [k for k in STRUCTURES if k not in recent] or list(STRUCTURES)
     return rnd.choice(pool)
 
-def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, material: str, sources: list[dict], revise: str = "", character: dict | None = None, cast: list[dict] | None = None) -> str:
+def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, material: str, sources: list[dict], revise: str = "", character: dict | None = None, cast: list[dict] | None = None, relation: dict | None = None) -> str:
     n = int(target_sec * CHARS_PER_SEC)
     src = "\n".join(f"- [{s['rank']}] {s['title']} {s['url']}" for s in sources) or "（情報源なし）"
     char = ""
@@ -33,6 +33,10 @@ def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, mate
         char = (f"\n【掛け合い】{who} の2人の会話で進める。役割: Aは解説役、Bは聞き役(驚く・質問する・ツッコむ)。"
                 "各sceneに lines:[{\"speaker\":\"A|B\",\"text\":\"1文(25字以内)\",\"emotion\":\"neutral|smile|surprise|confused|serious|sad|angry|cry|depressed|panic\"}] を2〜4個。"
                 "Bのセリフは全体の3〜4割。説明の丸投げではなく、自然なリアクションと短いやり取りにする。narrationは各linesのtextを順につなげたものにする。")
+        r = relation or {}
+        if r.get("cast_relation"): char += f"2人の関係性・雰囲気: {r['cast_relation']}。この関係が会話の口調・呼び方・ボケとツッコミに自然に表れるようにする。"
+        if r.get("cast_call_ab"): char += f"AはBを「{r['cast_call_ab']}」と呼ぶ。"
+        if r.get("cast_call_ba"): char += f"BはAを「{r['cast_call_ba']}」と呼ぶ。"
     return f"""ショート動画の台本を日本語で作ってください。{char}目標尺{target_sec}秒、ナレーション合計およそ{n}文字(±12%)。
 ジャンル: {genre['name']} / 文体: {genre.get('tone') or '親しみやすく簡潔'} / 想定視聴者: {genre.get('audience','')}
 テーマ: {topic['title']} / 独自の切り口: {topic.get('angle','')}
@@ -71,12 +75,12 @@ def normalize_dialogue(s: dict, roles: list[str]) -> list[str]:
     return errs
 
 def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material: str, sources: list[dict], structure: str, tries: int = 3, character: dict | None = None, cast: list[dict] | None = None,
-             feedback: str = "") -> dict:
+             feedback: str = "", relation: dict | None = None) -> dict:
     """feedback: やり直しの原因(前回の確認待ち理由・品質検査の不合格項目)。同じ問題を繰り返さないよう最初から修正指示として渡す。"""
     base_fix = f"前回の制作で次の問題がありました。原因を踏まえて、同じ問題が起きないように書き直してください: {feedback}" if feedback else ""
     revise = base_fix
     for _ in range(tries):
-        s, meta = llm.json(build_prompt(topic, genre, structure, target_sec, material, sources, revise, character, cast), temperature=0.85)
+        s, meta = llm.json(build_prompt(topic, genre, structure, target_sec, material, sources, revise, character, cast, relation), temperature=0.85)
         errs = normalize_dialogue(s, [m["role"] for m in cast]) if cast else []
         errs += validate(s, target_sec)
         if not errs: s["structure"] = structure; s["narration"] = "".join(x["narration"] for x in s["scenes"]); s["_provider"] = meta["provider"]; return s

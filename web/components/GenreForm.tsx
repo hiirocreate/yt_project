@@ -49,6 +49,17 @@ export function GenreForm({ g, characters }: { g: G; characters: { id: string; n
       <Field label="BGM音量"><input className="inp" type="number" step="0.01" min={0} max={0.5} value={f.bgm?.volume ?? 0.12} onChange={(e) => sub("bgm", "volume", +e.target.value)} /></Field></div>
     <div className="card p-4"><h3 className="font-bold mb-2">出演キャラクター</h3>{characters.length === 0 ? <p className="text-sm text-slate-400">キャラクターが未登録です（キャラクター画面で登録・承認すると、ここで割り当てられます）。</p> :
       characters.map((c) => <label key={c.id} className="flex items-center gap-2 py-1"><input type="checkbox" checked={c.genre_ids.includes(g.id)} onChange={async (e) => { const ids = e.target.checked ? [...c.genre_ids, g.id] : c.genre_ids.filter((x) => x !== g.id); c.genre_ids = ids; await supabaseBrowser().from("characters").update({ genre_ids: ids }).eq("id", c.id); r.refresh(); }} />{c.name}</label>)}</div>
+    {(() => { const mine = characters.filter((c) => c.genre_ids.includes(g.id)); const st = f.style ?? {}; const lead = mine.find((c) => c.id === st.cast_lead_id) ?? mine[0]; const other = mine.find((c) => c.id !== lead?.id);
+      return <div className="card p-4 space-y-3"><h3 className="font-bold">掛け合い（キャラ2体の関係性）</h3>
+        {mine.length < 2 ? <p className="text-sm text-slate-400">このジャンルに2体以上のキャラクターを割り当てると設定できます（現在{mine.length}体）。</p> : <>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={(st.cast_max ?? 2) >= 2} onChange={(e) => sub("style", "cast_max", e.target.checked ? 2 : 1)} /> 2体で掛け合いをする（オフなら1体で解説）</label>
+        <div className="grid sm:grid-cols-2 gap-3">
+          <Field label="解説役（A）"><select className="inp" value={lead?.id ?? ""} onChange={(e) => sub("style", "cast_lead_id", e.target.value)}>{mine.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+          <Field label="聞き役（B）"><input className="inp" value={other?.name ?? ""} disabled /></Field>
+          <Field label={`${lead?.name ?? "A"} → ${other?.name ?? "B"} の呼び方`}><input className="inp" placeholder="例: ずんだもん、後輩くん" value={st.cast_call_ab ?? ""} onChange={(e) => sub("style", "cast_call_ab", e.target.value)} /></Field>
+          <Field label={`${other?.name ?? "B"} → ${lead?.name ?? "A"} の呼び方`}><input className="inp" placeholder="例: めたん先輩、先生" value={st.cast_call_ba ?? ""} onChange={(e) => sub("style", "cast_call_ba", e.target.value)} /></Field></div>
+        <Field label="関係性・やり取りの雰囲気" hint="台本を書くAIに伝えます。例: 幼なじみ。Aは物知りで冷静、Bはおっちょこちょいで素直に驚く。Bがボケて、Aがやさしくツッコむ"><textarea className="inp" rows={3} value={st.cast_relation ?? ""} onChange={(e) => sub("style", "cast_relation", e.target.value)} /></Field></>}
+      </div>; })()}
     <div className="flex flex-wrap gap-2 items-center"><button className="btn btn-acc">保存</button>
       <label className="flex items-center gap-2"><input type="checkbox" checked={!!f.enabled} onChange={(e) => set("enabled", e.target.checked)} /> 稼働させる</label>
       <button type="button" className="btn btn-danger ml-auto" onClick={async () => { if (!archived && !confirm("このジャンルをアーカイブしますか？過去の動画やデータは残ります。")) return;

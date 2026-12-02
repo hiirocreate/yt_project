@@ -71,7 +71,8 @@ def h_plan(ctx: Ctx, job: dict) -> dict:
     try: topic = planner.plan_topic(db, ctx.llm, g)
     except ValueError: raise HoldForReview("重複しない企画を生成できませんでした。ジャンル設定(テーマ)を見直してください", {"genre": g["name"]})
     target = random.Random(str(job["id"])).randint(db.setting("video")["min_sec"], db.setting("video")["max_sec"])
-    cast = cs.pick_cast(db, g["id"], ["youtube", "tiktok"], int((g.get("style") or {}).get("cast_max", 2)))   # 承認済みキャラクターの現行版を固定(後の更新で過去動画が変わらない)
+    st = g.get("style") or {}
+    cast = cs.pick_cast(db, g["id"], ["youtube", "tiktok"], int(st.get("cast_max", 2)), lead_id=st.get("cast_lead_id"))   # 承認済みキャラクターの現行版を固定(後の更新で過去動画が変わらない)
     pick = cast[0] if cast else None
     fields = {"title": topic["title"], "topic": topic, "status": "scripting", "stage": "scripting", "duration_target": target,
               "character_id": pick[0]["id"] if pick else None, "character_version_id": pick[1]["id"] if pick else None}
@@ -93,7 +94,8 @@ def h_script(ctx: Ctx, job: dict) -> dict:
     if prev and any("尺" in f for f in pl.get("failed") or []):              # 前回の尺の過不足を補正(文字数の目標を実測に合わせて増減)
         target = int(min(max(target * target / float(prev), vcfg["min_sec"]), 180)) if float(prev) > 0 else target
     script = scriptgen.generate(ctx.llm, db, topic, g, target, got["material"], got["sources"], structure, character=chrow, feedback=feedback,
-                                cast=[{"role": m["role"], "name": m["name"], "personality": m["row"].get("personality")} for m in cast] if len(cast) >= 2 else None)
+                                cast=[{"role": m["role"], "name": m["name"], "personality": m["row"].get("personality")} for m in cast] if len(cast) >= 2 else None,
+                                relation={k: (g.get("style") or {}).get(k) for k in ("cast_relation", "cast_call_ab", "cast_call_ba")})
     report = factcheck.check(ctx.llm, script, got["material"], got["sources"], topic, g)
     if report.get("needs_hedge"): script = factcheck.hedge(ctx.llm, script, report["needs_hedge"])        # 断定を避ける表現へ
     sim = scriptgen.check_similarity(db, g["id"], script, topic, str(p["id"]), db.setting("quality")["similarity_block"])
