@@ -20,6 +20,9 @@ class Puppet:
         self.pose = {n: self._img(p["file"]) for n, p in model.get("poses", {}).items()}
         self.parts = sorted([(p.get("z", 10), self._patch(p)) for p in model.get("parts", [])], key=lambda t: t[0])
         self.static = model.get("meta", {}).get("fallback_level") == "static"
+        from .fx import Effects
+        face = model.get("anchors", {}).get("face"); eyes = [[v * self.k for v in e["box"]] for e in model.get("eyes_closed", []) if e.get("box")]
+        self.fx = Effects(self.size, [v * self.k for v in face] if face else None, self.base, eyes); self.fx_enabled = True
 
     def _img(self, name: str) -> Image.Image:
         im = Image.open(self.d / name).convert("RGBA"); return im.resize(self.size, Image.LANCZOS) if self.k < 1 else im
@@ -34,7 +37,14 @@ class Puppet:
         if alpha < 0.999: im = im.copy(); im.putalpha(im.getchannel("A").point(lambda v, a=alpha: int(v * a)))
         dst.alpha_composite(im, (max(x, 0), max(y, 0))) if x >= 0 and y >= 0 and x + im.width <= dst.width and y + im.height <= dst.height else dst.paste(im, (x, y), im)
 
-    def compose(self, mouth_w: np.ndarray | None, blink: float, expr: str | None, pose: tuple | None) -> Image.Image:
+    def compose(self, mouth_w: np.ndarray | None, blink: float, expr: str | None, pose: tuple | None, fx_t: float | None = None) -> Image.Image:
+        f = self._compose(mouth_w, blink, expr, pose)
+        if fx_t is not None and self.fx_enabled:                       # 漫符(顔色・怒りマーク・汗など)
+            L = self.fx.layer(expr, fx_t)
+            if L is not None: f.alpha_composite(L)
+        return f
+
+    def _compose(self, mouth_w: np.ndarray | None, blink: float, expr: str | None, pose: tuple | None) -> Image.Image:
         f = self.base.copy()
         if pose and pose[0] in self.pose and pose[1] > 0.02: f = Image.blend(f, self.pose[pose[0]], min(pose[1], 1.0))
         if self.static: return f
@@ -99,7 +109,7 @@ class Track:
         vx, vy, vw, vh = self.view; blank = bytes(vw * vh * 4)
         for f, st in enumerate(self.plan):
             if not st["visible"]: yield blank; continue
-            sprite = self.p.compose(self.mw[f] if f < len(self.mw) else None, motion.blink_amount(self.blinks, st["t"]), st["expr"], st["pose"])
+            sprite = self.p.compose(self.mw[f] if f < len(self.mw) else None, motion.blink_amount(self.blinks, st["t"]), st["expr"], st["pose"], fx_t=st["t"] - self.scenes[st["scene"]].start)
             coef = _affine(st["rot"], st["scale"], self.p.pivot, (st["cx"] - vx, st["by"] - vy))
             out = sprite.transform((vw, vh), Image.AFFINE, coef, resample=Image.BICUBIC)
             if st["alpha"] < 0.999: out.putalpha(out.getchannel("A").point(lambda v, a=st["alpha"]: int(v * a)))
