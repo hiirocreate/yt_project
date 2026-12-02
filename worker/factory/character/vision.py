@@ -26,7 +26,19 @@ def _box(v, w: int, h: int) -> tuple[int, int, int, int] | None:
     if x1 - x0 < 2 or y1 - y0 < 2: return None
     return (int(x0 / 1000 * w), int(y0 / 1000 * h), int(x1 / 1000 * w), int(y1 / 1000 * h))
 
-def detect(key: str, img: Image.Image, model: str = "gemini-2.5-flash", http: Http | None = None) -> dict:
+def detect_any(keys: list[str], img: Image.Image, models: list[str], http: Http | None = None) -> tuple[dict, list[str]]:
+    """複数のキー×モデルで順に試す。戻り値: (結果, 失敗理由のリスト)。"""
+    errs: list[str] = []
+    for k in [x for x in dict.fromkeys(keys) if x]:
+        for m in [x for x in dict.fromkeys(models) if x]:
+            try:
+                r = detect(k, img, m, http, raise_errors=True)
+                if r: return r, errs
+                errs.append(f"{m}: 顔が見つかりませんでした")
+            except Exception as e: errs.append(f"{m}: {str(e)[:160]}")
+    return {}, errs or ["Geminiのキーが設定されていません"]
+
+def detect(key: str, img: Image.Image, model: str = "gemini-2.5-flash", http: Http | None = None, raise_errors: bool = False) -> dict:
     """戻り値: {face, eyes:[l,r], mouth} (元画像のピクセル座標)。妥当性検査を通らなければ {}。"""
     if not key: return {}
     http = http or Http(); data, _ = _png_b64(img)
@@ -36,7 +48,9 @@ def detect(key: str, img: Image.Image, model: str = "gemini-2.5-flash", http: Ht
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0}})
         txt = "".join(p.get("text", "") for p in r["candidates"][0]["content"]["parts"])
         j = json.loads(re.search(r"\{.*\}", txt, re.S).group(0))
-    except Exception: return {}
+    except Exception:
+        if raise_errors: raise
+        return {}
     W, H = img.size; face = _box(j.get("face"), W, H); eyes = [b for b in (_box(j.get("left_eye"), W, H), _box(j.get("right_eye"), W, H)) if b]; mouth = _box(j.get("mouth"), W, H)
     if not face: return {}
     inside = lambda b: b[0] >= face[0] - 8 and b[2] <= face[2] + 8 and b[1] >= face[1] - 8 and b[3] <= face[3] + 8
@@ -102,6 +116,9 @@ def make_variants(db, key: str, img: Image.Image, labels: list[str], cfg: dict, 
             if im is not None: out[lb] = im
             elif log: log(f"{lb}: 画像が返りませんでした")
         except Exception as e:
-            budget.release(db, month, cat, unit)
-            if log: log(f"{lb}: 自動生成に失敗({type(e).__name__})")
+            budget.release(db, month, cat, unit); msg = str(e)[:200]
+            if log: log(f"{lb}: 自動生成に失敗({msg})")
+            if any(c in msg for c in ("400", "401", "403", "404", "429", "billing", "PERMISSION", "not found", "quota")):   # キー・モデル・課金の問題なら残りも失敗するので中止
+                if log: log("画像編集AIを使えないため、残りの差分は作りませんでした(キーの請求設定・モデル名・利用上限を確認してください)")
+                break
     return out

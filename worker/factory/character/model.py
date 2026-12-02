@@ -68,13 +68,15 @@ def build(base_raw: Image.Image, variants: dict[str, Image.Image], matte_ok: boo
     if not mouth_anchor:
         fx0, fy0, fx1, fy1 = fb; fw, fh = fx1 - fx0, fy1 - fy0; mouth_anchor = (int(fx0 + fw * 0.36), int(fy0 + fh * 0.66), int(fx0 + fw * 0.64), int(fy0 + fh * 0.84)); report["estimated"].append("mouth_anchor")
     model["anchors"]["mouth"] = list(mouth_anchor); skin = imaging.skin_color(canvas, mouth_anchor)
+    try: lstyle = imaging.line_style(canvas, fb)
+    except Exception: lstyle = None
     for s in MOUTHS + ("closed",):
         v = aligned.get(f"mouth_{s}")
         if v:
             patch = imaging.feather_patch(v, canvas, mouth_anchor); name = f"mouth_{s}.png"; files[name] = patch
             model["mouths"][s] = {"file": name, "box": list(mouth_anchor), "source": "variant"}
         elif s != "closed":
-            patch = synth.mouth_patch(s, mouth_anchor, skin); name = f"mouth_{s}.png"; files[name] = patch; p = synth.pads(mouth_anchor, "mouth")
+            patch = synth.mouth_patch(s, mouth_anchor, skin, style=lstyle); name = f"mouth_{s}.png"; files[name] = patch; p = synth.pads(mouth_anchor, "mouth")
             x0 = min(max(mouth_anchor[0] - p, 0), max(W - patch.width, 0)); y0 = min(max(mouth_anchor[1] - p, 0), max(H - patch.height, 0))     # キャンバス内に収める
             model["mouths"][s] = {"file": name, "box": [x0, y0, x0 + patch.width, y0 + patch.height], "source": "synth"}
             if "mouth_shapes" not in report["estimated"]: report["estimated"].append("mouth_shapes")
@@ -91,7 +93,7 @@ def build(base_raw: Image.Image, variants: dict[str, Image.Image], matte_ok: boo
         fx0, fy0, fx1, fy1 = fb; fw, fh = fx1 - fx0, fy1 - fy0; ey = int(fy0 + fh * 0.40); ew, eh = int(fw * 0.18), int(fh * 0.13)
         guess = [(int(cx - ew / 2), ey, int(cx + ew / 2), ey + eh) for cx in (fx0 + fw * 0.33, fx0 + fw * 0.67)]
         for i, b in enumerate(lm_eyes if len(lm_eyes) == 2 else guess):        # AIが見つけた目の位置を優先
-            b = tuple(b); patch = synth.eyelid_patch(b, imaging.skin_color(canvas, b)); p = synth.pads(b, "eye"); name = f"eye_closed_{i}.png"; files[name] = patch
+            b = tuple(b); patch = synth.eyelid_patch(b, imaging.skin_color(canvas, (b[0], b[3], b[2], b[3] + (b[3] - b[1]))), style=lstyle); p = synth.pads(b, "eye"); name = f"eye_closed_{i}.png"; files[name] = patch
             model["eyes_closed"].append({"file": name, "box": [b[0] - p, b[1] - p, b[0] - p + patch.width, b[1] - p + patch.height], "source": "synth"})
         report["estimated"].append("eyelids")
     # --- 表情(目・眉などの上半分のみ差し替え。口は口パク側が担当) ---

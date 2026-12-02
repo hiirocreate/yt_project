@@ -70,22 +70,23 @@ def h_character_model(ctx, job: dict) -> dict:
     base_img = imaging.load_rgba(base_path); opts = dict(ver["build_opts"] or {}); notes: list[str] = []; aic = db.setting("ai_image")
     from . import vision
     # ① AIで本人の顔・目・口の位置を特定(お面・帽子等は除外)。手動指定があればそちらを優先
-    vkey = ctx.env.gemini_key or ctx.env.gemini_paid_key
-    if vkey and not opts.get("face_box"):
-        lm = vision.detect(vkey, base_img, aic.get("vision_model") or db.setting("models").get("text") or "gemini-2.5-flash")
+    if not opts.get("face_box"):
+        lm, errs = vision.detect_any([ctx.env.gemini_key, ctx.env.gemini_paid_key], base_img, [aic.get("vision_model"), "gemini-2.5-flash", db.setting("models").get("text"), "gemini-2.5-flash-lite"])
         if lm: opts["landmarks"] = lm
-        else: notes.append("AIによる顔の位置の特定に失敗したため、推定位置を使いました")
+        else: notes.append("AIによる顔の位置の特定に失敗したため、推定位置を使いました: " + " / ".join(errs[:3]))
+        print("face detect:", "ok" if lm else errs)
     # ② 差分が足りなければ、基本イラスト1枚から画像編集AIで自動生成(有料キー・AI予算の再生成枠を使用)。生成した差分は原本として保存し、次回は再利用
-    if aic.get("auto_variants", True) and ctx.env.gemini_paid_key and opts.get("auto_variants", True):
+    ikey = ctx.env.gemini_paid_key or ctx.env.gemini_key            # 請求設定済みのプロジェクトのキーで画像編集AIを使う
+    if aic.get("auto_variants", True) and ikey and opts.get("auto_variants", True):
         missing = [lb for lb in vision.VARIANTS if lb not in variants]
         if missing:
-            gen = vision.make_variants(db, ctx.env.gemini_paid_key, base_img, missing, aic, log=notes.append); fo0 = folders(ctx.drive, ch["code"])
+            gen = vision.make_variants(db, ikey, base_img, missing, aic, log=notes.append); fo0 = folders(ctx.drive, ch["code"]); print("ai variants:", sorted(gen), notes[-3:])
             for lb, im in gen.items():
                 f = work / f"ai_{lb}.png"; im.save(f); up = ctx.drive.upload(f, fo0["Original"], f"ai_{lb}.png", "image/png")
                 db.insert("character_assets", {"character_id": ch["id"], "kind": "variant", "name": f"ai_{lb}.png", "label": lb, "drive_file_id": up["id"], "sha256": up["sha256"], "width": im.width, "height": im.height, "source": "inpainted", "meta": {"generator": aic.get("model")}})
                 variants[lb] = im
             if gen: notes.append(f"差分{len(gen)}枚をAIで自動生成しました")
-    elif not ctx.env.gemini_paid_key: notes.append("差分の自動生成には有料のGeminiキー(GEMINI_PAID_API_KEY)が必要です。口と瞬きは自動合成しました")
+    elif not ikey: notes.append("差分の自動生成にはGeminiのキー(請求設定済みのもの)が必要です。口と瞬きは元の絵から自動で作りました")
     opts["ai_labels"] = sorted({a["label"] for a in originals if a.get("source") == "inpainted" and a.get("label")} | set(locals().get("gen", {}) or {}))
     try: model, files, report = M.build(base_img, variants, opts=opts)
     except Exception as e:
@@ -102,6 +103,15 @@ def h_character_model(ctx, job: dict) -> dict:
     mu = ctx.drive.upload(d / "model.json", fo["Model"], f"v{ver['version']}_model.json", "application/json")
     db.insert("character_assets", {"character_id": ch["id"], "version_id": ver["id"], "kind": "model", "name": "model.json", "drive_file_id": mu["id"], "sha256": mu["sha256"]})
     (d / "report.json").write_text(json.dumps(report, ensure_ascii=False, default=str)); ctx.drive.upload(d / "report.json", fo["Metadata"], f"v{ver['version']}_report.json", "application/json")
+    if opts.get("landmarks"):                        # 顔認識の結果を画像で保存(管理画面で確認できるように)
+        try:
+            from PIL import ImageDraw
+            dbg = base_img.convert("RGBA").copy(); dd = ImageDraw.Draw(dbg); lmk = opts["landmarks"]; lw = max(base_img.width // 250, 3)
+            dd.rectangle(lmk["face"], outline=(0, 200, 255, 255), width=lw)
+            for e in lmk.get("eyes") or []: dd.rectangle(e, outline=(0, 230, 0, 255), width=lw)
+            if lmk.get("mouth"): dd.rectangle(lmk["mouth"], outline=(255, 40, 80, 255), width=lw)
+            dp = d / "detect.png"; dbg.save(dp); report["detect_file_id"] = ctx.drive.upload(dp, fo["Preview"], f"v{ver['version']}_detect.png", "image/png")["id"]
+        except Exception: pass
     from .preview import render_preview
     pv = d / "preview.mp4"; ok = True
     try: render_preview(model, d, pv)
