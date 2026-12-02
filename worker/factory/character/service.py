@@ -67,13 +67,31 @@ def h_character_model(ctx, job: dict) -> dict:
         p = ctx.drive.download(a["drive_file_id"], work / f"in_{a['id']}.png")
         try: imaging.inspect(p); variants[a["label"]] = imaging.load_rgba(p)
         except imaging.ImageRejected as e: db.log_error("character_model", f"差分{a['label']}を除外: {e}", None, job["id"])
-    base_img = imaging.load_rgba(base_path)
-    try: model, files, report = M.build(base_img, variants, opts=ver["build_opts"] or {})
+    base_img = imaging.load_rgba(base_path); opts = dict(ver["build_opts"] or {}); notes: list[str] = []; aic = db.setting("ai_image")
+    from . import vision
+    # ① AIで本人の顔・目・口の位置を特定(お面・帽子等は除外)。手動指定があればそちらを優先
+    vkey = ctx.env.gemini_key or ctx.env.gemini_paid_key
+    if vkey and not opts.get("face_box"):
+        lm = vision.detect(vkey, base_img, aic.get("vision_model") or db.setting("models").get("text") or "gemini-2.5-flash")
+        if lm: opts["landmarks"] = lm
+        else: notes.append("AIによる顔の位置の特定に失敗したため、推定位置を使いました")
+    # ② 差分が足りなければ、基本イラスト1枚から画像編集AIで自動生成(有料キー・AI予算の再生成枠を使用)。生成した差分は原本として保存し、次回は再利用
+    if aic.get("auto_variants", True) and ctx.env.gemini_paid_key and opts.get("auto_variants", True):
+        missing = [lb for lb in vision.VARIANTS if lb not in variants]
+        if missing:
+            gen = vision.make_variants(db, ctx.env.gemini_paid_key, base_img, missing, aic, log=notes.append); fo0 = folders(ctx.drive, ch["code"])
+            for lb, im in gen.items():
+                f = work / f"ai_{lb}.png"; im.save(f); up = ctx.drive.upload(f, fo0["Original"], f"ai_{lb}.png", "image/png")
+                db.insert("character_assets", {"character_id": ch["id"], "kind": "variant", "name": f"ai_{lb}.png", "label": lb, "drive_file_id": up["id"], "sha256": up["sha256"], "width": im.width, "height": im.height, "source": "inpainted", "meta": {"generator": aic.get("model")}})
+                variants[lb] = im
+            if gen: notes.append(f"差分{len(gen)}枚をAIで自動生成しました")
+    elif not ctx.env.gemini_paid_key: notes.append("差分の自動生成には有料のGeminiキー(GEMINI_PAID_API_KEY)が必要です。口と瞬きは自動合成しました")
+    try: model, files, report = M.build(base_img, variants, opts=opts)
     except Exception as e:
         model, files, report = M.static_model(base_img); report["warnings"].append(f"自動モデル化に失敗({type(e).__name__}: {e})。静止画キャラクターとして保存")    # 静止画フォールバック
     errs = M.validate(model)
     if errs: model, files, report2 = M.static_model(base_img); report["warnings"] += errs + ["モデル検証に失敗したため静止画キャラクターにしました"]
-    report["info"] = info; d = work / "out"; d.mkdir(); paths = _save(files, d); (d / "model.json").write_text(json.dumps(model, ensure_ascii=False)); fo = folders(ctx.drive, ch["code"])
+    report["info"] = info; report["warnings"] = notes + report.get("warnings", []); report["landmarks"] = opts.get("landmarks"); d = work / "out"; d.mkdir(); paths = _save(files, d); (d / "model.json").write_text(json.dumps(model, ensure_ascii=False)); fo = folders(ctx.drive, ch["code"])
     db.q("delete from character_assets where version_id=%s", [ver["id"]])
     for n, p in paths.items():
         up = ctx.drive.upload(p, fo[_folder_for(n)], f"v{ver['version']}_{n}", "image/png"); kind = "part" if n.startswith(("base", "eye")) else "mouth" if n.startswith("mouth") else "expression" if n.startswith("expr") else "pose"

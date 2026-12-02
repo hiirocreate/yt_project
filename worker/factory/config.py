@@ -45,5 +45,6 @@ DEFAULT_SETTINGS = {
     "models": {"text": "gemini-3.6-flash", "grounded": "gemini-3.5-flash-lite", "groq": "openai/gpt-oss-120b"},
     "quality": {"min_lufs": -20, "max_lufs": -10, "max_black_sec": 1.5, "max_silence_sec": 2.5, "similarity_block": 0.55, "asr_min_ratio": 0.85},
     "storage": {"min_free_gb": 2},
+    "ai_image": {"model": "gemini-2.5-flash-image", "usd_per_image": 0.039, "auto_variants": True, "vision_model": ""},     # キャラ差分の自動生成(画像編集AI)
     "automation": {"paused": False, "auto_publish_youtube": True, "youtube_visibility": "private", "publish_per_day": 2, "exclusive_ratio": 0.3},
 }

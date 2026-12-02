@@ -22,8 +22,13 @@ def build(base_raw: Image.Image, variants: dict[str, Image.Image], matte_ok: boo
     if not mrep.get("ok", True): report["warnings"].append(mrep.get("note") or "背景透過が不完全な可能性があります")
     model: dict = {"schema": SCHEMA, "canvas": [W, H], "pivot": [W / 2, H * 0.97], "base": "base.png", "anchors": {}, "mouths": {}, "eyes_closed": [], "expressions": {}, "poses": {}, "parts": [],
                    "motion": {"bob": 3.0, "sway_deg": 0.6, "breath": 0.004}, "meta": {"fallback_level": "full", "source_bbox": list(bbox)}}
-    opts = opts or {}; fb = tuple(opts["face_box"]) if opts.get("face_box") else head_guess((W, H))
-    roi = imaging.pad_box(fb, int(max(fb[2] - fb[0], fb[3] - fb[1]) * 0.12), (W, H)); report["face_box_source"] = "manual" if opts.get("face_box") else "estimated"
+    opts = opts or {}
+    # AIで検出した顔・目・口(元画像座標)をキャンバス座標へ。お面・帽子などの「顔」に惑わされないよう、本人の顔だけをROIにする
+    pad = int(max(bbox[2] - bbox[0], bbox[3] - bbox[1]) * 0.04)
+    to_c = lambda b: (int(b[0] - bbox[0] + pad), int(b[1] - bbox[1] + pad), int(b[2] - bbox[0] + pad), int(b[3] - bbox[1] + pad)) if b else None
+    lm = opts.get("landmarks") or {}; lm_face, lm_mouth = to_c(lm.get("face")), to_c(lm.get("mouth")); lm_eyes = [to_c(e) for e in lm.get("eyes") or []]
+    fb = tuple(opts["face_box"]) if opts.get("face_box") else lm_face or head_guess((W, H))
+    roi = imaging.pad_box(fb, int(max(fb[2] - fb[0], fb[3] - fb[1]) * 0.12), (W, H)); report["face_box_source"] = "manual" if opts.get("face_box") else "ai" if lm_face else "estimated"
     aligned: dict[str, Image.Image] = {}
     for label, raw in variants.items():
         try:
@@ -46,6 +51,9 @@ def build(base_raw: Image.Image, variants: dict[str, Image.Image], matte_ok: boo
         cy = (cand[1] + cand[3]) / 2; ok = fy0 + (fy1 - fy0) * 0.35 <= cy <= fy1 + (fy1 - fy0) * 0.15 and cw_ * ch_ <= (fx1 - fx0) * (fy1 - fy0) * 0.25 and cw_ < (fx1 - fx0) * 0.7
         if ok: mouth_anchor = cand
         else: report["warnings"].append("口の差分から求めた位置が顔の範囲として不自然なため、推定位置を使いました")
+    if not mouth_anchor and lm_mouth:              # AIが見つけた口(線だけの口も、口形を描ける大きさに広げる)
+        mx0, my0, mx1, my1 = lm_mouth; fw = fb[2] - fb[0]; mw = max(mx1 - mx0, int(fw * 0.22)); mh = max(my1 - my0, int(mw * 0.55)); cx, cy = (mx0 + mx1) / 2, (my0 + my1) / 2
+        mouth_anchor = imaging.pad_box((int(cx - mw / 2), int(cy - mh / 2), int(cx + mw / 2), int(cy + mh / 2)), 2, (W, H)); report["estimated"].append("mouth_anchor_ai")
     if not mouth_anchor:
         fx0, fy0, fx1, fy1 = fb; fw, fh = fx1 - fx0, fy1 - fy0; mouth_anchor = (int(fx0 + fw * 0.36), int(fy0 + fh * 0.66), int(fx0 + fw * 0.64), int(fy0 + fh * 0.84)); report["estimated"].append("mouth_anchor")
     model["anchors"]["mouth"] = list(mouth_anchor); skin = imaging.skin_color(canvas, mouth_anchor)
@@ -70,8 +78,9 @@ def build(base_raw: Image.Image, variants: dict[str, Image.Image], matte_ok: boo
             b = imaging.pad_box(b, 3, (W, H)); name = f"eye_closed_{i}.png"; files[name] = imaging.feather_patch(ec, canvas, b); model["eyes_closed"].append({"file": name, "box": list(b), "source": "variant"})
     else:
         fx0, fy0, fx1, fy1 = fb; fw, fh = fx1 - fx0, fy1 - fy0; ey = int(fy0 + fh * 0.40); ew, eh = int(fw * 0.18), int(fh * 0.13)
-        for i, cx in enumerate((fx0 + fw * 0.33, fx0 + fw * 0.67)):
-            b = (int(cx - ew / 2), ey, int(cx + ew / 2), ey + eh); patch = synth.eyelid_patch(b, imaging.skin_color(canvas, b)); p = synth.pads(b, "eye"); name = f"eye_closed_{i}.png"; files[name] = patch
+        guess = [(int(cx - ew / 2), ey, int(cx + ew / 2), ey + eh) for cx in (fx0 + fw * 0.33, fx0 + fw * 0.67)]
+        for i, b in enumerate(lm_eyes if len(lm_eyes) == 2 else guess):        # AIが見つけた目の位置を優先
+            b = tuple(b); patch = synth.eyelid_patch(b, imaging.skin_color(canvas, b)); p = synth.pads(b, "eye"); name = f"eye_closed_{i}.png"; files[name] = patch
             model["eyes_closed"].append({"file": name, "box": [b[0] - p, b[1] - p, b[0] - p + patch.width, b[1] - p + patch.height], "source": "synth"})
         report["estimated"].append("eyelids")
     # --- 表情(目・眉などの上半分のみ差し替え。口は口パク側が担当) ---

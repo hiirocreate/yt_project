@@ -1,0 +1,94 @@
+"""AIによるキャラ画像の理解と差分生成(Gemini)。
+- detect(): 画像から「キャラクター本人の顔・両目・口」の位置を取得(頭の上のお面・帽子・マスコット等は除外)。無料キーで可。
+- make_variants(): 基本イラスト1枚から、口形・目閉じ・表情の差分を画像編集AIで生成(顔の中だけを変え、構図は変えない)。有料キー・AI予算を使用。
+どちらも失敗したら空を返し、従来の推定・合成にフォールバックする(モデル化は止めない)。"""
+from __future__ import annotations
+import base64, io, json, re
+from PIL import Image
+from ..http import Http
+from .. import budget
+
+API = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+def _png_b64(img: Image.Image, max_side: int = 1024) -> tuple[str, float]:
+    im = img.convert("RGBA"); k = min(1.0, max_side / max(im.size))
+    if k < 1: im = im.resize((int(im.width * k), int(im.height * k)), Image.LANCZOS)
+    bg = Image.new("RGB", im.size, (255, 255, 255)); bg.paste(im, mask=im.getchannel("A"))
+    buf = io.BytesIO(); bg.save(buf, "PNG"); return base64.b64encode(buf.getvalue()).decode(), k
+
+DETECT_PROMPT = ("このイラストのキャラクター本人の顔の位置を調べてください。頭の上や体に付いているお面・帽子・マスコット・動物・アクセサリーの目や顔は対象外です。"
+                 "キャラクター本人の『顔全体(髪を除く、輪郭の内側)』『左目』『右目』『口』の矩形を box_2d=[ymin,xmin,ymax,xmax](0〜1000に正規化)で返してください。"
+                 '口が線だけの場合も、その線を囲む矩形にしてください。JSONのみ: {"face":[..],"left_eye":[..],"right_eye":[..],"mouth":[..]}')
+
+def _box(v, w: int, h: int) -> tuple[int, int, int, int] | None:
+    if not (isinstance(v, list) and len(v) == 4 and all(isinstance(x, (int, float)) for x in v)): return None
+    y0, x0, y1, x1 = [max(0.0, min(1000.0, float(x))) for x in v]
+    if x1 - x0 < 2 or y1 - y0 < 2: return None
+    return (int(x0 / 1000 * w), int(y0 / 1000 * h), int(x1 / 1000 * w), int(y1 / 1000 * h))
+
+def detect(key: str, img: Image.Image, model: str = "gemini-2.5-flash", http: Http | None = None) -> dict:
+    """戻り値: {face, eyes:[l,r], mouth} (元画像のピクセル座標)。妥当性検査を通らなければ {}。"""
+    if not key: return {}
+    http = http or Http(); data, _ = _png_b64(img)
+    try:
+        r = http.json("POST", API.format(model=model), params={"key": key}, service="gemini-vision", timeout=120, json={
+            "contents": [{"parts": [{"inline_data": {"mime_type": "image/png", "data": data}}, {"text": DETECT_PROMPT}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0}})
+        txt = "".join(p.get("text", "") for p in r["candidates"][0]["content"]["parts"])
+        j = json.loads(re.search(r"\{.*\}", txt, re.S).group(0))
+    except Exception: return {}
+    W, H = img.size; face = _box(j.get("face"), W, H); eyes = [b for b in (_box(j.get("left_eye"), W, H), _box(j.get("right_eye"), W, H)) if b]; mouth = _box(j.get("mouth"), W, H)
+    if not face: return {}
+    inside = lambda b: b[0] >= face[0] - 8 and b[2] <= face[2] + 8 and b[1] >= face[1] - 8 and b[3] <= face[3] + 8
+    eyes = [e for e in eyes if inside(e)]; mouth = mouth if mouth and inside(mouth) and (mouth[1] + mouth[3]) / 2 > (face[1] + face[3]) / 2 else None
+    return {"face": face, "eyes": sorted(eyes, key=lambda b: b[0]), "mouth": mouth}
+
+# 生成する差分: ラベル → 指示(顔の中だけを変える)
+VARIANTS = {
+    "mouth_open": "口を大きく開けて「あ」と発音している口",
+    "mouth_wide": "口を横に広げて「い」と発音している口",
+    "mouth_round": "口をすぼめて丸くし「お」と発音している口",
+    "eyes_closed": "両目を自然に閉じた状態(まばたき)。口や眉は元のまま",
+    "expr_smile": "目を細めた明るい笑顔(口は閉じたまま)",
+    "expr_surprise": "目を見開いて驚いた表情(口は閉じたまま)",
+    "expr_sad": "眉を下げた悲しい表情(口は閉じたまま)",
+    "expr_angry": "眉をつり上げて怒った表情(口は閉じたまま)",
+    "expr_panic": "冷や汗をかいて焦った表情(口は閉じたまま)",
+    "expr_cry": "目に涙を浮かべて泣いている表情(口は閉じたまま)",
+    "expr_depressed": "目線を落として落ち込んだ表情(口は閉じたまま)",
+}
+EDIT_PROMPT = ("添付したキャラクターイラストを編集してください。変更するのはキャラクター本人の顔の中だけです: {what}。"
+               "頭の上のお面・帽子・マスコット・アクセサリー、髪型、輪郭、体、服、ポーズ、背景、構図、キャラの位置と大きさ、画風、線の太さ、色はすべて元画像と完全に同じにしてください。"
+               "画像全体のサイズと余白も変えないでください。")
+
+def edit_one(key: str, model: str, img: Image.Image, what: str, http: Http | None = None) -> Image.Image | None:
+    http = http or Http(); data, k = _png_b64(img)
+    r = http.json("POST", API.format(model=model), params={"key": key}, service="gemini-image", timeout=180, json={
+        "contents": [{"parts": [{"inline_data": {"mime_type": "image/png", "data": data}}, {"text": EDIT_PROMPT.format(what=what)}]}],
+        "generationConfig": {"responseModalities": ["IMAGE"]}})
+    for p in r["candidates"][0]["content"]["parts"]:
+        d = p.get("inlineData") or p.get("inline_data")
+        if d and d.get("data"):
+            out = Image.open(io.BytesIO(base64.b64decode(d["data"]))).convert("RGBA")
+            return out.resize(img.size, Image.LANCZOS) if out.size != img.size else out
+    return None
+
+def make_variants(db, key: str, img: Image.Image, labels: list[str], cfg: dict, http: Http | None = None, log=None) -> dict[str, Image.Image]:
+    """AI予算(再生成・編集枠)を予約してから1枚ずつ生成。予算不足や失敗はスキップ(合成にフォールバック)。"""
+    out: dict[str, Image.Image] = {}; model = cfg.get("model", "gemini-2.5-flash-image"); unit = float(cfg.get("usd_per_image", 0.039))
+    for lb in labels:
+        if lb not in VARIANTS: continue
+        try: month, cat = budget.reserve(db, unit, "regen", allow_reserve_fund=True)
+        except Exception as e:
+            if log: log(f"{lb}: AI予算が不足のため自動生成しませんでした")
+            break
+        try:
+            im = edit_one(key, model, img, VARIANTS[lb], http)
+            budget.commit(db, month, cat, unit, unit)
+            budget.log_usage(db, project_id=None, provider="google", model=model, kind="edit", units=1, unit_label="image", unit_cost=unit, cost_usd=unit, billed=True, category=cat, estimated_usd=unit)
+            if im is not None: out[lb] = im
+            elif log: log(f"{lb}: 画像が返りませんでした")
+        except Exception as e:
+            budget.release(db, month, cat, unit)
+            if log: log(f"{lb}: 自動生成に失敗({type(e).__name__})")
+    return out
