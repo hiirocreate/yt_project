@@ -71,7 +71,8 @@ def h_character_model(ctx, job: dict) -> dict:
     from . import vision
     # ① AIで本人の顔・目・口の位置を特定(お面・帽子等は除外)。手動指定があればそちらを優先
     if not opts.get("face_box"):
-        lm, errs = vision.detect_any([ctx.env.gemini_key, ctx.env.gemini_paid_key], base_img, [aic.get("vision_model"), "gemini-2.5-flash", db.setting("models").get("text"), "gemini-2.5-flash-lite"])
+        keys = [ctx.env.gemini_key, ctx.env.gemini_paid_key]
+        lm, errs = vision.detect_any(keys, base_img, vision.vision_candidates(keys, [aic.get("vision_model"), db.setting("models").get("text")])[:5])
         if lm: opts["landmarks"] = lm
         else: notes.append("AIによる顔の位置の特定に失敗したため、推定位置を使いました: " + " / ".join(errs[:3]))
         print("face detect:", "ok" if lm else errs)
@@ -89,7 +90,7 @@ def h_character_model(ctx, job: dict) -> dict:
                 f = work / f"ai_{lb}.png"; im.save(f); up = ctx.drive.upload(f, fo0["Original"], f"ai_{lb}.png", "image/png")
                 db.insert("character_assets", {"character_id": ch["id"], "kind": "variant", "name": f"ai_{lb}.png", "label": lb, "drive_file_id": up["id"], "sha256": up["sha256"], "width": im.width, "height": im.height, "source": "inpainted", "meta": {"generator": aic.get("model")}})
                 variants[lb] = im
-            if gen: notes.append(f"差分{len(gen)}枚をAIで自動生成しました（モデル: {aic.get('model')}）")
+            if gen: notes.append(f"差分{len(gen)}枚をAIで自動生成しました（モデル: {aic.get('used_model') or aic.get('model')}）")
     elif not ikey: notes.append("差分の自動生成にはGeminiのキー(請求設定済みのもの)が必要です。口と瞬きは元の絵から自動で作りました")
     opts["ai_labels"] = sorted({a["label"] for a in originals if a.get("source") == "inpainted" and a.get("label")} | set(locals().get("gen", {}) or {}))
     try: model, files, report = M.build(base_img, variants, opts=opts)

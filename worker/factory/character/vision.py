@@ -26,6 +26,32 @@ def _box(v, w: int, h: int) -> tuple[int, int, int, int] | None:
     if x1 - x0 < 2 or y1 - y0 < 2: return None
     return (int(x0 / 1000 * w), int(y0 / 1000 * h), int(x1 / 1000 * w), int(y1 / 1000 * h))
 
+_MODELS: dict[str, list[str]] = {}
+def list_models(key: str, http: Http | None = None) -> list[str]:
+    """このキーで使えるモデル(generateContent対応)の一覧。モデルの廃止・新規利用停止に自動で追従するために使う。"""
+    if not key: return []
+    if key in _MODELS: return _MODELS[key]
+    try:
+        r = (http or Http()).json("GET", "https://generativelanguage.googleapis.com/v1beta/models", params={"key": key, "pageSize": 200}, service="gemini-models", retries=1, timeout=30)
+        names = [m["name"].split("/", 1)[-1] for m in r.get("models", []) if "generateContent" in (m.get("supportedGenerationMethods") or [])]
+    except Exception: names = []
+    _MODELS[key] = names; return names
+
+def _ver(name: str) -> float:
+    m = re.search(r"gemini-(\d+(?:\.\d+)?)", name); return float(m.group(1)) if m else 0.0
+
+def vision_candidates(keys: list[str], preferred: list[str], http: Http | None = None) -> list[str]:
+    """顔認識に使うモデルの候補: 指定 → 使える Flash 系(新しい順・Liteは後) 。画像生成・音声・埋め込み用は除外。"""
+    found = [n for k in keys for n in list_models(k, http)]
+    flash = [n for n in dict.fromkeys(found) if "flash" in n and not re.search(r"image|tts|audio|live|embed|thinking-exp", n)]
+    flash.sort(key=lambda n: (-_ver(n), "lite" in n, "preview" in n))
+    return [m for m in dict.fromkeys([*preferred, *flash]) if m]
+
+def image_candidates(key: str, preferred: str, http: Http | None = None) -> list[str]:
+    found = [n for n in list_models(key, http) if "image" in n and "gemini" in n]
+    found.sort(key=lambda n: ("flash" not in n, "lite" in n, -_ver(n)))
+    return [m for m in dict.fromkeys([preferred, *found]) if m]
+
 def detect_any(keys: list[str], img: Image.Image, models: list[str], http: Http | None = None) -> tuple[dict, list[str]]:
     """複数のキー×モデルで順に試す。戻り値: (結果, 失敗理由のリスト)。"""
     errs: list[str] = []
@@ -130,25 +156,42 @@ def edit_one(key: str, model: str, img: Image.Image, what: str, http: Http | Non
             return out.resize(img.size, Image.LANCZOS) if out.size != img.size else out
     return None
 
-def make_variants(db, key: str, img: Image.Image, labels: list[str], cfg: dict, http: Http | None = None, log=None) -> dict[str, Image.Image]:
-    """AI予算(再生成・編集枠)を予約してから1枚ずつ生成。予算不足や失敗はスキップ(合成にフォールバック)。"""
-    out: dict[str, Image.Image] = {}; model = cfg.get("model", "gemini-2.5-flash-image"); unit = float(cfg.get("usd_per_image", 0.039))
+def make_variants(db, key: str, img: Image.Image, labels: list[str], cfg: dict, http: Http | None = None, log=None, sleep=None) -> dict[str, Image.Image]:
+    """AI予算(再生成・編集枠)を予約してから1枚ずつ生成。指定モデルが使えなければ、使える画像モデルへ自動で切り替える。
+    利用上限(429)は少し待って再試行。無料枠が無いキー(limit 0)なら理由を出して中止。"""
+    import time as _t
+    sleep = sleep or _t.sleep; out: dict[str, Image.Image] = {}; unit = float(cfg.get("usd_per_image", 0.039))
+    models = image_candidates(key, cfg.get("model") or "gemini-2.5-flash-image", http); mi = 0
     for lb in labels:
         if lb not in VARIANTS: continue
         try: month, cat = budget.reserve(db, unit, "regen", allow_reserve_fund=True)
-        except Exception as e:
+        except Exception:
             if log: log(f"{lb}: AI予算が不足のため自動生成しませんでした")
             break
-        try:
-            im = edit_one(key, model, img, VARIANTS[lb], http)
-            budget.commit(db, month, cat, unit, unit)
-            budget.log_usage(db, project_id=None, provider="google", model=model, kind="edit", units=1, unit_label="image", unit_cost=unit, cost_usd=unit, billed=True, category=cat, estimated_usd=unit)
-            if im is not None: out[lb] = im
-            elif log: log(f"{lb}: 画像が返りませんでした")
-        except Exception as e:
-            budget.release(db, month, cat, unit); msg = str(e)[:200]
-            if log: log(f"{lb}: 自動生成に失敗({msg})")
-            if any(c in msg for c in ("400", "401", "403", "404", "429", "billing", "PERMISSION", "not found", "quota")):   # キー・モデル・課金の問題なら残りも失敗するので中止
-                if log: log("画像編集AIを使えないため、残りの差分は作りませんでした(キーの請求設定・モデル名・利用上限を確認してください)")
+        im, stop, tries = None, False, 0
+        while mi < len(models):
+            model = models[mi]
+            try:
+                im = edit_one(key, model, img, VARIANTS[lb], http); break
+            except Exception as e:
+                msg = str(e)[:300]; low = msg.lower()
+                if "404" in msg or "not found" in low or "no longer available" in low or "not supported" in low:
+                    if log: log(f"画像モデル {model} は使えないため次の候補へ切り替えます"); mi += 1; continue
+                if "429" in msg and ("limit: 0" in low or "free_tier" in low or "freetier" in low):
+                    if log: log(f"{lb}: このキーのプロジェクトには画像生成の無料枠がありません。請求先を設定したプロジェクトのキー(GEMINI_PAID_API_KEY)が必要です")
+                    stop = True; break
+                if ("429" in msg or "503" in msg or "unavailable" in low) and tries < 2:
+                    tries += 1; sleep(30 * tries); continue          # 1分あたりの上限・混雑: 少し待って再試行
+                if log: log(f"{lb}: 自動生成に失敗({msg[:160]})")
+                if any(c in msg for c in ("400", "401", "403", "429", "billing", "PERMISSION")): stop = True
                 break
+        if im is not None:
+            budget.commit(db, month, cat, unit, unit)
+            budget.log_usage(db, project_id=None, provider="google", model=models[mi], kind="edit", units=1, unit_label="image", unit_cost=unit, cost_usd=unit, billed=True, category=cat, estimated_usd=unit)
+            out[lb] = im; cfg["used_model"] = models[mi]
+        else:
+            budget.release(db, month, cat, unit)
+        if stop or mi >= len(models):
+            if log: log("画像編集AIを使えないため、残りの差分は作りませんでした" + ("" if mi < len(models) else "(このキーで使える画像モデルがありません)"))
+            break
     return out

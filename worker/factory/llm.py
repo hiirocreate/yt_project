@@ -24,7 +24,14 @@ class GeminiText:
         if system: body["systemInstruction"] = {"parts": [{"text": system}]}
         if json_mode and not grounded: body["generationConfig"]["responseMimeType"] = "application/json"
         if grounded: body["tools"] = [{"google_search": {}}]
-        r = self.http.json("POST", f"{GEMINI}/models/{self.model}:generateContent", headers={"x-goog-api-key": self.key}, json=body, service="gemini")
+        try: r = self.http.json("POST", f"{GEMINI}/models/{self.model}:generateContent", headers={"x-goog-api-key": self.key}, json=body, service="gemini")
+        except PermanentError as e:                 # モデルの廃止・新規利用停止(404): このキーで使える Flash 系へ自動で切り替えて再送
+            if "404" not in str(e) or getattr(self, "_switched", False): raise
+            from .character.vision import vision_candidates
+            alt = [m for m in vision_candidates([self.key], []) if m != self.model]
+            if not alt: raise
+            self.model = alt[0]; self.name = f"gemini:{self.model}"; self._switched = True
+            r = self.http.json("POST", f"{GEMINI}/models/{self.model}:generateContent", headers={"x-goog-api-key": self.key}, json=body, service="gemini")
         cand = (r.get("candidates") or [{}])[0]
         text = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", []))
         if not text: raise RateLimited(f"empty response ({cand.get('finishReason')})")

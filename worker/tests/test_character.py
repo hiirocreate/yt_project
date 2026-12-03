@@ -151,3 +151,31 @@ def test_variant_model_is_configurable():
             return {"candidates": [{"content": {"parts": [{"inlineData": {"data": base64.b64encode(buf.getvalue()).decode()}}]}}]}
     out = vision.edit_one("k", "gemini-3.1-flash-image", Image.new("RGBA", (64, 64)), "笑顔", H())
     assert out is not None and "models/gemini-3.1-flash-image:generateContent" in seen[0]
+
+def test_models_are_discovered_and_image_model_falls_back():
+    from factory.character import vision
+    from PIL import Image
+    import base64, io
+    vision._MODELS.clear()
+    buf = io.BytesIO(); Image.new("RGBA", (32, 32), (0, 255, 0, 255)).save(buf, "PNG"); png = base64.b64encode(buf.getvalue()).decode()
+    class H:
+        calls = []
+        def json(self, m, u, **kw):
+            H.calls.append(u)
+            if u.endswith("/models"): return {"models": [{"name": f"models/{n}", "supportedGenerationMethods": ["generateContent"]} for n in ("gemini-3.1-flash-image", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-embedding-2", "gemini-3.6-flash-tts")]}
+            if "gemini-2.5-flash-image" in u: raise Exception('gemini-image 404: {"message": "This model is no longer available to new users"}')
+            return {"candidates": [{"content": {"parts": [{"inlineData": {"data": png}}]}}]}
+    assert vision.vision_candidates(["k"], [], H())[:2] == ["gemini-3.6-flash", "gemini-3.5-flash-lite"]
+    class DB:
+        def __init__(self): self.rows = []
+        def one(self, *a, **k): return {"category": "regen"}
+        def q(self, *a, **k): return []
+        def setting(self, k): return {"total": 20}
+        def insert(self, t, row): self.rows.append(row); return row
+    import factory.budget as B
+    orig = (B.reserve, B.commit, B.log_usage); B.reserve = lambda *a, **k: ("2026-12", "regen"); B.commit = lambda *a, **k: None; B.log_usage = lambda *a, **k: None
+    try:
+        cfg = {"model": "gemini-2.5-flash-image"}; logs = []
+        out = vision.make_variants(DB(), "k", Image.new("RGBA", (32, 32)), ["expr_smile"], cfg, H(), log=logs.append, sleep=lambda s: None)
+    finally: B.reserve, B.commit, B.log_usage = orig
+    assert "expr_smile" in out and cfg["used_model"] == "gemini-3.1-flash-image" and any("切り替え" in l for l in logs)

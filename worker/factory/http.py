@@ -22,7 +22,7 @@ class Http:
             if r.status_code in (401, 403) and service in ("drive", "youtube", "tiktok") and "quota" not in r.text.lower() and "rate" not in r.text.lower():
                 raise AuthExpired(service)
             if r.status_code == 429 or r.status_code >= 500:
-                last = f"{r.status_code}"; self.sleep(min(2 ** i * 2, 30)); continue
+                last = f"{r.status_code}: {redact(r.text[:240])}"; self.sleep(min(2 ** i * 2, 30)); continue
             raise PermanentError(f"{service} {r.status_code}: {redact(r.text[:300])}")
         raise RateLimited(f"{service} unavailable after retries: {last}")
 
