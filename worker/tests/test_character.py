@@ -139,3 +139,15 @@ def test_pose_variants_accept_arm_changes_but_reject_moved_face():
     bad = base.copy(); ImageDraw.Draw(bad).ellipse([0, 0, W, H * 0.5], fill=(30, 160, 60, 255))                         # 顔が変わってしまった
     m, files, rep = M.build(base, {"pose_point": ok, "pose_joy": bad})
     assert "point" in m["poses"] and "joy" not in m["poses"] and "pose_joy" in rep.get("skipped", [])
+
+def test_variant_model_is_configurable():
+    from factory.character import vision
+    from PIL import Image
+    seen = []
+    class H:
+        def json(self, m, u, **kw):
+            seen.append(u); import base64, io
+            buf = io.BytesIO(); Image.new("RGBA", (64, 64), (255, 0, 0, 255)).save(buf, "PNG")
+            return {"candidates": [{"content": {"parts": [{"inlineData": {"data": base64.b64encode(buf.getvalue()).decode()}}]}}]}
+    out = vision.edit_one("k", "gemini-3.1-flash-image", Image.new("RGBA", (64, 64)), "笑顔", H())
+    assert out is not None and "models/gemini-3.1-flash-image:generateContent" in seen[0]

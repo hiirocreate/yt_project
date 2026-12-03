@@ -76,6 +76,10 @@ def h_character_model(ctx, job: dict) -> dict:
         else: notes.append("AIによる顔の位置の特定に失敗したため、推定位置を使いました: " + " / ".join(errs[:3]))
         print("face detect:", "ok" if lm else errs)
     # ② 差分が足りなければ、基本イラスト1枚から画像編集AIで自動生成(有料キー・AI予算の再生成枠を使用)。生成した差分は原本として保存し、次回は再利用
+    if opts.get("regen_variants"):                   # モデル変更などでAI差分を作り直す: 前回AIで作った差分は使わない(Driveのファイルは残る)
+        old = [a for a in originals if a.get("source") == "inpainted"]
+        for a in old: variants.pop(a["label"], None)
+        if old: db.q("delete from character_assets where id = any(%s)", [[a["id"] for a in old]]); originals = [a for a in originals if a.get("source") != "inpainted"]; notes.append(f"前回AIで作った差分{len(old)}枚を作り直します")
     ikey = ctx.env.gemini_paid_key or ctx.env.gemini_key            # 請求設定済みのプロジェクトのキーで画像編集AIを使う
     if aic.get("auto_variants", True) and ikey and opts.get("auto_variants", True):
         missing = [lb for lb in vision.VARIANTS if lb not in variants]
@@ -85,7 +89,7 @@ def h_character_model(ctx, job: dict) -> dict:
                 f = work / f"ai_{lb}.png"; im.save(f); up = ctx.drive.upload(f, fo0["Original"], f"ai_{lb}.png", "image/png")
                 db.insert("character_assets", {"character_id": ch["id"], "kind": "variant", "name": f"ai_{lb}.png", "label": lb, "drive_file_id": up["id"], "sha256": up["sha256"], "width": im.width, "height": im.height, "source": "inpainted", "meta": {"generator": aic.get("model")}})
                 variants[lb] = im
-            if gen: notes.append(f"差分{len(gen)}枚をAIで自動生成しました")
+            if gen: notes.append(f"差分{len(gen)}枚をAIで自動生成しました（モデル: {aic.get('model')}）")
     elif not ikey: notes.append("差分の自動生成にはGeminiのキー(請求設定済みのもの)が必要です。口と瞬きは元の絵から自動で作りました")
     opts["ai_labels"] = sorted({a["label"] for a in originals if a.get("source") == "inpainted" and a.get("label")} | set(locals().get("gen", {}) or {}))
     try: model, files, report = M.build(base_img, variants, opts=opts)
