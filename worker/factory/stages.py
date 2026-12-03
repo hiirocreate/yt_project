@@ -184,8 +184,21 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
     from . import reading
     dictionary = {**reading.llm_readings(ctx.llm, narr), **dictionary}            # 難読語・同形異音語の読み(LLM) < 登録辞書(優先)
     cast = cast_of(db, p); sc_script = _latest_script(db, pid)["scenes"] or []
-    dialogue = len(cast) >= 2 and all(isinstance(x.get("lines"), list) and x["lines"] for x in sc_script) and len(sc_script) == len(scenes)
-    if dialogue:      # 掛け合い: セリフごとに話者(キャラ)の声で合成
+    thread = bool(sc_script) and any((x.get("on_screen") or {}).get("post") for x in sc_script) and all((x.get("on_screen") or {}).get("post") or "chara_view" in (x.get("on_screen") or {}) for x in sc_script) and len(sc_script) == len(scenes)
+    dialogue = not thread and len(cast) >= 2 and all(isinstance(x.get("lines"), list) and x["lines"] for x in sc_script) and len(sc_script) == len(scenes)
+    chars: dict = {}
+    if thread:        # まとめ風: レスごとに声を変える(イッチは固定の声、他の住人は投稿者ごとに声を割り当て)
+        st = g.get("style") or {}; pool = [int(x) for x in (st.get("thread_voices") or [vset.get("speaker", 3), 2, 8, 10, 13, 14, 16, 11]) if str(x).lstrip("-").isdigit()]
+        chars = {f"char_{m['role']}": m for m in cast} if cast else ({"char_A": {"role": "A", "name": chrow["name"], "row": chrow}} if chrow else {})
+        posters = list(dict.fromkeys(x["lines"][0]["speaker"] for x in sc_script if x["lines"][0]["speaker"] not in chars)); others = [p_ for p_ in posters if p_ != "イッチ"]
+        vmap = {"イッチ": pool[0]} | {p_: pool[1 + i % max(len(pool) - 1, 1)] if len(pool) > 1 else pool[0] for i, p_ in enumerate(others)}
+        speed = float(st.get("thread_speed", 1.15))
+        def voice_for(sp):
+            if sp in chars: return {**g["voice"], **{k: v for k, v in (chars[sp]["row"].get("voice") or {}).items() if k != "credit"}, "pause": 0.25}      # キャラは自分の声
+            return {**vset, "speaker": vmap.get(sp, pool[0]), "speed": speed, "pause": 0.22}
+        items = [{"text": x["lines"][0]["text"], "speaker": x["lines"][0]["speaker"], "voice": voice_for(x["lines"][0]["speaker"])} for x in sc_script]
+        res = build_dialogue(ctx.voicevox, items, wav, dictionary); counts = [1] * len(scenes)
+    elif dialogue:    # 掛け合い: セリフごとに話者(キャラ)の声で合成
         voices = {m["role"]: {**g["voice"], **{k: v for k, v in (m["row"]["voice"] or {}).items() if k != "credit"}} for m in cast}
         items = [{"text": l["text"], "speaker": l["speaker"], "voice": voices.get(l["speaker"], vset)} for x in sc_script for l in x["lines"]]
         res = build_dialogue(ctx.voicevox, items, wav, dictionary); counts = [len(x["lines"]) for x in sc_script]
@@ -195,7 +208,7 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
     sents = res["sentences"]; k = 0; durs = []; t0 = 0.0
     for i, s in enumerate(scenes):
         n = counts[i]; grp = sents[k:k + n]; k += n
-        end = (sents[k]["start"] if k < len(sents) else res["duration"]) if grp else t0; durs.append(round(max(end - t0, 1.2), 3)); t0 = end
+        end = (sents[k]["start"] if k < len(sents) else res["duration"]) if grp else t0; durs.append(round(max(end - t0, 0.5 if thread else 1.2), 3)); t0 = end
     asr_res = None
     if ctx.asr:
         try:
@@ -206,12 +219,14 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
         except HoldForReview: raise
         except Exception as e: asr_res = None
     emphasis = [e for s in (_latest_script(db, pid)["scenes"]) for e in (s.get("emphasis") or [])]
-    screens = subtitles.timeline(sents)
+    # まとめ風: レス本文はカードに出すので字幕は出さない。キャラの掛け合いだけ字幕(話者名つき)
+    screens = subtitles.timeline([x for x in sents if str(x.get("speaker", "")).startswith("char_")]) if thread else subtitles.timeline(sents)
     ass_text = subtitles.to_ass(screens, (g.get("subtitle") or {}).get("preset", "pop"), emphasis, highlight=(g.get("subtitle") or {}).get("highlight"), size=(g.get("subtitle") or {}).get("size"),
                                 accent=(g.get("style") or {}).get("accent"), mode=(g.get("subtitle") or {}).get("mode", "mix"),
-                                speakers={m["role"]: m["name"] for m in cast} if dialogue else None, center_free=not p["character_id"])
+                                speakers=({k: m["name"] for k, m in chars.items()} if thread else {m["role"]: m["name"] for m in cast} if dialogue else None),
+                                center_free=not p["character_id"])
     ass = work / "subtitles.ass"; ass.write_text(ass_text, encoding="utf-8")
-    meta = {"scene_durs": durs, "duration": res["duration"], "asr": asr_res, "voice": vset, "sentences": sents, "mouth_events": res.get("mouth_events", []), "mouth_events_by": res.get("mouth_events_by") if dialogue else None, "dialogue": dialogue, "sfx_cues": subtitles.sfx_cues(screens, emphasis)}
+    meta = {"scene_durs": durs, "duration": res["duration"], "asr": asr_res, "voice": vset, "sentences": sents, "mouth_events": res.get("mouth_events", []), "mouth_events_by": res.get("mouth_events_by") if (dialogue or thread) else None, "dialogue": dialogue, "thread": thread, "thread_chars": sorted(chars) if thread else [], "sfx_cues": subtitles.sfx_cues(screens, emphasis)}
     wu = ctx.drive.upload(wav, folders["Audio"], "narration.wav", "audio/wav"); au = ctx.drive.upload(ass, folders["Subtitles"], "subtitles.ass", "text/plain")
     db.q("delete from generated_files where project_id=%s and kind in ('narration','subtitles')", [pid])
     db.insert("generated_files", {"project_id": pid, "kind": "narration", "name": "narration.wav", "drive_file_id": wu["id"], "sha256": wu["sha256"], "size_bytes": wu["size"], "meta": meta})
@@ -292,18 +307,25 @@ def _speaker_wav(wav: Path, intervals: list[tuple[float, float]], dest: Path) ->
     with _w.open(str(dest), "wb") as w: w.setparams(prm); w.writeframes(a.tobytes())
     return dest
 
-def _dialogue_overlay(ctx: Ctx, p: dict, cast: list[dict], scenes: list[dict], durs: list[float], nar_meta: dict, wav: Path, cards: list[Path | None]):
+def _thread_cast(ctx: Ctx, p: dict) -> list[dict]:
+    cast = cast_of(ctx.db, p)
+    if cast: return cast
+    if p["character_id"]: c = ctx.db.get("characters", p["character_id"]); return [{"id": str(c["id"]), "version_id": str(p["character_version_id"]), "role": "A", "name": c["name"], "row": c}]
+    return []
+
+def _dialogue_overlay(ctx: Ctx, p: dict, cast: list[dict], scenes: list[dict], durs: list[float], nar_meta: dict, wav: Path, cards: list[Path | None], prefix: str = ""):
     """掛け合い: Aを左・Bを右に固定配置し、各自の声に合わせて口パク。QCに通らないキャラは静止画→非表示へ縮退(動画は止めない)。"""
     from .character.track import MultiTrack
     sents = nar_meta.get("sentences") or []; by = nar_meta.get("mouth_events_by") or {}; script = _latest_script(ctx.db, str(p["id"]))["scenes"]
     speaking = [(s["start"], s["start"] + s["dur"], s.get("speaker")) for s in sents if s.get("speaker")]
     tracks, info = [], {}
     for i, m in enumerate(cast[:2]):
-        role = m["role"]; layout = "duo_left" if i == 0 else "duo_right"
-        mscenes = []
-        for k, s in enumerate(scenes):         # そのキャラの最初のセリフの表情を場面の表情にする
+        role = prefix + m["role"]; layout = "duo_right" if len(cast) == 1 else "duo_left" if i == 0 else "duo_right"
+        mscenes = []; held = "neutral"
+        for k, s in enumerate(scenes):         # そのキャラの最初のセリフの表情を場面の表情にする(話していない場面は直前の表情を保つ=表情がちらつかない)
             mine = [l for l in (script[k].get("lines") or []) if l.get("speaker") == role] if k < len(script) else []
-            mscenes.append({**s, "emotion": (mine[0].get("emotion") if mine else "neutral") or "neutral", "gesture": "explain" if mine else "idle"})
+            if mine: held = mine[0].get("emotion") or held
+            mscenes.append({**s, "emotion": held, "gesture": "explain" if mine else "idle", "char_visible": s.get("char_visible", True) is not False})
         sw = _speaker_wav(wav, [(a, b) for a, b, r in speaking if r == role], wav.with_name(f"narration_{role}.wav"))
         notes = []
         for lv in ("full", "static"):
@@ -338,16 +360,31 @@ def h_render(ctx: Ctx, job: dict) -> dict:
     scenes = sorted(db.where("video_scenes", project_id=pid), key=lambda r: r["idx"]); nar = _file(db, pid, "narration"); ass = _file(db, pid, "subtitles"); durs = nar["meta"]["scene_durs"]
     ctx.drive.download(nar["drive_file_id"], work / "narration.wav"); ctx.drive.download(ass["drive_file_id"], work / "subtitles.ass")
     style = {**(g.get("style") or {})}; xf = 0.3; clips = []; has_char = bool(p["character_id"])
+    thread = bool(nar["meta"].get("thread")); posts = [s_["on_screen"].get("post") for s_ in scenes] if thread else []
+    if thread:                                    # まとめ風: ビューごとにレスを積み上げるカードを事前に作る(背景は全シーン共通・切り替えは短く)
+        xf = 0.08; title = (scenes[0]["on_screen"].get("thread_title") or p["title"] or "")
+        view_of = lambda s_: s_["on_screen"].get("view", s_["on_screen"].get("chara_view", 0))
+        for i, s_ in enumerate(scenes):
+            vposts = [x["on_screen"]["post"] for x in scenes if x["on_screen"].get("post") and view_of(x) == view_of(s_)]
+            if s_["on_screen"].get("post"):          # そのビューの、このレスまで(新しいビューで画面をリセット)
+                k_ = next(j for j, x in enumerate(vposts) if x is s_["on_screen"]["post"] or x == s_["on_screen"]["post"]); upto = vposts[:k_ + 1]; st = cards.thread_pages(upto)[-1]
+                cards.thread_card(upto, len(upto) - 1, st, title, style, work / f"card{s_['idx']}.png")
+            else:                                    # キャラの掛け合い中: そのビューのレスを薄く残す
+                st = cards.thread_pages(vposts)[-1] if vposts else 0
+                cards.thread_card(vposts, len(vposts) - 1, st, title, style, work / f"card{s_['idx']}.png", dim=True) if vposts else None
     for s, d in zip(scenes, durs):
         kind, path = ("video", ctx.drive.download(s["drive_file_id"], work / f"in_{s['idx']}.mp4")) if s["drive_file_id"] else ("motion", None)
-        clips.append(render.scene_clip({"idx": s["idx"], "dur": d, "kind": kind, "path": path, "on_screen": s["on_screen"]}, work / f"clip_{s['idx']}.mp4", work, style, xf if s["idx"] < len(scenes) - 1 else 0, hook=(s["idx"] == 0),
+        clips.append(render.scene_clip({"idx": s["idx"], "dur": d, "kind": kind, "path": path, "on_screen": s["on_screen"],
+                                        **({"card_path": work / f"card{s['idx']}.png", "card_anim": "none", "bg_seed": 0} if thread else {})}, work / f"clip_{s['idx']}.mp4", work, style, xf if s["idx"] < len(scenes) - 1 else 0, hook=(s["idx"] == 0),
                                        card_y=(0.07 if has_char else None)))      # キャラがいる動画は図解を上部に寄せる
-    overlay, char_info = _character_overlay(ctx, p, [dict(s) for s in scenes], durs, nar["meta"], work / "narration.wav", [work / f"card{s['idx']}.png" for s in scenes])
+    if thread and nar["meta"].get("thread_chars"):          # まとめ風+キャラ: 掛け合いの場面だけキャラが登場
+        tc = _thread_cast(ctx, p); overlay, char_info = _dialogue_overlay(ctx, p, tc, [dict(s) for s in scenes], durs, nar["meta"], work / "narration.wav", [None] * len(scenes), prefix="char_") if tc else (None, {})
+    else: overlay, char_info = (None, {}) if thread else _character_overlay(ctx, p, [dict(s) for s in scenes], durs, nar["meta"], work / "narration.wav", [work / f"card{s['idx']}.png" for s in scenes])
     mood = (g.get("bgm") or {}).get("mood") or "calm"; bgm_path = _bgm(ctx, g, mood, work); sfx_path = _sfx(ctx, work)
     tpl = g.get("template") if g.get("template") in ("calm", "punchy", "standard") else ("calm" if mood == "calm" else "punchy" if mood in ("upbeat", "tense") else "standard")       # ジャンルのテンプレート優先
-    tr = render.pick_transitions(len(clips), int(uuid.UUID(pid).int % 10_000), tpl)
+    tr = ["fade"] * (len(clips) - 1) if thread else render.pick_transitions(len(clips), int(uuid.UUID(pid).int % 10_000), tpl)
     script_scenes = sc.get("scenes") or []
-    sfx_scenes = [{"on_screen": s["on_screen"], "sfx": (script_scenes[i] if i < len(script_scenes) else {}).get("sfx")} for i, s in enumerate(scenes)]
+    sfx_scenes = [{"on_screen": s["on_screen"], "sfx": (script_scenes[i] if i < len(script_scenes) else {}).get("sfx") if (i or not thread) else None} for i, s in enumerate(scenes)]
     sfx_events = _sfx_events(db.setting("video").get("sfx_level", "normal"), durs, sfx_scenes, nar["meta"].get("sfx_cues") or {}, sfx_path, work,
                              library=_usable_assets(db, ["sfx"], g["slug"], ctx.now()), fetch=lambda a, dest: ctx.drive.download(a["drive_file_id"], dest))
     ver = int(p["version"]); out = work / f"{pid}_v{ver}.mp4"
@@ -371,7 +408,7 @@ def h_qc(ctx: Ctx, job: dict) -> dict:
         ok, why = licensing.usable(r, ctx.now())
         if not ok: probs.append(f"{r['name']}: {why}")
     for r in db.q("select a.name from asset_usages u join assets a on a.id=u.asset_id left join asset_licenses l on l.asset_id=a.id where u.project_id=%s and l.id is null", [pid]): probs.append(f"{r['name']}: ライセンス未登録")
-    rep = qcmod.run_checks(video, db.setting("quality"), {"min_sec": vc["min_sec"], "max_sec": vc["max_sec"], "narration_sec": nar["meta"]["duration"], "ass_path": str(work / "s.ass"), "license_problems": probs, "asr": nar["meta"].get("asr")})
+    rep = qcmod.run_checks(video, db.setting("quality"), {"min_sec": vc["min_sec"], "max_sec": vc["max_sec"], "narration_sec": nar["meta"]["duration"], "ass_path": str(work / "s.ass"), "no_subtitles": bool(nar["meta"].get("thread")), "license_problems": probs, "asr": nar["meta"].get("asr")})
     fin = _file(db, pid, "final"); ci = (fin["meta"] or {}).get("character") or {}
     for c in (ci.get("report") or {}).get("checks", []): rep["checks"].append({**c, "name": f"キャラ: {c['name']}"})
     if ci.get("level") == "static" and (ci.get("notes") or []): rep["checks"].append({"name": "キャラ: 静止画に縮退", "passed": True, "severity": "warning", "detail": "; ".join(ci["notes"])})

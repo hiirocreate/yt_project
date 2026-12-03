@@ -37,7 +37,8 @@ def run_checks(video: Path, cfg: dict, expect: dict) -> dict:
     add("音量(LUFS)", lufs is not None and cfg["min_lufs"] <= lufs <= cfg["max_lufs"], f"{lufs}")
     if a and expect.get("narration_sec"): add("映像と音声の同期", abs(float(a.get("duration") or dur) - dur) < 0.35 and abs(dur - expect["narration_sec"]) < 2.5, f"video={dur:.1f}s narration={expect['narration_sec']:.1f}s")
     ass = Path(expect["ass_path"]) if expect.get("ass_path") else None
-    if ass and ass.exists():
+    if expect.get("no_subtitles"): add("字幕の欠落", True, "まとめ形式(本文はレスのカードで表示)")
+    elif ass and ass.exists():
         ends = re.findall(r"Dialogue: 0,[\d:.]+,(\d+):(\d+):([\d.]+),", ass.read_text()); last = max((int(h) * 3600 + int(m) * 60 + float(s) for h, m, s in ends), default=0)
         add("字幕の欠落", len(ends) >= 5 and last >= 0.8 * (expect.get("narration_sec") or dur), f"{len(ends)}行 / 最終{last:.1f}秒")
     else: add("字幕の欠落", False, "字幕ファイルがありません")

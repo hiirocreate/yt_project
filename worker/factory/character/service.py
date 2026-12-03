@@ -158,7 +158,7 @@ def prepare_member(ctx, char_id: str, ver_id: str, seed: int, scenes: list[dict]
     total = sum(durs)
     if not events: events = lipsync.amplitude_events(wav)               # 音素情報が無ければ、この話者の声だけの音量から口パク
     mw = lipsync.weights(events, fps, total)
-    sc = [{**s, "char_layout": layout, "char_visible": True} for s in scenes]; cb = [card_bbox(c) for c in cards]
+    sc = [{**s, "char_layout": layout, "char_visible": s.get("char_visible", True) is not False} for s in scenes]; cb = [card_bbox(c) for c in cards]
     tl = T.build_timeline(sc, durs, layout, tuple(model["canvas"]), cb)
     tr = T.Track(puppet, tl, mw, fps, total, seed=seed); tr.cards = cb
     from .qc import check_track

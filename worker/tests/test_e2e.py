@@ -24,6 +24,12 @@ class FakeLLM:
         if "企画案" in prompt:
             return {"topics": [{"title": "富士山の標高の秘密", "angle": "測量の歴史から見る", "keywords": ["富士山", "標高"], "theme": "地理", "interest": 8, "search_demand": 8, "originality": 7, "feasibility": 9},
                                {"title": "日本の湖の深さ", "angle": "意外な1位", "keywords": ["湖", "深さ"], "theme": "地理", "interest": 6, "search_demand": 6, "originality": 6, "feasibility": 8}]}, {"provider": "fake"}
+        if "まとめ動画" in prompt:                         # 2chまとめ風(スレッド形式・ビューごとに小オチ、最後に大オチ)
+            sec = int(re.search(r"目標尺(\d+)秒", prompt).group(1)); want = int(sec * 7.2); n = 12; per = max(want // n, 6)
+            base = "富士山は日本一高い山らしいで。測量の歴史もおもろいんやな。"; chars = "【キャラクター】" in prompt
+            posts = [{"no": i + 1, "poster": "イッチ" if i % 4 == 0 else "ABCD"[i % 4], "text": (base * 3)[i % 7: i % 7 + per].rstrip("、"), "style": "normal", "reply_to": [i] if i else []} for i in range(n)]
+            views = [{"posts": posts[i:i + 4], **({"chara": [{"speaker": "A", "text": "これは草", "emotion": "smile"}, {"speaker": "B", "text": "ほんまかいな", "emotion": "surprise"}]} if chars else {})} for i in range(0, n, 4)]
+            return {"title": "【驚愕】富士山の高さの秘密", "thread_title": "富士山って実は3776mなんやな", "hook": "", "views": views, "caption": "まとめ", "hashtags": ["#2ch"], "facts": [], "bgm_mood": "upbeat"}, {"provider": "fake"}
         if "台本を日本語で作って" in prompt:
             sec = int(re.search(r"目標尺(\d+)秒", prompt).group(1)); want = int(sec * 6.6); per = max(want // 6, 8)
             scenes = []
@@ -198,3 +204,18 @@ def test_free_asset_collection_cc0_only(ctx):
     rows = ctx.db.q("select a.name, a.kind, a.mood, a.source_url, l.commercial_ok from assets a join asset_licenses l on l.asset_id=a.id where a.source='freesound'")
     assert all(r["commercial_ok"] for r in rows) and not any(r["source_url"].endswith("/s/9/") for r in rows) and {r["mood"] for r in rows if r["kind"] == "bgm"} == {"calm", "upbeat", "tense", "cinematic"}
     assert collect(ctx, Freesound("k", H()), per_sfx=1, per_bgm=1) == {"sfx": 0, "bgm": 0}          # 2回目は不足分なし
+
+
+def test_thread_format_matome_video(ctx, tmp_path):
+    """2chまとめ風: スレッド形式の台本 → レスごとに声を変えて読み上げ、カードで積み上げ表示(字幕なし)。"""
+    db = ctx.db; seen = []; orig = ctx.voicevox.synth
+    def synth(text, v): seen.append(v.get("speaker")); return orig(text, v)
+    ctx.voicevox.synth = synth
+    g = db.where("genres", slug="genre-a")[0]; db.update("genres", g["id"], {"style": {**(g.get("style") or {}), "format": "thread", "thread_voices": [3, 2, 8]}})
+    ctx.drive.init_tree(["02_Genre_A"]); stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx)
+    assert db.q("select kind,status,error from video_jobs where status in ('FAILED','HOLD')") == [], db.q("select message, detail from error_logs")
+    p = db.where("video_projects")[0]; assert p["status"] == "published"
+    sc = sorted(db.where("video_scenes", project_id=p["id"]), key=lambda r: r["idx"]); assert len(sc) == 12 and all(x["on_screen"].get("post") for x in sc)
+    oc = [x["on_screen"]["post"]["ochi"] for x in sc]; assert oc[3] == oc[7] == "small" and oc[11] == "big" and oc.count("none") == 9           # 各ビューの最後=小オチ、最後=大オチ
+    nar = db.one("select meta from generated_files where project_id=%s and kind='narration'", [p["id"]])["meta"]; assert nar["thread"] and {3, 2, 8} <= set(seen)
+    ass = Path(ctx.drive.ids[db.one("select drive_file_id from generated_files where project_id=%s and kind='subtitles'", [p["id"]])["drive_file_id"]]).read_text(); assert "Dialogue:" not in ass

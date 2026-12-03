@@ -131,3 +131,61 @@ def thumbnail(frame: Path, title: str, style: dict, dest: Path) -> Path:
     acc = hex_rgb(style.get("accent", "#ffcc33"))
     for i, l in enumerate(lines[:4]): telop(d, (80, y + i * 150), l, f, (acc if i == 0 else (255, 255, 255)) + (255,), (16, 16, 20, 255), ring_w=12, inner_w=0)
     Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB").save(dest, quality=92); return dest
+
+
+# ---------------------------------------------------------------- 2chまとめ風(スレッド形式)
+THREAD_TOP, THREAD_BOTTOM = 300, 1480          # レスを並べる範囲(下はShorts/TikTokのUIを避ける)
+_POST_STYLE = {"normal": ((30, 30, 36), 1.0), "big": ((30, 30, 36), 1.45), "red": ((214, 30, 40), 1.25), "blue": ((30, 90, 210), 1.15)}
+
+def _plain(size: int) -> ImageFont.FreeTypeFont:
+    for f in _FONTS:                                    # 掲示板らしい素朴なゴシック(Noto Sans CJK)
+        if os.path.exists(f): return ImageFont.truetype(f, size, index=0)
+    return font(size)
+
+def _post_layout(d: ImageDraw.ImageDraw, post: dict, width: int) -> tuple[list[str], ImageFont.FreeTypeFont, int]:
+    col, k = _POST_STYLE.get(post.get("style") or "normal", _POST_STYLE["normal"]); bf = _plain(int(50 * k))
+    body = ("".join(f">>{r} " for r in post.get("reply_to") or []) + "\n" if post.get("reply_to") else "") + post["text"]
+    lines = [l2 for para in body.split("\n") for l2 in (wrap_phrases(d, para, bf, width) or [""])]
+    return lines, bf, 64 + int(bf.size * 1.32) * len(lines) + 30
+
+def wrap_phrases(d: ImageDraw.ImageDraw, text: str, f, max_w: int) -> list[str]:
+    """文節単位で折り返す(数字や語の途中で切らない)。1文節が長すぎる時だけ文字単位。"""
+    from .subtitles import phrases
+    out, cur = [], ""
+    for ph in phrases(text) or [text]:
+        if d.textlength(cur + ph, font=f) <= max_w: cur += ph; continue
+        if cur: out.append(cur); cur = ""
+        if d.textlength(ph, font=f) <= max_w: cur = ph
+        else: parts = wrap(d, ph, f, max_w); out += parts[:-1]; cur = parts[-1] if parts else ""
+    return out + ([cur] if cur else [])
+
+def thread_pages(posts: list[dict]) -> list[int]:
+    """各レスの画面に表示する最初のレス(インデックス)。最新のレスを一番下に置き、収まる範囲で直前のレスを上に並べる(タイムラインのように流れる)。"""
+    d = ImageDraw.Draw(Image.new("RGBA", (10, 10))); hs = [_post_layout(d, p, W - 220)[2] + 22 for p in posts]; starts = []
+    for i in range(len(posts)):
+        j, used = i, hs[i]
+        while j > 0 and used + hs[j - 1] <= THREAD_BOTTOM - THREAD_TOP: j -= 1; used += hs[j]
+        starts.append(j)
+    return starts
+
+def thread_card(posts: list[dict], idx: int, start: int, thread_title: str, style: dict, dest: Path, date0=None, dim: bool = False) -> Path:
+    """スレタイ(上部)+ページ内のレスを上から順に。最新のレスは枠を強調、古いレスは少し薄く。"""
+    import datetime as _dt
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0)); d = ImageDraw.Draw(img); acc = hex_rgb(style.get("accent", "#ffcc33"))
+    d.rectangle([0, 110, W, 270], fill=(18, 18, 24, 225)); d.rectangle([0, 266, W, 274], fill=acc + (255,))
+    tl, tf = fit_lines(d, thread_title, 64, W - 120, max_lines=2, min_size=40)
+    for i, l in enumerate(tl): d.text((W / 2, 190 - (len(tl) - 1) * tf.size * 0.6 + i * tf.size * 1.2), l, font=tf, fill=(255, 255, 255, 255), anchor="mm")
+    date0 = date0 or _dt.datetime(2026, 12, 3, 21, 4, 12); wd = "月火水木金土日"; y = THREAD_TOP
+    for j in range(start, idx + 1):
+        p = posts[j]; lines, bf, h = _post_layout(d, p, W - 220); newest = j == idx and not dim
+        box = Image.new("RGBA", (W - 120, h), (0, 0, 0, 0)); bd = ImageDraw.Draw(box)
+        bd.rounded_rectangle([0, 0, W - 121, h - 1], radius=22, fill=(255, 255, 255, 246 if newest else 225), outline=acc + (255,) if newest else (210, 210, 215, 255), width=6 if newest else 2)
+        t = date0 + _dt.timedelta(seconds=37 * j + (j * j) % 23); hf = _plain(30)
+        head = f"{p['no']} ： {p['name']} ： {t:%Y/%m/%d}({wd[t.weekday()]}) {t:%H:%M:%S}.{(j * 37) % 100:02d}  ID:{p['id']}"
+        bd.text((26, 18), head, font=hf, fill=(17, 119, 67, 255) if not p.get("op") else (200, 40, 40, 255))
+        col = _POST_STYLE.get(p.get("style") or "normal", _POST_STYLE["normal"])[0]
+        for i, l in enumerate(lines):
+            bd.text((40, 64 + i * int(bf.size * 1.32)), l, font=bf, fill=((30, 90, 210) if l.startswith(">>") else col) + (255,))
+        if not newest: box.putalpha(box.getchannel("A").point(lambda v: int(v * (0.55 if dim else 0.9))))
+        img.alpha_composite(box, (60, y)); y += h + 22
+    dest.parent.mkdir(parents=True, exist_ok=True); img.save(dest); return dest

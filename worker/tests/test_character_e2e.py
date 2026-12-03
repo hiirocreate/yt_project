@@ -112,3 +112,20 @@ def test_dialogue_two_characters_with_two_voices(ctx, tmp_path):
     assert "ずんだ" in ass and "めたん" in ass                           # 話者名タグ
     info = db.one("select meta from generated_files where project_id=%s and kind='final'", [p["id"]])["meta"]["character"]
     assert info["level"] == "dialogue" and all(info["dialogue"][r]["level"] != "none" for r in ("A", "B")), info
+
+def test_thread_with_characters_banter_after_each_view(ctx, tmp_path):
+    """まとめ風+キャラ2体: 各ビューの小オチの後にキャラの掛け合い、最後の大オチの後にリアクション。キャラは掛け合いの場面だけ登場し、字幕もその部分だけ。"""
+    db = ctx.db
+    for i, code in enumerate(("Character_001", "Character_002")):
+        c, v = register(ctx, tmp_path, code=code); db.update("characters", c["id"], {"name": ["ずんだ", "めたん"][i], "voice": {"speaker": [3, 2][i], "speed": 1.0}})
+        db.enqueue("character_model", None, {"character_id": str(c["id"]), "version_id": str(v["id"])}, idem=f"cm{i}", max_attempts=2); drain(ctx); approve(db, c, db.get("character_versions", v["id"]))
+    g = db.where("genres", slug="genre-a")[0]; db.update("genres", g["id"], {"style": {**(g.get("style") or {}), "format": "thread", "thread_voices": [8, 10, 13]}})
+    ctx.drive.init_tree(["02_Genre_A"]); stages.plan_daily(db, T0); drain(ctx)
+    assert db.q("select kind,status,error from video_jobs where status in ('FAILED','HOLD')") == [], db.q("select message, detail from error_logs")
+    p = db.where("video_projects")[0]; sc = sorted(db.where("video_scenes", project_id=p["id"]), key=lambda r: r["idx"])
+    kinds = ["post" if x["on_screen"].get("post") else "chara" for x in sc]
+    assert kinds == (["post"] * 4 + ["chara"] * 2) * 3 and [x["char_visible"] for x in sc] == [k == "chara" for k in kinds]
+    ass = Path(ctx.drive.ids[db.one("select drive_file_id from generated_files where project_id=%s and kind='subtitles'", [p["id"]])["drive_file_id"]]).read_text()
+    assert ass.count("これは草") >= 3 and "ずんだ" in ass and "富士山は日本一" not in ass         # 字幕はキャラの掛け合いだけ
+    info = db.one("select meta from generated_files where project_id=%s and kind='final'", [p["id"]])["meta"]["character"]
+    assert info["level"] == "dialogue" and all(v_["level"] != "none" for v_ in info["dialogue"].values()), info

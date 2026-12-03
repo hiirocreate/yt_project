@@ -52,13 +52,83 @@ def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, mate
 "caption":"投稿用キャプション","hashtags":["#",""],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
 scenesは6〜10個、ナレーションは自然な話し言葉。sfx(効果音)は場面の感情に本当に合う時だけ付け、半分以上のシーンは none にする(鳴らしすぎない)。on_screenの数値は資料にあるものだけ。AI映像(type=ai)は最も重要な1〜2シーンのみ。"""
 
+THREAD_CHARS_PER_SEC = 7.2      # まとめ動画は少し速めに読む
+
+def build_thread_prompt(topic: dict, genre: dict, target_sec: int, material: str, sources: list[dict], revise: str = "", cast: list[dict] | None = None, relation: dict | None = None) -> str:
+    n = int(target_sec * THREAD_CHARS_PER_SEC); src = "\n".join(f"- {s['title']} {s['url']}" for s in sources) or "（情報源なし）"
+    chara = ""; chara_json = ""
+    if cast:
+        who = " / ".join(f"{m['role']}=「{m['name']}」(口調: {m.get('personality') or '自然な話し言葉'})" for m in cast)
+        r = relation or {}; rel = (f" 関係性: {r['cast_relation']}。" if r.get("cast_relation") else "") + (f" AはBを「{r['cast_call_ab']}」と呼ぶ。" if r.get("cast_call_ab") else "") + (f" BはAを「{r['cast_call_ba']}」と呼ぶ。" if r.get("cast_call_ba") else "")
+        chara = (f"\n【キャラクター】{who}。{rel}このスレを一緒に読んでいる実況役。各ビューの小オチの直後に、キャラの短い掛け合い(chara: 2〜3セリフ、各25字以内)を入れる。"
+                 "最後のビュー(大オチ)の後は、キャラが大きくリアクションする(驚き・爆笑・ツッコミなど。2〜4セリフ)。キャラのセリフはスレの内容への感想・ツッコミで、スレの説明の繰り返しはしない。"
+                 + ("1人だけなので speaker は全部 A。" if len(cast) == 1 else ""))
+        chara_json = ',"chara":[{"speaker":"A|B","text":"","emotion":"neutral|smile|surprise|confused|angry|sad|panic|smug|mock"}]'
+    return f"""2ちゃんねる(5ちゃんねる)の「まとめ動画」風の台本を、日本語で創作してください。実在のスレッドの転載ではなく、この動画のためのオリジナルの架空スレッドです。
+テーマ: {topic['title']} / 切り口: {topic.get('angle','')} / ジャンル: {genre['name']} / 雰囲気: {genre.get('tone') or '軽快で笑える、ときどき鋭いツッコミ'}
+目標尺{target_sec}秒、全レスの本文合計およそ{n}文字(±12%)。{chara}
+構成: スレを3〜6個の「ビュー」(1画面に表示するレスのまとまり。各3〜5レス)に分ける。
+- 各ビューの最後のレスは「小オチ」(そのビューの話の落ち・ひとボケ・意外な一言)。
+- 最後のビューの最後のレスは動画全体の「大オチ」(一番の驚き・笑い・きれいな締め)。
+- 1(イッチ=スレ主)が話題を振り、他の住人が質問・ツッコミ・ボケ・知識で返す。イッチは途中でも登場する。
+口調: 匿名掲示板らしい短い話し言葉(〜やろ、〜で草、ワイ、ガチで、ファッ!? など)。差別・誹謗中傷・下品すぎる表現・実在の個人や団体への攻撃は禁止。
+事実を語るレスは調査資料の範囲だけで書く(数値や固有名詞を創作しない)。不確かな話は「〜らしい」「ソースは?」のように掲示板らしく扱う。
+安価(>>番号)で前のレスに返信してよい。1レスは1〜3文、長くても60字程度。番号(no)はスレ全体の通し番号。
+【調査資料】
+{material or '（資料なし: 一般常識の範囲のみ）'}
+【情報源】
+{src}
+{('【修正指示】' + revise) if revise else ''}
+出力JSON: {{"title":"動画タイトル(【悲報】【朗報】【驚愕】などの隅付き括弧で始める)","thread_title":"スレタイ","hook":"冒頭の一言",
+"views":[{{"posts":[{{"no":1,"poster":"イッチ|A|B|C|D|E|F","text":"本文","style":"normal|big|red|blue","reply_to":[],"ochi":"none|small|big"}}]{chara_json}}}],
+"caption":"投稿用キャプション","hashtags":["#"],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
+style: 小オチ・大オチや驚きのレスは big / red / blue で目立たせる。それ以外は normal。posterは同じ人なら同じ記号。"""
+
+def thread_to_scenes(s: dict, roles: list[str] | None = None) -> list[str]:
+    """スレッド台本 → シーン列。1レス=1シーン、各ビューの後にキャラの掛け合い(1セリフ=1シーン)。
+    各ビューの最後のレスを小オチ、最後のビューの最後を大オチとして扱う(強調表示・効果音)。"""
+    import hashlib
+    views = [v for v in (s.get("views") or []) if isinstance(v, dict) and v.get("posts")]
+    if not views and s.get("posts"):                                   # 旧形式(ビュー分け無し)は4レスずつに分ける
+        ps = s["posts"]; views = [{"posts": ps[i:i + 4]} for i in range(0, len(ps), 4)]
+    posts_total = sum(len([p for p in v["posts"] if isinstance(p, dict) and (p.get("text") or "").strip()]) for v in views)
+    if not 8 <= posts_total <= 32: return [f"レス数が不正({posts_total})"]
+    if not 2 <= len(views) <= 8: return [f"ビュー数が不正({len(views)})"]
+    def pid(poster: str) -> str: return hashlib.md5(f"{s.get('thread_title')}:{poster}".encode()).hexdigest()[:8]
+    scenes, no, errs = [], 0, []
+    for vi, v in enumerate(views):
+        posts = [p for p in v["posts"] if isinstance(p, dict) and (p.get("text") or "").strip()]; last_view = vi == len(views) - 1
+        for pi, p in enumerate(posts):
+            no += 1; poster = str(p.get("poster") or ("イッチ" if no == 1 else "A")); text = p["text"].strip()
+            ochi = "big" if (last_view and pi == len(posts) - 1) else "small" if pi == len(posts) - 1 else "none"
+            style = p.get("style") or "normal"
+            if ochi == "big": style = "big" if style == "normal" else style
+            elif ochi == "small" and style == "normal": style = "red"
+            scenes.append({"narration": text if re.search(r"[。！？!?ｗw草]$", text) else text + "。", "lines": [{"speaker": poster, "text": text, "emotion": "neutral"}],
+                           "on_screen": {"post": {"no": int(p.get("no") or no), "name": "イッチ" if poster == "イッチ" else "名無しさん", "id": pid(poster), "text": text, "style": style,
+                                                  "reply_to": [int(x) for x in (p.get("reply_to") or []) if str(x).isdigit()], "op": poster == "イッチ", "ochi": ochi}, "view": vi,
+                                         "thread_title": s.get("thread_title") or s.get("title")},
+                           "visual": {"type": "motion"}, "importance": 0.4, "emphasis": [], "sfx": "shock" if ochi == "big" else "reveal" if ochi == "small" else "funny", "char_visible": False})
+        if roles:
+            lines = [l for l in (v.get("chara") or []) if isinstance(l, dict) and (l.get("text") or "").strip()]
+            if not lines: errs.append(f"ビュー{vi + 1}のキャラの掛け合い(chara)が無い"); continue
+            for l in lines[:4]:
+                sp = l.get("speaker") if l.get("speaker") in roles else roles[0]; t = l["text"].strip()
+                scenes.append({"narration": t if re.search(r"[。！？!?ｗw草]$", t) else t + "。", "lines": [{"speaker": f"char_{sp}", "text": t, "emotion": l.get("emotion") or ("surprise" if last_view else "smile")}],
+                               "on_screen": {"chara_view": vi, "thread_title": s.get("thread_title") or s.get("title")}, "visual": {"type": "motion"}, "importance": 0.3, "emphasis": [],
+                               "sfx": "none", "char_visible": True, "emotion": l.get("emotion") or ("surprise" if last_view else "smile"), "gesture": "surprise" if last_view else "explain"})
+    s["scenes"] = scenes; s["format"] = "thread"; return errs
+
 def validate(s: dict, target_sec: int) -> list[str]:
     errs = []; sc = s.get("scenes") or []
-    if not 5 <= len(sc) <= 12: errs.append(f"scenes数が不正({len(sc)})")
-    text = "".join(x.get("narration", "") for x in sc); n = len(text); want = target_sec * CHARS_PER_SEC
-    if not 0.8 * want <= n <= 1.2 * want: errs.append(f"文字数が目標外({n}字/目標{int(want)}字)")
+    thread = s.get("format") == "thread"
+    if not (8 <= len(sc) <= 32 if thread else 5 <= len(sc) <= 12): errs.append(f"scenes数が不正({len(sc)})")
+    text = "".join(x.get("narration", "") for x in sc if not thread or (x.get("on_screen") or {}).get("post")); n = len(text)       # まとめ風はレス本文だけで数える
+    want = target_sec * (THREAD_CHARS_PER_SEC if thread else CHARS_PER_SEC)
+    lo, hi = (0.75, 1.3) if thread else (0.8, 1.2)
+    if not lo * want <= n <= hi * want: errs.append(f"文字数が目標外({n}字/目標{int(want)}字)")
     if not s.get("title") or len(s["title"]) > 60: errs.append("タイトルが不正")
-    if not any((x.get("on_screen") or {}).get("headline") for x in sc): errs.append("画面表示が無い")
+    if not thread and not any((x.get("on_screen") or {}).get("headline") for x in sc): errs.append("画面表示が無い")
     if sum(1 for x in sc if (x.get("visual") or {}).get("type") == "ai") > 3: errs.append("AI映像シーンが多すぎる")
     return errs
 
@@ -80,8 +150,11 @@ def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material:
     base_fix = f"前回の制作で次の問題がありました。原因を踏まえて、同じ問題が起きないように書き直してください: {feedback}" if feedback else ""
     revise = base_fix
     for _ in range(tries):
-        s, meta = llm.json(build_prompt(topic, genre, structure, target_sec, material, sources, revise, character, cast, relation), temperature=0.85)
-        errs = normalize_dialogue(s, [m["role"] for m in cast]) if cast else []
+        thread = ((genre.get("style") or {}).get("format") == "thread")
+        prompt = build_thread_prompt(topic, genre, target_sec, material, sources, revise, cast or ([{"role": "A", "name": character["name"], "personality": character.get("personality")}] if character else None), relation) if thread else build_prompt(topic, genre, structure, target_sec, material, sources, revise, character, cast, relation)
+        s, meta = llm.json(prompt, temperature=0.9 if thread else 0.85)
+        roles = [m["role"] for m in cast] if cast else (["A"] if character else None)
+        errs = thread_to_scenes(s, roles) if thread else (normalize_dialogue(s, [m["role"] for m in cast]) if cast else [])
         errs += validate(s, target_sec)
         if not errs: s["structure"] = structure; s["narration"] = "".join(x["narration"] for x in s["scenes"]); s["_provider"] = meta["provider"]; return s
         revise = (base_fix + " / " if base_fix else "") + "前回の問題を直してください: " + " / ".join(errs)

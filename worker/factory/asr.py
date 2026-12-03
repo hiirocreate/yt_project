@@ -23,5 +23,5 @@ def compare(script: str, heard: str, critical_terms: list[str] | None = None) ->
     """台本と再認識の一致率。重要語(固有名詞・数値)が認識結果に無ければ mismatches に記録（保留判定に使う）。"""
     a, b = _n(script), _n(heard)
     ratio = difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() if a and b else 0.0
-    miss = [t for t in (critical_terms or []) if _n(t) and _n(t) not in b]
+    miss = [t for t in (critical_terms or []) if _n(t) and _n(t) in a and _n(t) not in b]      # 台本で読まれる重要語だけを確認
     return {"ratio": round(ratio, 3), "missing_terms": miss}

@@ -20,7 +20,8 @@ def probe(path: Path) -> dict:
 
 def scene_clip(scene: dict, out: Path, work: Path, style: dict, extra: float, fps: int = FPS, w: int = W, h: int = H, hook: bool = False, card_y: float | None = None) -> Path:
     """scene: {dur, kind: video|image|motion, path, on_screen, idx}。extra=次シーンとの重なり秒。"""
-    d = float(scene["dur"]) + extra; kind = scene.get("kind", "motion"); card = cards.overlay_card(scene.get("on_screen") or {}, style, work / f"card{scene['idx']}.png", hook=hook, y_frac=card_y)
+    d = float(scene["dur"]) + extra; kind = scene.get("kind", "motion")
+    card = scene.get("card_path") or cards.overlay_card(scene.get("on_screen") or {}, style, work / f"card{scene['idx']}.png", hook=hook, y_frac=card_y)
     args = ["ffmpeg", "-y", "-v", "error"]; vf: str
     sw, sh = int(w * 1.08), int(h * 1.08)
     if kind == "video":
@@ -28,7 +29,7 @@ def scene_clip(scene: dict, out: Path, work: Path, style: dict, extra: float, fp
         vf = (f"[0:v]scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}:x='(in_w-{w})/2+sin(t/2.7)*{int(w*0.02)}':y='(in_h-{h})/2+cos(t/3.1)*{int(h*0.01)}',"
               f"setsar=1,fps={fps},unsharp=5:5:0.4:5:5:0.0,eq=saturation=1.08:contrast=1.03,setpts=PTS-STARTPTS[bg]")
     else:
-        src = Path(scene["path"]) if kind == "image" else cards.motion_background(style.get("bg", ["#0b1020", "#1d2b64"]), style.get("accent", "#ffcc33"), work / f"bg{scene['idx']}.png", seed=scene["idx"])
+        src = Path(scene["path"]) if kind == "image" else cards.motion_background(style.get("bg", ["#0b1020", "#1d2b64"]), style.get("accent", "#ffcc33"), work / f"bg{scene.get('bg_seed', scene['idx'])}.png", seed=scene.get("bg_seed", scene["idx"]))
         args += ["-loop", "1", "-framerate", str(fps), "-t", f"{d:.3f}", "-i", str(src)]
         n = int(d * fps) + 2; dirx = 1 if scene["idx"] % 2 == 0 else -1
         vf = (f"[0:v]scale={int(w*1.5)}:{int(h*1.5)}:force_original_aspect_ratio=increase:flags=lanczos,crop={int(w*1.5)}:{int(h*1.5)},"
@@ -38,8 +39,11 @@ def scene_clip(scene: dict, out: Path, work: Path, style: dict, extra: float, fp
     if card:
         args += ["-loop", "1", "-framerate", str(fps), "-t", f"{d:.3f}", "-i", str(card)]
         # フェードイン+下からスライド、終了前にフェードアウト
-        vf += (f";[1:v]format=rgba,fade=t=in:st=0.12:d=0.40:alpha=1,fade=t=out:st={max(d - extra - 0.30, 0.5):.2f}:d=0.28:alpha=1[ov]"
-               f";[dark][ov]overlay=x=0:y='70*pow(1-min(t/0.55,1),3)':eval=frame:format=auto,format=yuv420p[v]")
+        if scene.get("card_anim") == "none":          # まとめ風: レスはパッと表示(ページはそのまま積み上がる)
+            vf += ";[1:v]format=rgba[ov];[dark][ov]overlay=x=0:y=0:format=auto,format=yuv420p[v]"
+        else:
+            vf += (f";[1:v]format=rgba,fade=t=in:st=0.12:d=0.40:alpha=1,fade=t=out:st={max(d - extra - 0.30, 0.5):.2f}:d=0.28:alpha=1[ov]"
+                   f";[dark][ov]overlay=x=0:y='70*pow(1-min(t/0.55,1),3)':eval=frame:format=auto,format=yuv420p[v]")
     else:
         vf += ";[dark]format=yuv420p[v]"
     run(args + ["-filter_complex", vf, "-map", "[v]", "-an", "-t", f"{d:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-r", str(fps), "-pix_fmt", "yuv420p", str(out)], f"scene {scene['idx']}")
