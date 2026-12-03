@@ -10,7 +10,7 @@ export default async function CharacterPage({ params, searchParams }: { params: 
   const { data: c } = await sb.from("characters").select("*").eq("id", id).maybeSingle(); if (!c) notFound();
   const { data: genres } = await sb.from("genres").select("id,name").is("archived_at", null);
   const [{ data: originals }, { data: versions }, { data: rights }, { data: jobs }, { data: usage }] = await Promise.all([
-    sb.from("character_assets").select("id,label,name,drive_file_id,kind").eq("character_id", id).in("kind", ["original", "variant"]).order("created_at"),
+    sb.from("character_assets").select("id,label,name,drive_file_id,kind,source").eq("character_id", id).in("kind", ["original", "variant"]).order("created_at"),
     sb.from("character_versions").select("*").eq("character_id", id).order("version", { ascending: false }),
     sb.from("character_rights").select("*").eq("character_id", id), sb.from("video_jobs").select("id,kind,status,error,payload").in("kind", ["character_model", "character_preview"]).in("status", ["PENDING", "RUNNING", "RETRYING", "FAILED"]).order("created_at", { ascending: false }).limit(20),
     sb.from("video_projects").select("character_version_id").eq("character_id", id) ]);

@@ -70,18 +70,66 @@ export const PROMPTS = {
   variant: "添付した基本キャラクターと同じデザイン（髪型・目の色・顔の形・衣装・装飾・体格・画角・位置・サイズ）を完全に維持したまま、【〇〇（例: 泣き顔／笑い顔／怒り顔／落ち込み／焦り／口を大きく開けた）】の状態だけを変えた画像を1枚作成してください。表情差分の場合は口を閉じたまま、背景は同じ、構図は変更しないでください。",
 };
 
-export function OriginalsPanel({ characterId, rows }: { characterId: string; rows: { id: string; label: string | null; name: string; drive_file_id: string; kind: string }[] }) {
-  const r = useRouter(); const [label, setLabel] = useState("base"); const [copy, setCopy] = useState("");
-  const used = new Set(rows.map((x) => x.label));
+/** ファイル名から差分の種類を推定(例: mouth_open.png / 笑顔.png / smile.webp)。 */
+const GUESS: [string, RegExp][] = [["mouth_open", /mouth_open|口.*(開|あ)|_a\b/i], ["mouth_wide", /mouth_wide|口.*(横|い)|_i\b/i], ["mouth_round", /mouth_round|口.*(丸|お|う)|_o\b/i],
+  ["mouth_small", /mouth_small|口.*小|_e\b/i], ["mouth_closed", /mouth_closed|口.*閉/i], ["eyes_closed", /eyes?_closed|目.*閉|まばたき|blink/i],
+  ["expr_smile", /smile|笑/i], ["expr_surprise", /expr_surprise|surprise|驚/i], ["expr_sad", /sad|悲/i], ["expr_angry", /angry|怒/i], ["expr_panic", /panic|焦/i], ["expr_cry", /cry|泣/i],
+  ["expr_depressed", /depress|落ち込/i], ["expr_smug", /smug|ドヤ|得意/i], ["expr_mock", /mock|嘲|あざけ|煽/i], ["expr_confused", /confus|困惑/i], ["expr_serious", /serious|真剣/i],
+  ["pose_explain", /pose_explain|解説/i], ["pose_point", /point|指差/i], ["pose_think", /think|考/i], ["pose_joy", /pose_joy|喜/i], ["pose_trouble", /trouble|困る|困っ/i], ["pose_surprise", /pose_surprise|驚く/i],
+  ["base", /base|基本|original/i]];
+export const guessLabel = (name: string) => GUESS.find(([, re]) => re.test(name))?.[0] ?? "";
+
+type Row = { id: string; label: string | null; name: string; drive_file_id: string; kind: string; source?: string };
+export function OriginalsPanel({ characterId, rows }: { characterId: string; rows: Row[] }) {
+  const r = useRouter(); const [copy, setCopy] = useState(""); const [busy, setBusy] = useState<Record<string, string>>({}); const [over, setOver] = useState(""); const [pending, setPending] = useState<{ f: File; label: string }[]>([]); const [msg, setMsg] = useState("");
+  const byLabel = new Map<string, Row>(); for (const x of rows) if (x.label) byLabel.set(x.label, x);
+  async function upload(f: File, label: string) {
+    if (!label) return; setBusy((b) => ({ ...b, [label]: "アップロード中…" }));
+    try {
+      const u = await uploadToDrive(f, `06_Characters/${characterId}`);
+      if (u.width && Math.min(u.width, u.height ?? 0) < 640) throw new Error("解像度が低すぎます(短辺640px以上)");
+      const sb = supabaseBrowser(); const { data: c } = await sb.from("characters").select("code").eq("id", characterId).single();
+      const old = byLabel.get(label); if (old) await sb.from("character_assets").delete().eq("id", old.id);           // 同じ種類は差し替え
+      const { error } = await sb.from("character_assets").insert({ character_id: characterId, kind: label === "base" ? "original" : "variant", name: u.name, label, drive_file_id: u.id, sha256: u.sha256, width: u.width, height: u.height, source: "chatgpt", meta: { code: c?.code } });
+      if (error) throw new Error("登録できませんでした");
+      setBusy((b) => ({ ...b, [label]: "" })); r.refresh();
+    } catch (e) { setBusy((b) => ({ ...b, [label]: (e as Error).message })); }
+  }
+  async function remove(x: Row) {
+    if (!confirm(`「${LABELS.find((l) => l[0] === x.label)?.[1] ?? x.label}」の画像を外しますか？（次のモデル化から使われません）`)) return;
+    await supabaseBrowser().from("character_assets").delete().eq("id", x.id); r.refresh();
+  }
+  function dropMany(files: FileList | File[]) {
+    const list = Array.from(files).filter((f) => f.type.startsWith("image/")); const auto = list.map((f) => ({ f, label: guessLabel(f.name) }));
+    auto.filter((x) => x.label).forEach((x) => upload(x.f, x.label)); const rest = auto.filter((x) => !x.label);
+    setPending((p) => [...p, ...rest]); setMsg(rest.length ? `${rest.length}枚は種類が分からなかったので、下で選んでください` : `${auto.length}枚を登録しています`);
+  }
+  const slot = (v: string, l: string) => {
+    const x = byLabel.get(v); const st = busy[v];
+    return <label key={v} onDragOver={(e) => { e.preventDefault(); setOver(v); }} onDragLeave={() => setOver("")} onDrop={(e) => { e.preventDefault(); setOver(""); const f = e.dataTransfer.files?.[0]; if (f) upload(f, v); }}
+      className={`relative card p-2 text-xs cursor-pointer flex flex-col gap-1 ${over === v ? "!border-[var(--acc)] bg-[#1c2740]" : ""} ${v === "base" ? "ring-1 ring-[var(--acc)]/50" : ""}`}>
+      <input type="file" accept="image/png,image/webp,image/jpeg" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f, v); e.target.value = ""; }} />
+      <div className="h-24 rounded grid place-items-center overflow-hidden bg-[repeating-conic-gradient(#222_0_25%,#2c2c2c_0_50%)_50%/16px_16px]">
+        {x ? <img src={`/api/media/${x.drive_file_id}`} alt={l} className="h-full w-full object-contain" loading="lazy" /> : <span className="text-slate-500 text-center px-1">ドロップ<br />またはタップ</span>}</div>
+      <span className="truncate font-medium">{l.replace(/^(口|表情|ポーズ)：/, "")}{v === "base" && " ★"}</span>
+      <span className={`text-[10px] ${st ? "text-amber-300" : x ? (x.source === "inpainted" ? "text-sky-300" : "text-emerald-300") : "text-slate-500"}`}>{st || (x ? (x.source === "inpainted" ? "AI生成" : "登録済み") : "未登録")}</span>
+      {x && !st && <button type="button" aria-label="外す" className="absolute top-1 right-1 rounded-full bg-black/60 w-6 h-6 text-[11px]" onClick={(e) => { e.preventDefault(); remove(x); }}>✕</button>}
+    </label>;
+  };
+  const groups: [string, string][] = [["base", "基本"], ["mouth_", "口（口パク）"], ["eyes_", "目"], ["expr_", "表情"], ["pose_", "ポーズ"]];
   return <div className="space-y-3">
-    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">{rows.map((x) => <figure key={x.id} className="card p-2 text-xs"><img src={`/api/media/${x.drive_file_id}`} alt={x.label ?? x.name} className="w-full h-32 object-contain bg-[repeating-conic-gradient(#222_0_25%,#2c2c2c_0_50%)_50%/16px_16px] rounded" loading="lazy" /><figcaption className="mt-1 truncate">{LABELS.find((l) => l[0] === x.label)?.[1] ?? x.label}</figcaption></figure>)}</div>
-    <div className="card p-3 space-y-2"><Field label="登録する画像の種類"><select className="inp" value={label} onChange={(e) => setLabel(e.target.value)}>{LABELS.map(([v, l]) => <option key={v} value={v}>{l}{used.has(v) ? "（登録済み・追加で別ファイル）" : ""}</option>)}</select></Field>
-      <Uploader path={`06_Characters/${characterId}`} accept="image/png,image/webp,image/jpeg" label="画像を選んで登録" onDone={async (u) => {
-        const sb = supabaseBrowser(); const { data: c } = await sb.from("characters").select("code").eq("id", characterId).single();
-        if (u.width && Math.min(u.width, u.height ?? 0) < 640) return "解像度が低すぎます(短辺640px以上)。もう一度生成してください。";
-        const { error } = await sb.from("character_assets").insert({ character_id: characterId, kind: label === "base" ? "original" : "variant", name: u.name, label, drive_file_id: u.id, sha256: u.sha256, width: u.width, height: u.height, source: "chatgpt", meta: { code: c?.code } });
-        if (error) return "登録できませんでした"; r.refresh(); return "登録しました。"; }} />
-      <p className="text-xs text-slate-500">差分（口・目・表情・ポーズ）は、基本イラストと同じデザイン・同じ構図で生成してください。無い場合は自動合成されます（確認・調整が必要）。</p></div>
+    <div onDragOver={(e) => { e.preventDefault(); setOver("*"); }} onDragLeave={() => setOver("")} onDrop={(e) => { e.preventDefault(); setOver(""); dropMany(e.dataTransfer.files); }}
+      className={`card p-4 text-center border-dashed border-2 ${over === "*" ? "!border-[var(--acc)] bg-[#1c2740]" : ""}`}>
+      <p className="text-sm font-medium">ここに画像をまとめてドロップ（複数可）</p>
+      <p className="text-xs text-slate-400 mt-1">ファイル名から種類を自動で判定します（例: <code>笑顔.png</code> <code>口_あ.png</code> <code>mouth_open.png</code> <code>pose_point.png</code>）。下の各枠に直接ドロップ・タップしても登録できます。同じ種類は差し替えになります。</p>
+      <label className="btn mt-2 cursor-pointer">ファイルを選ぶ<input type="file" multiple accept="image/png,image/webp,image/jpeg" className="hidden" onChange={(e) => { if (e.target.files) dropMany(e.target.files); e.target.value = ""; }} /></label>
+      {msg && <p role="status" className="text-xs text-emerald-300 mt-2">{msg}</p>}</div>
+    {pending.length > 0 && <div className="card p-3 space-y-2"><b className="text-sm">種類を選んでください</b>{pending.map((p, i) => <div key={i} className="flex flex-wrap items-center gap-2 text-sm"><span className="truncate max-w-[45%]">{p.f.name}</span>
+      <select className="inp !w-auto flex-1" value={p.label} onChange={(e) => setPending((ps) => ps.map((q, j) => (j === i ? { ...q, label: e.target.value } : q)))}><option value="">選択…</option>{LABELS.map(([v, l]) => <option key={v} value={v}>{l}{byLabel.has(v) ? "（差し替え）" : ""}</option>)}</select>
+      <button type="button" className="btn" disabled={!p.label} onClick={() => { upload(p.f, p.label); setPending((ps) => ps.filter((_, j) => j !== i)); }}>登録</button>
+      <button type="button" className="btn" onClick={() => setPending((ps) => ps.filter((_, j) => j !== i))}>取消</button></div>)}</div>}
+    {groups.map(([pre, title]) => <div key={pre}><h4 className="text-xs text-slate-400 mb-1">{title}</h4><div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 gap-2">{LABELS.filter(([v]) => (pre === "base" ? v === "base" : v.startsWith(pre))).map(([v, l]) => slot(v, l))}</div></div>)}
+    <p className="text-xs text-slate-500">★基本イラストは必須。差分は基本イラストと同じ構図で作ってください（無い差分はモデル化の時にAIが自動生成、または自動合成）。✕で外した画像は次のモデル化から使われません。</p>
     <details className="card p-3 text-sm"><summary className="cursor-pointer">ChatGPTに依頼する文章の例（コピーして使えます）</summary>
       {(["base", "variant"] as const).map((k) => <div key={k} className="mt-2"><div className="text-xs text-slate-400">{k === "base" ? "基本イラスト" : "差分（口・表情・ポーズなど）"}</div><p className="text-xs bg-slate-900 rounded p-2 mt-1">{PROMPTS[k]}</p>
         <button className="btn mt-1 text-xs" onClick={async () => { await navigator.clipboard.writeText(PROMPTS[k]); setCopy(k); }}>{copy === k ? "コピーしました" : "コピー"}</button></div>)}</details></div>;
