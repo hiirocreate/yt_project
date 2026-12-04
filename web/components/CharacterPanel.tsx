@@ -71,11 +71,11 @@ export const PROMPTS = {
 };
 
 /** ファイル名から差分の種類を推定(例: mouth_open.png / 笑顔.png / smile.webp)。 */
-const GUESS: [string, RegExp][] = [["mouth_open", /mouth_open|口.*(開|あ)|_a\b/i], ["mouth_wide", /mouth_wide|口.*(横|い)|_i\b/i], ["mouth_round", /mouth_round|口.*(丸|お|う)|_o\b/i],
+const GUESS: [string, RegExp][] = [
+  ["pose_explain", /pose_explain|解説/i], ["pose_point", /point|指差/i], ["pose_think", /think|考/i], ["pose_joy", /pose_joy|喜/i], ["pose_trouble", /trouble|困る|困っ/i], ["pose_surprise", /pose_surprise|驚く/i],["mouth_open", /mouth_open|口.*(開|あ)|_a\b/i], ["mouth_wide", /mouth_wide|口.*(横|い)|_i\b/i], ["mouth_round", /mouth_round|口.*(丸|お|う)|_o\b/i],
   ["mouth_small", /mouth_small|口.*小|_e\b/i], ["mouth_closed", /mouth_closed|口.*閉/i], ["eyes_closed", /eyes?_closed|目.*閉|まばたき|blink/i],
   ["expr_smile", /smile|笑/i], ["expr_surprise", /expr_surprise|surprise|驚/i], ["expr_sad", /sad|悲/i], ["expr_angry", /angry|怒/i], ["expr_panic", /panic|焦/i], ["expr_cry", /cry|泣/i],
   ["expr_depressed", /depress|落ち込/i], ["expr_smug", /smug|ドヤ|得意/i], ["expr_mock", /mock|嘲|あざけ|煽/i], ["expr_confused", /confus|困惑/i], ["expr_serious", /serious|真剣/i],
-  ["pose_explain", /pose_explain|解説/i], ["pose_point", /point|指差/i], ["pose_think", /think|考/i], ["pose_joy", /pose_joy|喜/i], ["pose_trouble", /trouble|困る|困っ/i], ["pose_surprise", /pose_surprise|驚く/i],
   ["base", /base|基本|original/i]];
 export const guessLabel = (name: string) => GUESS.find(([, re]) => re.test(name))?.[0] ?? "";
 
