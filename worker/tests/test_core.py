@@ -130,3 +130,10 @@ def test_regenerate_passes_failure_reason_to_script_prompt():
         def q(self, *a, **k): return []
     scriptgen.generate(L(), D(), {"title": "x"}, {"name": "g"}, 60, "", [], "shock", feedback="動画尺: 41.0秒 (基準70〜90秒)")
     assert "動画尺: 41.0秒" in seen[0] and "同じ問題が起きないように" in seen[0]
+
+def test_stock_relevance_filters_unrelated_items():
+    from factory.stock import relevance
+    q = "snowy mountain sunrise"
+    assert relevance(q, {"desc": "aerial view of snowy mountain peak at sunrise"}) > 0.6
+    assert relevance(q, {"desc": "woman drinking coffee in cafe"}) == 0
+    assert relevance(q, {"desc": "mountains, snow, landscape"}) >= 0.34

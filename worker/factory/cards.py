@@ -81,6 +81,10 @@ def motion_background(palette: list[str], accent: str, dest: Path, seed: int = 0
     base = Image.alpha_composite(base, grid)
     dest.parent.mkdir(parents=True, exist_ok=True); base.convert("RGB").save(dest); return dest
 
+def simple_background(palette: list[str], dest: Path) -> Path:
+    """まとめ風などの「シンプルな背景」: 落ち着いたグラデーションだけ(光の玉・格子・動きなし)。"""
+    base = gradient(palette[0], palette[-1], (W, H)); dest.parent.mkdir(parents=True, exist_ok=True); base.save(dest); return dest
+
 def overlay_card(on_screen: dict, style: dict, dest: Path, hook: bool = False, y_frac: float | None = None) -> Path | None:
     """on_screen: {headline, sub, number, unit, bullets[], label}。透過PNG(1080x1920)。何も無ければ None。
     半透明の箱を並べる「スライド風」ではなく、テロップ(二重縁取りの太字)と数字の大写しで見せる。"""

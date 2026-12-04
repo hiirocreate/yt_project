@@ -28,6 +28,10 @@ def scene_clip(scene: dict, out: Path, work: Path, style: dict, extra: float, fp
         args += ["-stream_loop", "-1", "-t", f"{d:.3f}", "-i", str(scene["path"])]
         vf = (f"[0:v]scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}:x='(in_w-{w})/2+sin(t/2.7)*{int(w*0.02)}':y='(in_h-{h})/2+cos(t/3.1)*{int(h*0.01)}',"
               f"setsar=1,fps={fps},unsharp=5:5:0.4:5:5:0.0,eq=saturation=1.08:contrast=1.03,setpts=PTS-STARTPTS[bg]")
+    elif scene.get("simple"):                        # シンプルな静止背景(まとめ風)
+        src = cards.simple_background(style.get("thread_bg") or style.get("bg", ["#14161c", "#22262f"]), work / "bg_simple.png")
+        args += ["-loop", "1", "-framerate", str(fps), "-t", f"{d:.3f}", "-i", str(src)]
+        vf = f"[0:v]scale={w}:{h},setsar=1,fps={fps},format=yuv420p[bg]"
     else:
         src = Path(scene["path"]) if kind == "image" else cards.motion_background(style.get("bg", ["#0b1020", "#1d2b64"]), style.get("accent", "#ffcc33"), work / f"bg{scene.get('bg_seed', scene['idx'])}.png", seed=scene.get("bg_seed", scene["idx"]))
         args += ["-loop", "1", "-framerate", str(fps), "-t", f"{d:.3f}", "-i", str(src)]

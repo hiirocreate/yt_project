@@ -67,7 +67,7 @@ class FakeHttp:
 
 class FakePexels:
     def __init__(self, work): self.work = work; self.n = 0
-    def search(self, q, n=5): self.n += 1; return [{"id": f"p{self.n}", "url": "x", "page": "https://www.pexels.com/video/p", "creator": "tester", "duration": 4}]
+    def search(self, q, n=5): self.n += 1; return [{"id": f"p{self.n}", "url": "x", "page": "https://www.pexels.com/video/p", "creator": "tester", "duration": 4, "desc": f"{q} scenic"}]
     def download(self, item, dest):
         dest.parent.mkdir(parents=True, exist_ok=True); ff("-f", "lavfi", "-i", f"testsrc2=s=720x1280:r=30:d=4", "-vf", f"hue=h={self.n * 50}", "-pix_fmt", "yuv420p", str(dest)); return dest
 

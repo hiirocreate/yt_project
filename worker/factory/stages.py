@@ -100,6 +100,7 @@ def h_script(ctx: Ctx, job: dict) -> dict:
     if report.get("needs_hedge"): script = factcheck.hedge(ctx.llm, script, report["needs_hedge"])        # 断定を避ける表現へ
     sim = scriptgen.check_similarity(db, g["id"], script, topic, str(p["id"]), db.setting("quality")["similarity_block"])
     ver = (db.one("select coalesce(max(version),0)+1 v from video_scripts where project_id=%s", [p["id"]]) or {"v": 1})["v"]
+    if script.get("bgm_mood") and script.get("scenes"): script["scenes"][0]["bgm_mood"] = script["bgm_mood"]       # 台本が選んだBGMの雰囲気を保存
     db.insert("video_scripts", {"project_id": p["id"], "version": ver, "title": script["title"], "hook": script.get("hook"), "narration": script["narration"], "scenes": script["scenes"],
                                 "captions": script.get("caption"), "hashtags": script.get("hashtags", []), "facts": report, "sources": got["sources"], "similarity": sim, "structure": structure})
     set_project(db, p["id"], title=script["title"], status="assets", stage="assets")
@@ -136,8 +137,11 @@ def h_assets(ctx: Ctx, job: dict) -> dict:
     bg_folder = ctx.drive.ensure_path("01_CommonAssets/Backgrounds"); used_recent = _recently_used(db, str(g["id"]))
     scenes = sc["scenes"]; ai_idx = sorted([i for i, s in enumerate(scenes) if (s.get("visual") or {}).get("type") == "ai"], key=lambda i: -float(scenes[i].get("importance", 0.5)))[: int(ai.get("max_clips_per_video", 1))]
     db.q("delete from asset_usages where project_id=%s", [pid]); contains_ai = False; log = []
+    thread = (g.get("style") or {}).get("format") == "thread" or any((x.get("on_screen") or {}).get("post") for x in scenes)
+    if thread: ai_idx = []                           # まとめ風: 素材サイトの画像・動画やAI映像は使わず、シンプルな背景だけ
     for i, s in enumerate(scenes):
         vis = s.get("visual") or {}; kind, drive_id, asset_id, is_ai = "motion", None, None, False
+        if thread: vis = {"type": "motion"}
         if i in ai_idx and ctx.omni:
             try:
                 sec = int(ai["seconds_per_video"]); prior = db.one("select 1 x from ai_usage_logs where project_id=%s and kind in ('generate','regenerate') limit 1", [pid])          # 再生成は専用枠に計上
@@ -153,7 +157,11 @@ def h_assets(ctx: Ctx, job: dict) -> dict:
             if lib: a = lib[0]; kind, drive_id, asset_id = "video", a["drive_file_id"], a["id"]
             elif ctx.pexels:
                 try:
-                    for item in ctx.pexels.search(vis.get("query") or "abstract background", 6):
+                    from .stock import relevance
+                    q_ = vis.get("query") or ""; found = sorted(ctx.pexels.search(q_ or "abstract background", 10), key=lambda it: -relevance(q_, it))
+                    found = [it for it in found if relevance(q_, it) >= 0.3]           # 内容と合わない素材は使わない(モーション背景にする)
+                    if not found: log.append(f"scene{i}: 内容に合うストック素材が無いためモーション背景")
+                    for item in found[:6]:
                         f = ctx.pexels.download(item, work / f"stock_{item['id']}.mp4"); sha = sha256_file(f); ex = db.one("select id from assets where sha256=%s", [sha])
                         if ex and str(ex["id"]) in used_recent: continue
                         src = getattr(ctx.pexels, "source", "pexels"); lic = getattr(ctx.pexels, "license", None) or __import__("factory.stock", fromlist=["LICENSE"]).LICENSE      # PexelsまたはPixabay
@@ -375,12 +383,14 @@ def h_render(ctx: Ctx, job: dict) -> dict:
     for s, d in zip(scenes, durs):
         kind, path = ("video", ctx.drive.download(s["drive_file_id"], work / f"in_{s['idx']}.mp4")) if s["drive_file_id"] else ("motion", None)
         clips.append(render.scene_clip({"idx": s["idx"], "dur": d, "kind": kind, "path": path, "on_screen": s["on_screen"],
-                                        **({"card_path": work / f"card{s['idx']}.png", "card_anim": "none", "bg_seed": 0} if thread else {})}, work / f"clip_{s['idx']}.mp4", work, style, xf if s["idx"] < len(scenes) - 1 else 0, hook=(s["idx"] == 0),
+                                        **({"card_path": work / f"card{s['idx']}.png", "card_anim": "none", "bg_seed": 0, "simple": True, "kind": "motion"} if thread else {})}, work / f"clip_{s['idx']}.mp4", work, style, xf if s["idx"] < len(scenes) - 1 else 0, hook=(s["idx"] == 0),
                                        card_y=(0.07 if has_char else None)))      # キャラがいる動画は図解を上部に寄せる
     if thread and nar["meta"].get("thread_chars"):          # まとめ風+キャラ: 掛け合いの場面だけキャラが登場
         tc = _thread_cast(ctx, p); overlay, char_info = _dialogue_overlay(ctx, p, tc, [dict(s) for s in scenes], durs, nar["meta"], work / "narration.wav", [None] * len(scenes), prefix="char_") if tc else (None, {})
     else: overlay, char_info = (None, {}) if thread else _character_overlay(ctx, p, [dict(s) for s in scenes], durs, nar["meta"], work / "narration.wav", [work / f"card{s['idx']}.png" for s in scenes])
-    mood = (g.get("bgm") or {}).get("mood") or "calm"; bgm_path = _bgm(ctx, g, mood, work); sfx_path = _sfx(ctx, work)
+    smood = ((sc.get("scenes") or [{}])[0] or {}).get("bgm_mood")
+    mood = smood if smood in ("calm", "upbeat", "tense", "cinematic") and (g.get("bgm") or {}).get("follow_script", True) else ((g.get("bgm") or {}).get("mood") or "calm")      # 台本の内容に合う雰囲気
+    bgm_path = _bgm(ctx, g, mood, work); sfx_path = _sfx(ctx, work)
     tpl = g.get("template") if g.get("template") in ("calm", "punchy", "standard") else ("calm" if mood == "calm" else "punchy" if mood in ("upbeat", "tense") else "standard")       # ジャンルのテンプレート優先
     tr = ["fade"] * (len(clips) - 1) if thread else render.pick_transitions(len(clips), int(uuid.UUID(pid).int % 10_000), tpl)
     script_scenes = sc.get("scenes") or []
