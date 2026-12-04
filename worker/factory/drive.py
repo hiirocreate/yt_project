@@ -106,6 +106,14 @@ class Drive:
         q = self.quota()
         if q["free"] is not None and q["free"] - need_bytes < min_free_gb * 1024 ** 3: raise DriveFull(q)
 
+    def trash(self, file_ids) -> int:
+        """不要になったファイルをゴミ箱へ(30日間は復元可能)。アプリが作ったファイルだけ操作できる(drive.file)。失敗しても処理は止めない。"""
+        n = 0
+        for fid in {f for f in (file_ids or []) if f}:
+            try: self._req("PATCH", f"{API}/files/{fid}", params={"supportsAllDrives": "true"}, json={"trashed": True}); n += 1
+            except Exception: pass
+        return n
+
     def share_link_blocked(self): raise PermanentError("公開共有は禁止されています")
 
 
@@ -139,5 +147,11 @@ class LocalDrive:
         dest.parent.mkdir(parents=True, exist_ok=True); shutil.copy(self.ids[file_id], dest); return dest
     def read_text(self, file_id: str) -> str: return self.ids[file_id].read_text()
     def quota(self): return {"limit": self._free + 1, "used": 1, "free": self._free}
+    def trash(self, file_ids) -> int:
+        n = 0
+        for fid in {f for f in (file_ids or []) if f}:
+            p = self.ids.get(fid)
+            if p and p.is_file(): p.unlink(); n += 1
+        return n
     def ensure_space(self, need, min_free_gb):
         if self._free - need < min_free_gb * 1024 ** 3: raise DriveFull(self.quota())

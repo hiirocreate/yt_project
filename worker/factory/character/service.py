@@ -80,6 +80,7 @@ def h_character_model(ctx, job: dict) -> dict:
     if opts.get("regen_variants"):                   # モデル変更などでAI差分を作り直す: 前回AIで作った差分は使わない(Driveのファイルは残る)
         old = [a for a in originals if a.get("source") == "inpainted"]
         for a in old: variants.pop(a["label"], None)
+        if old and hasattr(ctx.drive, "trash"): ctx.drive.trash([a["drive_file_id"] for a in old])            # 前回のAI差分はDriveからも削除
         if old: db.q("delete from character_assets where id = any(%s)", [[a["id"] for a in old]]); originals = [a for a in originals if a.get("source") != "inpainted"]; notes.append(f"前回AIで作った差分{len(old)}枚を作り直します")
     ikey = ctx.env.gemini_paid_key or ctx.env.gemini_key            # 請求設定済みのプロジェクトのキーで画像編集AIを使う
     if aic.get("auto_variants", True) and ikey and opts.get("auto_variants", True):

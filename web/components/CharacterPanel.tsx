@@ -89,7 +89,7 @@ export function OriginalsPanel({ characterId, rows }: { characterId: string; row
       const u = await uploadToDrive(f, `06_Characters/${characterId}`);
       if (u.width && Math.min(u.width, u.height ?? 0) < 640) throw new Error("解像度が低すぎます(短辺640px以上)");
       const sb = supabaseBrowser(); const { data: c } = await sb.from("characters").select("code").eq("id", characterId).single();
-      const old = byLabel.get(label); if (old) await sb.from("character_assets").delete().eq("id", old.id);           // 同じ種類は差し替え
+      const old = byLabel.get(label); if (old) await api(`/api/characters/${characterId}/assets/${old.id}`, "DELETE");           // 同じ種類は差し替え(古いファイルはDriveからも削除)
       const { error } = await sb.from("character_assets").insert({ character_id: characterId, kind: label === "base" ? "original" : "variant", name: u.name, label, drive_file_id: u.id, sha256: u.sha256, width: u.width, height: u.height, source: "chatgpt", meta: { code: c?.code } });
       if (error) throw new Error("登録できませんでした");
       setBusy((b) => ({ ...b, [label]: "" })); r.refresh();
@@ -97,7 +97,7 @@ export function OriginalsPanel({ characterId, rows }: { characterId: string; row
   }
   async function remove(x: Row) {
     if (!confirm(`「${LABELS.find((l) => l[0] === x.label)?.[1] ?? x.label}」の画像を外しますか？（次のモデル化から使われません）`)) return;
-    await supabaseBrowser().from("character_assets").delete().eq("id", x.id); r.refresh();
+    await api(`/api/characters/${characterId}/assets/${x.id}`, "DELETE"); r.refresh();
   }
   function dropMany(files: FileList | File[]) {
     const list = Array.from(files).filter((f) => f.type.startsWith("image/")); const auto = list.map((f) => ({ f, label: guessLabel(f.name) }));

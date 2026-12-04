@@ -47,7 +47,7 @@ class Puppet:
 
     def _compose(self, mouth_w: np.ndarray | None, blink: float, expr: str | None, pose: tuple | None) -> Image.Image:
         f = self.base.copy()
-        if pose and pose[0] in self.pose and pose[1] > 0.02: f = Image.blend(f, self.pose[pose[0]], min(pose[1], 1.0))
+        if pose and pose[0] in self.pose and pose[1] >= 0.5: f = self.pose[pose[0]].copy()       # ポーズ差分はフェードせずパッと切り替える
         if self.static: return f
         if expr and expr not in self.expr:
             from .motion import EXPR_FALLBACK

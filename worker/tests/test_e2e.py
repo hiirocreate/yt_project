@@ -35,7 +35,7 @@ class FakeLLM:
             scenes = []
             for i in range(6):
                 text = (f"富士山の標高は3776メートルで日本一です。" if i == 0 else "これは測量の歴史と深く結びついた話題です。" * 3)[:per].rstrip("、") ; text = text if text.endswith("。") else text + "。"
-                if self.bad_number and i == 2: text = "調査では利用者の87パーセントが驚きました。"
+                if self.bad_number and i == 2: bad = "利用者の87パーセントが驚いた。"; text = (bad + text)[:max(len(text), len(bad))]      # 文字数を保ったまま出典のない数値を混ぜる
                 scenes.append({"narration": text, "on_screen": {"headline": f"ポイント{i + 1}", "number": "3776" if i == 0 else "", "unit": "m" if i == 0 else "", "bullets": ["標高", "測量"] if i == 2 else []},
                                "visual": {"type": "ai" if i == 1 else "stock" if i in (0, 3) else "motion", "query": "mountain landscape", "prompt": "A snowy mountain at sunrise, single continuous shot, no text, no dialogue."},
                                "importance": 0.9 if i == 1 else 0.4, "emphasis": ["日本一"] if i == 0 else [],

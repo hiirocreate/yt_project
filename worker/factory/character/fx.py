@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 EFFECTS = {"depressed": ["gloom"], "sad": ["gloom_light"], "cry": ["gloom_light", "tears"], "angry": ["red", "anger"], "panic": ["sweat", "gloom_light"],
            "smile": ["blush"], "smug": ["sparkle"], "mock": ["shade"], "surprise": ["surprise"], "confused": ["sweat_small"]}
-FADE = 0.25
+FADE = 0.0          # 漫符もパッと出す
 
 def _clip(layer: Image.Image, mask: Image.Image) -> Image.Image:
     a = layer.getchannel("A"); m = mask.point(lambda v: 255 if v > 40 else 0)
@@ -95,7 +95,7 @@ class Effects:
         """emotion の漫符を、表情が出てからの経過 t 秒に合わせて(フェードイン/脈動)返す。無ければ None。"""
         names = EFFECTS.get(emotion or "", [])
         if not names: return None
-        out = Image.new("RGBA", self.size, (0, 0, 0, 0)); fade = min(max(t / FADE, 0.0), 1.0)
+        out = Image.new("RGBA", self.size, (0, 0, 0, 0)); fade = 1.0 if FADE <= 0 else min(max(t / FADE, 0.0), 1.0)
         for n in names:
             if n == "anger": im = self._anger(math.sin(t * 2 * math.pi * 2.2))
             elif n == "surprise": im = self._surprise(t)

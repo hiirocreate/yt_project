@@ -50,3 +50,15 @@ export async function rootFolder(): Promise<string | null> {
   if (process.env.DRIVE_ROOT_FOLDER_ID) return process.env.DRIVE_ROOT_FOLDER_ID;
   const { data } = await supabaseAdmin().from("system_settings").select("value").eq("key", "drive").maybeSingle(); return (data?.value as { root_id?: string } | undefined)?.root_id ?? null;
 }
+
+/** 不要になったファイル/フォルダをDriveのゴミ箱へ移動(30日間は復元可能)。アプリが作ったものだけ操作できる(drive.file)。失敗しても処理は止めない。 */
+export async function trashFiles(ids: (string | null | undefined)[]): Promise<number> {
+  const list = [...new Set(ids.filter((x): x is string => !!x))]; if (!list.length) return 0;
+  let t: string; try { t = await driveToken(); } catch { return 0; }
+  let n = 0;
+  for (const id of list) {
+    const r = await fetch(`${API}/files/${encodeURIComponent(id)}?supportsAllDrives=true`, { method: "PATCH", headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json" }, body: JSON.stringify({ trashed: true }) }).catch(() => null);
+    if (r?.ok) n++;
+  }
+  return n;
+}

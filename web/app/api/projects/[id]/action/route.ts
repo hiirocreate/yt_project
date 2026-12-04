@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { deny, requireAdmin } from "@/lib/auth";
 import { dispatch, WORKFLOW_FOR } from "@/lib/github";
+import { trashFiles } from "@/lib/drive";
 import { randomUUID } from "node:crypto";
 
 const Body = z.object({ action: z.enum(["regenerate", "rerender", "hold_publish", "cancel", "delete", "kick", "qc_override"]) });
@@ -31,6 +32,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const { count } = await a.sb.from("publishing_jobs").select("id", { count: "exact", head: true }).eq("project_id", id).eq("status", "published");
     if (p.status === "published" || (count ?? 0) > 0) return Response.json({ message: "投稿済みの動画は削除できません（履歴保護）。" }, { status: 409 });
     await a.sb.from("video_jobs").update({ status: "CANCELLED" }).eq("project_id", id).in("status", ["PENDING", "RETRYING", "HOLD"]);
+    const { data: pf } = await a.sb.from("video_projects").select("drive_folder_id").eq("id", id).single(); const { data: gf } = await a.sb.from("generated_files").select("drive_file_id").eq("project_id", id);
+    await trashFiles([pf?.drive_folder_id, ...(gf ?? []).map((x) => x.drive_file_id)]);          // この動画のDriveのファイルもゴミ箱へ(共通素材は残す)
     const { error } = await a.sb.from("video_projects").delete().eq("id", id); if (error) return Response.json({ message: "削除できませんでした" }, { status: 500 }); return Response.json({ ok: true });
   }
   if (b.data.action === "kick") {        // 止まっている動画の処理を今すぐ起動する

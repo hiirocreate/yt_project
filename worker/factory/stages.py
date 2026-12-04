@@ -236,6 +236,8 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
     ass = work / "subtitles.ass"; ass.write_text(ass_text, encoding="utf-8")
     meta = {"scene_durs": durs, "duration": res["duration"], "asr": asr_res, "voice": vset, "sentences": sents, "mouth_events": res.get("mouth_events", []), "mouth_events_by": res.get("mouth_events_by") if (dialogue or thread) else None, "dialogue": dialogue, "thread": thread, "thread_chars": sorted(chars) if thread else [], "sfx_cues": subtitles.sfx_cues(screens, emphasis)}
     wu = ctx.drive.upload(wav, folders["Audio"], "narration.wav", "audio/wav"); au = ctx.drive.upload(ass, folders["Subtitles"], "subtitles.ass", "text/plain")
+    old = db.q("select drive_file_id from generated_files where project_id=%s and kind in ('narration','subtitles')", [pid])
+    if hasattr(ctx.drive, "trash"): ctx.drive.trash([r["drive_file_id"] for r in old])          # 作り直し前の音声・字幕はDriveからも削除
     db.q("delete from generated_files where project_id=%s and kind in ('narration','subtitles')", [pid])
     db.insert("generated_files", {"project_id": pid, "kind": "narration", "name": "narration.wav", "drive_file_id": wu["id"], "sha256": wu["sha256"], "size_bytes": wu["size"], "meta": meta})
     db.insert("generated_files", {"project_id": pid, "kind": "subtitles", "name": "subtitles.ass", "drive_file_id": au["id"], "sha256": au["sha256"], "size_bytes": au["size"], "meta": {}})
@@ -403,6 +405,9 @@ def h_render(ctx: Ctx, job: dict) -> dict:
     thumb = cards.thumbnail(render.extract_frame(out, min(1.5, sum(durs) / 3), work / "frame.png"), p["title"] or "", style, work / "thumbnail.jpg")
     fu = ctx.drive.upload(out, folders["Final"], out.name, "video/mp4"); tu = ctx.drive.upload(thumb, folders["Final"], "thumbnail.jpg", "image/jpeg")
     probe = render.probe(out); dur = float(probe["format"]["duration"])
+    olds = db.q("select id, drive_file_id from generated_files where project_id=%s and kind in ('final','thumbnail') and coalesce(version, 0) <> %s", [pid, ver])
+    if olds and hasattr(ctx.drive, "trash"):                  # 再編集で古くなった完成動画・サムネイルはDriveからも削除(投稿済みの動画はYouTube側に残る)
+        ctx.drive.trash([r["drive_file_id"] for r in olds]); db.q("delete from generated_files where id = any(%s)", [[r["id"] for r in olds]])
     db.insert("generated_files", {"project_id": pid, "kind": "final", "name": out.name, "drive_file_id": fu["id"], "sha256": fu["sha256"], "size_bytes": fu["size"], "version": ver, "meta": {"duration": dur, "transitions": tr, "character": char_info}})
     db.insert("generated_files", {"project_id": pid, "kind": "thumbnail", "name": "thumbnail.jpg", "drive_file_id": tu["id"], "sha256": tu["sha256"], "size_bytes": tu["size"], "version": ver})
     shutil.rmtree(work, ignore_errors=True)
