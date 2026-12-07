@@ -31,7 +31,7 @@ export default async function CharacterPage({ params, searchParams }: { params: 
       {v.preview_drive_file_id && <video className="rounded-xl bg-black w-full max-w-[240px]" controls playsInline preload="none" src={`/api/media/${v.preview_drive_file_id}`} />}
       {(v.report?.estimated?.length > 0 || v.report?.warnings?.length > 0) && <ul className="text-xs text-amber-300 list-disc pl-5">{(v.report.estimated ?? []).map((e: string) => <li key={e}>{({ mouth_shapes: "一部の口形を自動合成しました", mouth_anchor: "口の位置を推定しました（要調整）", eyelids: "まぶたを自動合成しました", static_fallback: "静止画キャラとして保存しました" } as Record<string, string>)[e] ?? e}</li>)}{(v.report.warnings ?? []).map((w: string) => <li key={w}>{w}</li>)}</ul>}
       {v.note && v.status === "failed" && <p className="text-xs text-rose-300 break-words">{v.note}</p>}
-      <div className="flex flex-wrap gap-2">{v.status === "review" && <><ActionButton url={`/api/characters/${id}/versions/${v.id}/approve`} label="承認して使う" acc /><ActionButton url={`/api/characters/${id}/versions/${v.id}/reject`} label="却下" /></>}
+      <div className="flex flex-wrap gap-2">{v.status === "review" && <><ActionButton url={`/api/characters/${id}/versions/${v.id}/approve`} label="承認して使う" acc /><ActionButton url={`/api/characters/${id}/versions/${v.id}/reject`} label="却下" danger confirm="却下すると、この版と元イラスト・差分画像がDriveから削除されます(30日間はDriveのゴミ箱から復元可)。よろしいですか？" /></>}
         {v.status !== "failed" && Object.keys(v.model ?? {}).length > 0 && <a className="btn" href={`/characters/${id}?edit=${v.id}`}>パーツを調整する</a>}</div></div>)}
       {(versions ?? []).length === 0 && <p className="text-sm text-slate-400">まだモデルがありません。</p>}</div></Section>
     <Section title="4. 権利・声・キャラ設定"><RightsPanel characterId={id} character={c} rights={rights ?? []} /></Section>
