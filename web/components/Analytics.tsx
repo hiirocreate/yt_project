@@ -138,7 +138,8 @@ function Donut({ data }: { data: [string, number][] }) {
     return { k, v, color: k === "その他" ? OTHER : SERIES[i % SERIES.length], d: `M${p(R, s)}A${R},${R} 0 ${big} 1 ${p(R, e)}L${p(r, e)}A${r},${r} 0 ${big} 0 ${p(r, s)}Z` }; });
   const show = hi != null ? arcs[hi] : null;
   return <div className="flex items-center gap-5"><svg viewBox="0 0 160 160" className="w-36 h-36 shrink-0" role="img" aria-label="再生の内訳">
-    {arcs.map((a, i) => <path key={a.k} d={a.d} fill={a.color} opacity={hi == null || hi === i ? 1 : 0.35} onPointerEnter={() => setHi(i)} onPointerLeave={() => setHi(null)} />)}
+    {arcs.length === 1 ? <circle cx={C} cy={C} r={(R + r) / 2} fill="none" stroke={arcs[0].color} strokeWidth={R - r} onPointerEnter={() => setHi(0)} onPointerLeave={() => setHi(null)} />   /* 1項目だけの時は円弧が描けないので輪を描く */
+      : arcs.map((a, i) => <path key={a.k} d={a.d} fill={a.color} opacity={hi == null || hi === i ? 1 : 0.35} onPointerEnter={() => setHi(i)} onPointerLeave={() => setHi(null)} />)}
     <text x={C} y={C - 4} textAnchor="middle" fill={INK2} fontSize={10}>{show ? show.k.slice(0, 7) : "合計"}</text>
     <text x={C} y={C + 14} textAnchor="middle" fill={INK} fontSize={16} fontWeight={700}>{show ? `${Math.round((show.v / sum) * 100)}%` : n(sum)}</text></svg>
     <ul className="space-y-1.5 text-sm min-w-0 flex-1">{arcs.map((a, i) => <li key={a.k} className="flex items-center gap-2" onPointerEnter={() => setHi(i)} onPointerLeave={() => setHi(null)}>
