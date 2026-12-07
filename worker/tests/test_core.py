@@ -153,3 +153,16 @@ def test_tempo_issues_detects_slow_script():
     slow = {"scenes": [{"narration": "さて、今回は富士山の標高について解説していきますので最後までぜひご覧ください。"}, {"narration": "富士山は高いです。とても有名です。多くの人が登ります。"}, {"narration": "富士山は高いです。"}]}
     t = " ".join(tempo_issues(slow)); assert "冒頭" in t and "つなぎ" in t and "語尾" in t and "繰り返し" in t
     assert tempo_issues({"scenes": [{"narration": "富士山、実は伸びてる？"}, {"narration": "答えはノー。"}, {"narration": "でも測り方で変わるんです。"}]}) == []
+
+def test_tempo_speech_style():
+    from factory.scriptgen import tempo_issues, build_prompt
+    sc = {"scenes": [{"narration": "富士山、実は伸びてる？"}, {"narration": "答えはノーです。"}, {"narration": "測り方で変わるんです。"}]}
+    assert any("くだけた" in x for x in tempo_issues(sc, "casual")) and tempo_issues(sc, "desu") == []
+    p = build_prompt({"title": "t"}, {"name": "g", "style": {"speech": "casual"}}, "question", 60, "", [])
+    assert "です・ます」は使わない" in p
+
+def test_thread_aizuchi_marked():
+    from factory.scriptgen import thread_to_scenes
+    posts = [{"no": i + 1, "poster": "イッチ" if i == 0 else "A", "text": "草" if i == 1 else "これは長めの普通のレスやで。ほんまに。"} for i in range(8)]
+    s = {"thread_title": "t", "views": [{"posts": posts[:4]}, {"posts": posts[4:]}]}; assert thread_to_scenes(s) == []
+    az = [x["on_screen"]["post"]["aizuchi"] for x in s["scenes"]]; assert az[1] and not az[0] and not az[3]

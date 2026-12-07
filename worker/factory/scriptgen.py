@@ -17,11 +17,16 @@ CHARS_PER_SEC = 6.6   # VOICEVOX 話速1.05のナレーション目安
 TEMPO = ("1シーン=1つの情報。1文は35字以内、短い文と少し長い文を混ぜてリズムを作る。"
          "最初の1文は20字以内で、結論の手前まで言い切る強い一言(問い・意外な事実・否定)。挨拶・自己紹介・「今回は〜を解説します」は書かない。"
          "前置き・つなぎの言葉(さて/それでは/ということで/皆さん/見ていきましょう/いかがでしたか/について解説)は使わない。同じ内容を言い直さない。"
-         "語尾を変化させる(「です」「ます」を3文続けない。体言止め・問いかけ・「〜なんです」「〜だった」を混ぜる)。"
          "中盤(4割あたり)に「でも実は」「ここからが本題」のような引き直しを1回入れ、答えは引っ張りすぎず次のシーンで出す。最後の1文は短く言い切る。")
 TEMPO_THREAD = ("1レスは基本15〜40字、長くても60字。長い説明は2レスに分けるか住人のツッコミを挟む。"
-                "テンポ良く「振り→反応→ボケ/ツッコミ→オチ」を繰り返し、同じ内容の相づちレス(それな/わかる だけ等)を続けない。"
+                "テンポ良く「振り→反応→ボケ/ツッコミ→オチ」を繰り返す。短い相づち・反応レス(それな/草/ファッ!?/マジか 等、12字以内)は続けてもよく、その場合は kind を aizuchi にする(読み上げの間を詰めてテンポよく流す)。"
                 "小オチ・大オチのレスは短く(25字以内)切れ味よく。スレ冒頭のイッチの1レス目で話題と興味を一気に提示する。")
+SPEECH = {"desu": "口調は「です・ます」の丁寧語。ただし語尾を変化させる(「です」「ます」を3文続けない。体言止め・問いかけ・「〜なんです」を混ぜる)。",
+          "casual": "口調は友達に話すようなくだけた話し言葉(「〜だよ」「〜なんだ」「〜じゃん」「〜だった」、体言止め・問いかけ)。「です・ます」は使わない。"}
+
+def speech_of(genre: dict) -> str:
+    v = (genre.get("style") or {}).get("speech"); return v if v in SPEECH else "desu"
+
 FILLERS = ("いかがでしたか", "見ていきましょう", "について解説", "ということで", "それでは", "さて、", "皆さん", "みなさん", "ご存知でしょうか")
 
 def choose_structure(db: Repo, genre_id: str, rnd: random.Random | None = None) -> str:
@@ -60,6 +65,7 @@ def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, mate
 "visual":{{"type":"ai|stock|motion","query":"英語の検索語","prompt":"英語の映像プロンプト(単一の連続ショット/文字や会話なし)"}},"importance":0-1,"emphasis":["強調語"],"sfx":"none|reveal|question|shock|funny|tension|sad","fact_refs":["資料の根拠となる一文"]}}],
 "caption":"投稿用キャプション","hashtags":["#",""],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
 【テンポ(最重要)】{TEMPO}
+【口調】{SPEECH[speech_of(genre)]}
 scenesは{k}個前後(1シーン{n // k}字前後)、ナレーションは自然な話し言葉。sfx(効果音)は場面の感情に本当に合う時だけ付け、半分以上のシーンは none にする(鳴らしすぎない)。on_screenの数値は資料にあるものだけ。AI映像(type=ai)は最も重要な1〜2シーンのみ。"""
 
 THREAD_CHARS_PER_SEC = 7.2      # まとめ動画は少し速めに読む
@@ -90,7 +96,7 @@ def build_thread_prompt(topic: dict, genre: dict, target_sec: int, material: str
 {src}
 {('【修正指示】' + revise) if revise else ''}
 出力JSON: {{"title":"動画タイトル(【悲報】【朗報】【驚愕】などの隅付き括弧で始める)","thread_title":"スレタイ","hook":"冒頭の一言",
-"views":[{{"posts":[{{"no":1,"poster":"イッチ|A|B|C|D|E|F","text":"本文","style":"normal|big|red|blue","reply_to":[],"ochi":"none|small|big"}}]{chara_json}}}],
+"views":[{{"posts":[{{"no":1,"poster":"イッチ|A|B|C|D|E|F","text":"本文","style":"normal|big|red|blue","reply_to":[],"ochi":"none|small|big","kind":"normal|aizuchi"}}]{chara_json}}}],
 "caption":"投稿用キャプション","hashtags":["#"],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
 【テンポ(最重要)】{TEMPO_THREAD}
 style: 小オチ・大オチや驚きのレスは big / red / blue で目立たせる。それ以外は normal。posterは同じ人なら同じ記号。"""
@@ -115,11 +121,12 @@ def thread_to_scenes(s: dict, roles: list[str] | None = None) -> list[str]:
             style = p.get("style") or "normal"
             if ochi == "big": style = "big" if style == "normal" else style
             elif ochi == "small" and style == "normal": style = "red"
-            scenes.append({"narration": text if re.search(r"[。！？!?ｗw草]$", text) else text + "。", "lines": [{"speaker": poster, "text": text, "emotion": "neutral"}],
+            aizuchi = ochi == "none" and (p.get("kind") == "aizuchi" or len(re.sub(r"[。、！？!?ｗw\s]", "", text)) <= 8)     # 短い相づち・反応レス
+            scenes.append({"narration": text if re.search(r"[。！？!?ｗw草]$", text) else text + "。", "lines": [{"speaker": poster, "text": text, "emotion": "neutral", "aizuchi": aizuchi}],
                            "on_screen": {"post": {"no": int(p.get("no") or no), "name": "イッチ" if poster == "イッチ" else "名無しさん", "id": pid(poster), "text": text, "style": style,
-                                                  "reply_to": [int(x) for x in (p.get("reply_to") or []) if str(x).isdigit()], "op": poster == "イッチ", "ochi": ochi}, "view": vi,
+                                                  "reply_to": [int(x) for x in (p.get("reply_to") or []) if str(x).isdigit()], "op": poster == "イッチ", "ochi": ochi, "aizuchi": aizuchi}, "view": vi,
                                          "thread_title": s.get("thread_title") or s.get("title")},
-                           "visual": {"type": "motion"}, "importance": 0.4, "emphasis": [], "sfx": "shock" if ochi == "big" else "reveal" if ochi == "small" else "funny", "char_visible": False})
+                           "visual": {"type": "motion"}, "importance": 0.4, "emphasis": [], "sfx": "shock" if ochi == "big" else "reveal" if ochi == "small" else "none" if aizuchi else "funny", "char_visible": False})
         if roles:
             lines = [l for l in (v.get("chara") or []) if isinstance(l, dict) and (l.get("text") or "").strip()]
             if not lines: errs.append(f"ビュー{vi + 1}のキャラの掛け合い(chara)が無い"); continue
@@ -146,7 +153,7 @@ def validate(s: dict, target_sec: int) -> list[str]:
 def _sentences(t: str) -> list[str]:
     return [x for x in re.split(r"(?<=[。！？!?])", t or "") if x.strip()]
 
-def tempo_issues(s: dict) -> list[str]:
+def tempo_issues(s: dict, speech: str = "desu") -> list[str]:
     """テンポの悪さを機械的に検出(長すぎる文・長すぎるシーン・つなぎ言葉・同じ語尾の連続・言い直し・弱い冒頭)。品質条件ではなく、直せる時だけ直す。"""
     sc = s.get("scenes") or []; thread = s.get("format") == "thread"; out = []
     texts = [x.get("narration", "") for x in sc if not thread or (x.get("on_screen") or {}).get("post")]
@@ -164,10 +171,15 @@ def tempo_issues(s: dict) -> list[str]:
         if lo: out.append(f"オチのレスが長い({len(lo)}個。25字以内で切れ味よく)")
     fill = sorted({f for f in FILLERS if any(f in t for t in texts)})
     if fill: out.append(f"前置き・つなぎ言葉を削る: {fill}")
-    run = 0
-    for y in sents:
-        run = run + 1 if re.search(r"(です|ます|でした|ました)[。！!]?$", y) else 0
-        if run >= 3: out.append("「です・ます」の語尾が3文以上続いている(体言止め・問いかけを混ぜる)"); break
+    polite = [bool(re.search(r"(です|ます|でした|ました|でしょう)[。！？!?]?$", y)) for y in sents]
+    if thread: pass
+    elif speech == "casual":
+        if sum(polite) > max(1, len(sents) * 0.15): out.append("「です・ます」が混ざっている(くだけた話し言葉に統一)")
+    else:
+        run = 0
+        for f in polite:
+            run = run + 1 if f else 0
+            if run >= 3: out.append("「です・ます」の語尾が3文以上続いている(体言止め・問いかけを混ぜる)"); break
     norm = [re.sub(r"[、。！？!?\s]", "", y) for y in sents]
     if len(set(norm)) < len(norm): out.append("同じ文を繰り返している")
     return out
@@ -198,7 +210,7 @@ def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material:
         errs += validate(s, target_sec)
         if not errs:
             s["structure"] = structure; s["narration"] = "".join(x["narration"] for x in s["scenes"]); s["_provider"] = meta["provider"]
-            tem = tempo_issues(s); s["tempo_issues"] = tem
+            tem = tempo_issues(s, speech_of(genre)); s["tempo_issues"] = tem
             if best is None or len(tem) < len(best["tempo_issues"]): best = s
             if not tem or polished: return best                     # テンポの問題が無い/1回直した後は、良い方を採用(テンポだけで保留はしない)
             polished = True; revise = (base_fix + " / " if base_fix else "") + "内容はそのままで、テンポを良くして書き直してください: " + " / ".join(tem); continue

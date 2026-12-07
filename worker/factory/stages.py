@@ -220,6 +220,10 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
             if sp in chars: return {**g["voice"], **{k: v for k, v in (chars[sp]["row"].get("voice") or {}).items() if k != "credit"}, "pause": 0.25}      # キャラは自分の声
             return {**vset, "speaker": vmap.get(sp, pool[0]), "speed": speed, "pause": 0.22}
         items = [{"text": x["lines"][0]["text"], "speaker": x["lines"][0]["speaker"], "voice": voice_for(x["lines"][0]["speaker"])} for x in sc_script]
+        az = [bool(x["lines"][0].get("aizuchi")) for x in sc_script]
+        for i, it in enumerate(items):                    # 相づちレスは少し速く読み、前後の間を詰めてテンポよく流す
+            if az[i]: it["voice"] = {**it["voice"], "speed": float(it["voice"].get("speed", 1.0)) + 0.1}
+            if az[i] or (i + 1 < len(az) and az[i + 1]): it["voice"] = {**it["voice"], "pause": 0.06}
         res = build_dialogue(ctx.voicevox, items, wav, dictionary); counts = [1] * len(scenes)
     elif dialogue:    # 掛け合い: セリフごとに話者(キャラ)の声で合成
         voices = {m["role"]: {**g["voice"], **{k: v for k, v in (m["row"]["voice"] or {}).items() if k != "credit"}} for m in cast}
