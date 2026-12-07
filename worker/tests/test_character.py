@@ -179,3 +179,12 @@ def test_models_are_discovered_and_image_model_falls_back():
         out = vision.make_variants(DB(), "k", Image.new("RGBA", (32, 32)), ["expr_smile"], cfg, H(), log=logs.append, sleep=lambda s: None)
     finally: B.reserve, B.commit, B.log_usage = orig
     assert "expr_smile" in out and cfg["used_model"] == "gemini-3.1-flash-image" and any("切り替え" in l for l in logs)
+
+def test_matte_white_character_on_white_background():
+    from PIL import ImageDraw
+    im = Image.new("RGB", (1200, 1200), (255, 255, 255)); d = ImageDraw.Draw(im)
+    d.ellipse([350, 150, 850, 650], fill=(255, 255, 255), outline=(60, 60, 60), width=2)      # 白い顔・細い輪郭線(2px)
+    d.rectangle([420, 640, 780, 1100], fill=(250, 250, 250), outline=(60, 60, 60), width=2)  # 白い胴体
+    d.line([(600, 640), (600, 645)], fill=(255, 255, 255), width=3)                          # 線の小さな隙間
+    out, rep = imaging.matte(im.convert("RGBA")); a = np.asarray(out.getchannel("A"))
+    assert a[5, 5] == 0 and a[400, 600] == 255 and a[900, 600] == 255                         # 背景は透明、白い顔・胴体は残る

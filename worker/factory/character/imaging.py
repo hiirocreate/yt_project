@@ -41,7 +41,11 @@ def matte(im: Image.Image, tol: float = 34.0, soft: float = 18.0) -> tuple[Image
     # 縁の色のばらつきが大きい=単色背景ではない
     edge_std = float(np.std(np.concatenate([rgb[:6].reshape(-1, 3), rgb[-6:].reshape(-1, 3)]), axis=0).mean())
     dist = np.sqrt(((rgb - bg) ** 2).sum(axis=2)); h, w = dist.shape; s = max(1, int(max(h, w) / 360))
-    small = dist[::s, ::s] < tol; sh, sw = small.shape; seen = np.zeros_like(small, bool); dq: deque = deque()
+    # 輪郭線を「壁」にして縁から塗りつぶす。白いキャラ×白背景でも線で止まるよう、①線を少し太らせて隙間を塞ぎ ②縮小時は1画素でも線があれば壁(間引きで細い線を見落とさない)
+    k = max(3, int(max(h, w) / 300)) | 1
+    wall = np.asarray(Image.fromarray(((dist >= tol) * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(k))) > 0
+    ph, pw = -h % s, -w % s; wp = np.pad(wall, ((0, ph), (0, pw)), constant_values=False)
+    small = ~wp.reshape(wp.shape[0] // s, s, wp.shape[1] // s, s).any(axis=(1, 3)); sh, sw = small.shape; seen = np.zeros_like(small, bool); dq: deque = deque()
     for x in range(sw):
         for y in (0, sh - 1):
             if small[y, x] and not seen[y, x]: seen[y, x] = True; dq.append((y, x))
@@ -53,7 +57,8 @@ def matte(im: Image.Image, tol: float = 34.0, soft: float = 18.0) -> tuple[Image
         for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
             if 0 <= ny < sh and 0 <= nx < sw and small[ny, nx] and not seen[ny, nx]: seen[ny, nx] = True; dq.append((ny, nx))
     bgmask = np.kron(seen, np.ones((s, s), bool))[:h, :w]
-    if bgmask.shape != (h, w): bgmask = np.pad(bgmask, ((0, h - bgmask.shape[0]), (0, w - bgmask.shape[1])), mode="edge")
+    grow = (k + 2 * s) | 1                                     # 壁の手前に残った背景を線の所まで戻す(線の外側だけ。隙間越しには広がらない距離)
+    bgmask = np.asarray(Image.fromarray((bgmask * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(grow))) > 0
     bgmask &= dist < tol + soft                                # 縮小誤差をフルサイズの色距離で補正
     alpha = np.where(bgmask, np.clip((dist - tol * 0.5) / max(soft + tol * 0.5, 1), 0, 1), 1.0)   # 境界は滑らかに
     a_img = Image.fromarray((alpha * 255).astype(np.uint8)).filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(0.8))   # 1px縮めて背景色のフリンジを除去
