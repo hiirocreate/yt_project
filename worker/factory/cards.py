@@ -179,17 +179,18 @@ def post_time(date0, no: int):
     sec = sum(25 + (k * 53) % 140 + k * 4 for k in range(max(no - 1, 0))); return date0 + _dt.timedelta(seconds=sec, milliseconds=(no * 370) % 1000)
 
 def thread_date0(seed: str, given: str | None = None, today=None):
-    """スレ立て日時: 台本が指定した日時(内容が日時に関わる時)を優先。無ければ過去の適当な日時(2010〜2022年・夜が多め)。未来・制作日にはしない。"""
+    """スレ立て日時: 台本が指定した日時(内容が日時に関わる時)を優先。無ければ過去の適当な日時(2010年〜制作日の半年前・夜が多め)。半年以内・未来・制作日にはしない。"""
     import datetime as _dt, hashlib, re as _re
     today = today or _dt.datetime.now()
     m = _re.match(r"(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2}))?", given or "")
     if m:
         try:
             d = _dt.datetime(int(m[1]), int(m[2]), int(m[3]), int(m[4] or 21), int(m[5] or 0), 7)
-            if d < today - _dt.timedelta(days=30): return d
+            if d <= today - _dt.timedelta(days=183): return d                 # 半年以上前の日時だけ使う
         except ValueError: pass
     h = int(hashlib.md5(seed.encode()).hexdigest(), 16)
-    day = _dt.datetime(2010, 1, 1) + _dt.timedelta(days=h % (13 * 365)); hour = [20, 21, 22, 23, 0, 1, 18, 19, 12, 15][h // 7 % 10]
+    lo = _dt.datetime(2010, 1, 1); span = max((today - _dt.timedelta(days=183) - lo).days, 1)   # 2010年〜制作日の半年前まで
+    day = lo + _dt.timedelta(days=h % span); hour = [20, 21, 22, 23, 0, 1, 18, 19, 12, 15][h // 7 % 10]
     return day.replace(hour=hour, minute=h // 11 % 60, second=h // 13 % 60)
 
 def thread_card(posts: list[dict], idx: int, start: int, thread_title: str, style: dict, dest: Path, date0=None, dim: bool = False, show_date: bool = True) -> Path:

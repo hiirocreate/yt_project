@@ -173,9 +173,11 @@ def test_thread_dates_labels_and_title_card(tmp_path):
     from factory import cards
     from factory.scriptgen import strip_labels
     now = dt.datetime(2026, 12, 7, 12, 0)
-    d = cards.thread_date0("p1", "", now); assert d.year <= 2022 and d == cards.thread_date0("p1", "", now)      # 過去の適当な日時(毎回同じ)
+    d = cards.thread_date0("p1", "", now); assert d <= now - dt.timedelta(days=183) and d == cards.thread_date0("p1", "", now)      # 半年以上前の適当な日時(毎回同じ)
+    assert all(cards.thread_date0(f"s{i}", "", now) <= now - dt.timedelta(days=183) for i in range(300))
     assert cards.thread_date0("p1", "2011-03-11 14:50", now) == dt.datetime(2011, 3, 11, 14, 50, 7)               # 内容に合わせた日時
-    assert cards.thread_date0("p1", "2026-12-07 10:00", now).year <= 2022                                          # 制作日付近は使わない
+    assert cards.thread_date0("p1", "2026-12-07 10:00", now) <= now - dt.timedelta(days=183)                      # 制作日付近は使わない
+    assert cards.thread_date0("p1", "2026-08-01 21:00", now) != dt.datetime(2026, 8, 1, 21, 0, 7)                  # 半年以内の指定も使わない
     assert cards.post_time(d, 1) < cards.post_time(d, 2) < cards.post_time(d, 10)
     assert strip_labels("【小オチ】それな") == "それな" and strip_labels("大オチ：草") == "草" and strip_labels("オチがないやんけ") == "オチがないやんけ"
     assert cards.title_card("【悲報】ワイ、富士山の高さを3000mだと思っていたｗｗｗ", {}, tmp_path / "t.png").exists()
