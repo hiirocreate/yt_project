@@ -137,3 +137,9 @@ def test_stock_relevance_filters_unrelated_items():
     assert relevance(q, {"desc": "aerial view of snowy mountain peak at sunrise"}) > 0.6
     assert relevance(q, {"desc": "woman drinking coffee in cafe"}) == 0
     assert relevance(q, {"desc": "mountains, snow, landscape"}) >= 0.34
+
+def test_thread_voice_pool_auto_and_manual():
+    from factory.stages import thread_voice_pool as t
+    auto = t({}, {"speaker": 3}, [2]); assert auto[0] == 3 and 2 not in auto and len(set(auto)) == len(auto)   # 自動: イッチ=ナレーションの声、キャラの声とは被らない
+    assert t({"thread_voices": [5, 6]}, {"speaker": 3}, []) == [5, 6]                                           # 旧設定(モード無し・ID有り)は手動扱い
+    assert t({"thread_voices": [5, 6], "thread_voice_mode": "auto"}, {"speaker": 3}, [])[0] == 3
