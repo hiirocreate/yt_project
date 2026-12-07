@@ -188,3 +188,18 @@ def test_matte_white_character_on_white_background():
     d.line([(600, 640), (600, 645)], fill=(255, 255, 255), width=3)                          # 線の小さな隙間
     out, rep = imaging.matte(im.convert("RGBA")); a = np.asarray(out.getchannel("A"))
     assert a[5, 5] == 0 and a[400, 600] == 255 and a[900, 600] == 255                         # 背景は透明、白い顔・胴体は残る
+
+def test_fx_tint_only_on_skin_and_no_box():
+    from factory.character import fx
+    base, _ = imaging.matte(draw()); E = fx.Effects(base.size, (290, 170, 610, 540), base, [(348, 350, 412, 410), (488, 350, 552, 410)])
+    a0 = np.asarray(base).astype(int)
+    for emo in ("depressed", "angry", "smile", "mock", "sad"):
+        out = np.asarray(E.apply(base.copy(), emo, 0.5)).astype(int); diff = np.abs(out - a0).sum(axis=2)
+        assert diff[300, 450] == 0 if emo in ("smile",) else True
+        assert diff[200, 300] == 0 and diff[150, 450] < 3 and diff[700, 450] == 0          # 髪・後ろ髪・服(胴体)には色が乗らない(四角い枠もモヤも出ない)
+        assert diff[5, 5] == 0                                                             # 背景(透明)にも出ない
+    assert np.abs(np.asarray(E.apply(base.copy(), "angry", 0.5)).astype(int) - a0)[480, 450].sum() > 10        # 顔の肌には乗る
+
+def test_name_reading_dictionary():
+    from factory.stages import name_readings
+    assert name_readings([{"name": "紫苑", "voice": {"reading": "しおん"}}, None, {"name": "ずんだ", "voice": {}}]) == {"紫苑": "しおん"}

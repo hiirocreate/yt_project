@@ -186,6 +186,15 @@ def h_assets(ctx: Ctx, job: dict) -> dict:
     return {"ai": contains_ai, "notes": log}
 
 # ---------------------------------------------------------------- voice + subtitles
+def name_readings(rows: list) -> dict:
+    """キャラクターに設定した「名前の読み」→ 読み上げ辞書。名前の後ろに付く呼び方(ちゃん/さん/くん)もまとめて読めるよう名前単体で登録。"""
+    out = {}
+    for r in rows:
+        if not r: continue
+        y = ((r.get("voice") or {}).get("reading") or "").strip(); nm = (r.get("name") or "").strip()
+        if y and nm and y != nm: out[nm] = y
+    return out
+
 THREAD_AUTO_VOICES = [2, 8, 10, 13, 14, 16, 11, 9, 12, 21, 23, 47]
 
 def thread_voice_pool(st: dict, vset: dict, chara_voices: list) -> list[int]:
@@ -206,6 +215,7 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
     from . import reading
     dictionary = {**reading.llm_readings(ctx.llm, narr), **dictionary}            # 難読語・同形異音語の読み(LLM) < 登録辞書(優先)
     cast = cast_of(db, p); sc_script = _latest_script(db, pid)["scenes"] or []
+    dictionary = {**dictionary, **name_readings([chrow] + [m["row"] for m in cast])}     # キャラ名の読み(設定があれば最優先)
     thread = bool(sc_script) and any((x.get("on_screen") or {}).get("post") for x in sc_script) and all((x.get("on_screen") or {}).get("post") or "chara_view" in (x.get("on_screen") or {}) for x in sc_script) and len(sc_script) == len(scenes)
     dialogue = not thread and len(cast) >= 2 and all(isinstance(x.get("lines"), list) and x["lines"] for x in sc_script) and len(sc_script) == len(scenes)
     chars: dict = {}

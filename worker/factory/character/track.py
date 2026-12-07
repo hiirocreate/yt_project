@@ -41,8 +41,7 @@ class Puppet:
     def compose(self, mouth_w: np.ndarray | None, blink: float, expr: str | None, pose: tuple | None, fx_t: float | None = None) -> Image.Image:
         f = self._compose(mouth_w, blink, expr, pose)
         if fx_t is not None and self.fx_enabled and expr not in self.fx_baked:    # 漫符(顔色・怒りマーク・汗など)。AIが画風どおり描いた表情ならそちらを使う
-            L = self.fx.layer(expr, fx_t)
-            if L is not None: f.alpha_composite(L)
+            f = self.fx.apply(f, expr, fx_t)
         return f
 
     def _compose(self, mouth_w: np.ndarray | None, blink: float, expr: str | None, pose: tuple | None) -> Image.Image:

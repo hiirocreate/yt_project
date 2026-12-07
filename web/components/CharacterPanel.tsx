@@ -11,7 +11,7 @@ const GenrePicker = ({ genres, sel, setSel }: { genres: { id: string; name: stri
 
 /** 1画面でキャラクターを登録: 名前・使うチャンネル(ジャンル)・声・基本イラスト(・口を開けた差分)・権利確認 → 保存と同時にモデル化を開始。 */
 export function NewCharacter({ genres }: { genres: { id: string; name: string }[] }) {
-  const r = useRouter(); const [name, setName] = useState(""); const [sel, setSel] = useState<string[]>([]); const [per, setPer] = useState(""); const [speaker, setSpeaker] = useState(3); const [credit, setCredit] = useState("VOICEVOX:ずんだもん");
+  const r = useRouter(); const [name, setName] = useState(""); const [yomi, setYomi] = useState(""); const [sel, setSel] = useState<string[]>([]); const [per, setPer] = useState(""); const [speaker, setSpeaker] = useState(3); const [credit, setCredit] = useState("VOICEVOX:ずんだもん");
   const [base, setBase] = useState<File | null>(null); const [vars, setVars] = useState<Record<string, File | null>>({}); const [ok, setOk] = useState(false); const [auto, setAuto] = useState(true);
   const [busy, setBusy] = useState(false); const [step, setStep] = useState(""); const [msg, setMsg] = useState("");
   const prev = (f: File | null) => f ? <img src={URL.createObjectURL(f)} alt="" className="h-24 w-24 object-contain rounded bg-[repeating-conic-gradient(#222_0_25%,#2c2c2c_0_50%)_50%/16px_16px]" /> : null;
@@ -20,7 +20,7 @@ export function NewCharacter({ genres }: { genres: { id: string; name: string }[
     try {
       setStep("キャラクターを登録中…"); const c = await api("/api/characters", "POST", { name, genre_ids: sel }); if (!c.ok) throw new Error(c.data?.message ?? "登録できませんでした"); const id = c.data.id as string;
       const sb = supabaseBrowser(); const { data: ch } = await sb.from("characters").select("code,voice").eq("id", id).single();
-      await sb.from("characters").update({ personality: per, voice: { ...(ch?.voice ?? {}), speaker, credit } }).eq("id", id);
+      await sb.from("characters").update({ personality: per, voice: { ...(ch?.voice ?? {}), speaker, credit, ...(yomi.trim() ? { reading: yomi.trim() } : {}) } }).eq("id", id);
       const todo = [[base, "base"], ...QUICK_VARIANTS.map(([k]) => [vars[k] ?? null, k])] as [File | null, string][]; let n = 0; const tot = todo.filter((x) => x[0]).length;
       for (const [f, label] of todo) { if (!f) continue; n++;
         setStep(`画像をアップロード中…（${n}/${tot}：${label === "base" ? "基本" : QUICK_VARIANTS.find((q) => q[0] === label)?.[1]}）`); const u = await uploadToDrive(f, `06_Characters/${id}`);
@@ -33,6 +33,7 @@ export function NewCharacter({ genres }: { genres: { id: string; name: string }[
   }
   return <form className="card p-4 space-y-4" onSubmit={submit}><h2 className="font-bold">＋ キャラクターを登録（この画面だけで完了）</h2>
     <Field label="名前"><input className="inp" value={name} onChange={(e) => setName(e.target.value)} required maxLength={40} /></Field>
+    <Field label="名前の読み（ひらがな・任意）" hint="漢字の名前を正しく読み上げるために使います。例: 紫苑 → しおん"><input className="inp" value={yomi} onChange={(e) => setYomi(e.target.value)} maxLength={60} placeholder="しおん" /></Field>
     <div><span className="lbl">使うチャンネル（ジャンル）。複数選べます</span><GenrePicker genres={genres} sel={sel} setSel={setSel} /></div>
     <div className="grid sm:grid-cols-2 gap-3">
       <div><span className="lbl">基本イラスト（必須・正面・口を閉じた状態）</span><input type="file" accept="image/png,image/webp,image/jpeg" className="inp" onChange={(e) => setBase(e.target.files?.[0] ?? null)} />{prev(base)}</div>
@@ -48,11 +49,11 @@ export function NewCharacter({ genres }: { genres: { id: string; name: string }[
 }
 
 /** 名前・説明・使うチャンネル(ジャンル)の変更と、キャラクターの削除。 */
-export function CharacterEdit({ c, genres }: { c: { id: string; name: string; description: string | null; genre_ids: string[] }; genres: { id: string; name: string }[] }) {
-  const r = useRouter(); const [name, setName] = useState(c.name); const [desc, setDesc] = useState(c.description ?? ""); const [sel, setSel] = useState<string[]>(c.genre_ids ?? []); const [busy, setBusy] = useState(false); const [msg, setMsg] = useState("");
-  return <div className="card p-3 space-y-3"><div className="grid sm:grid-cols-2 gap-3"><Field label="名前"><input className="inp" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} /></Field><Field label="説明（任意）"><input className="inp" value={desc} onChange={(e) => setDesc(e.target.value)} maxLength={500} /></Field></div>
+export function CharacterEdit({ c, genres }: { c: { id: string; name: string; description: string | null; genre_ids: string[]; voice?: { reading?: string } | null }; genres: { id: string; name: string }[] }) {
+  const r = useRouter(); const [name, setName] = useState(c.name); const [yomi, setYomi] = useState<string>(c.voice?.reading ?? ""); const [desc, setDesc] = useState(c.description ?? ""); const [sel, setSel] = useState<string[]>(c.genre_ids ?? []); const [busy, setBusy] = useState(false); const [msg, setMsg] = useState("");
+  return <div className="card p-3 space-y-3"><div className="grid sm:grid-cols-2 gap-3"><Field label="名前"><input className="inp" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} /></Field><Field label="名前の読み（ひらがな）" hint="読み上げで使います"><input className="inp" value={yomi} onChange={(e) => setYomi(e.target.value)} maxLength={60} placeholder="例: しおん" /></Field><Field label="説明（任意）"><input className="inp" value={desc} onChange={(e) => setDesc(e.target.value)} maxLength={500} /></Field></div>
     <div><span className="lbl">使うチャンネル（ジャンル）</span><GenrePicker genres={genres} sel={sel} setSel={setSel} /></div>
-    <div className="flex flex-wrap items-center gap-2"><button disabled={busy || !name.trim()} className="btn btn-acc disabled:opacity-60" onClick={async () => { setBusy(true); const x = await api(`/api/characters/${c.id}`, "PATCH", { name: name.trim(), description: desc, genre_ids: sel }); setBusy(false); setMsg(x.ok ? "保存しました" : x.data?.message ?? "保存できませんでした"); if (x.ok) r.refresh(); }}><Busy on={busy}>変更を保存</Busy></button>
+    <div className="flex flex-wrap items-center gap-2"><button disabled={busy || !name.trim()} className="btn btn-acc disabled:opacity-60" onClick={async () => { setBusy(true); const x = await api(`/api/characters/${c.id}`, "PATCH", { name: name.trim(), reading: yomi.trim(), description: desc, genre_ids: sel }); setBusy(false); setMsg(x.ok ? "保存しました" : x.data?.message ?? "保存できませんでした"); if (x.ok) r.refresh(); }}><Busy on={busy}>変更を保存</Busy></button>
       <ActionButton danger method="DELETE" url={`/api/characters/${c.id}`} to="/characters" label="🗑 削除" confirm="このキャラクターを完全に削除します（元に戻せません。Drive上の画像は残ります）。動画で使用済みの場合は削除できません。よろしいですか？" />{msg && <span role="status" className="text-sm text-emerald-300">{msg}</span>}</div></div>;
 }
 
@@ -139,7 +140,8 @@ export function RightsPanel({ characterId, character, rights }: { characterId: s
   const r = useRouter(); const il = rights.find((x) => x.kind === "illustration") ?? {}; const [f, setF] = useState({ holder: il.holder ?? "", license: il.license ?? "", terms_url: il.terms_url ?? "", commercial_ok: il.commercial_ok ?? true, credit_text: il.credit_text ?? "", originality_checked: il.originality_checked ?? false });
   const [v, setV] = useState<Record<string, any>>(character.voice ?? {}); const [per, setPer] = useState(character.personality ?? ""); const [lay, setLay] = useState(character.layout_default ?? "left"); const [msg, setMsg] = useState("");
   return <form className="space-y-3" onSubmit={async (e) => { e.preventDefault(); const sb = supabaseBrowser();
-    const a = await sb.from("characters").update({ voice: v, personality: per, layout_default: lay }).eq("id", characterId);
+    const { data: cur } = await sb.from("characters").select("voice").eq("id", characterId).maybeSingle();     // 名前の読みは「基本情報」側で管理(古い値で上書きしない)
+    const a = await sb.from("characters").update({ voice: { ...v, reading: cur?.voice?.reading ?? v.reading }, personality: per, layout_default: lay }).eq("id", characterId);
     const b = il.id ? await sb.from("character_rights").update({ ...f, kind: "illustration" }).eq("id", il.id) : await sb.from("character_rights").insert({ ...f, kind: "illustration", character_id: characterId });
     setMsg(a.error || b.error ? "保存できませんでした" : "保存しました"); r.refresh(); }}>
     <div className="card p-3 grid sm:grid-cols-2 gap-3"><h3 className="font-bold sm:col-span-2">イラストの権利</h3><Field label="権利者"><input className="inp" value={f.holder} onChange={(e) => setF({ ...f, holder: e.target.value })} /></Field><Field label="ライセンス/利用条件"><input className="inp" value={f.license} onChange={(e) => setF({ ...f, license: e.target.value })} placeholder="例: 自作(ChatGPT生成・商用利用可の範囲で使用)" /></Field>
