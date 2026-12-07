@@ -7,7 +7,7 @@ import base64, os
 def test_migration_applies_and_seeds(db):
     assert {g["slug"] for g in db.where("genres")} == {"genre-a", "genre-b"}
     assert db.setting("ai_budget")["base"] == 16.8 and db.setting("ai_video")["model"] == "gemini-omni-1.2-flash"
-    assert db.one("select count(*) c from information_schema.tables where table_schema='public'")["c"] == 24   # 仕様の20テーブル + キャラクター4テーブル
+    assert db.one("select count(*) c from information_schema.tables where table_schema='public'")["c"] == 27   # 仕様の20テーブル + キャラクター4テーブル + 伸ばす機能3テーブル
 
 def test_job_idempotency_and_claim(db):
     a = db.enqueue("plan", None, {}, idem="k1"); b = db.enqueue("plan", None, {}, idem="k1")
