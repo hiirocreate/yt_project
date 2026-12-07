@@ -45,3 +45,58 @@ class YouTube:
             self.http.request("POST", "https://www.googleapis.com/upload/youtube/v3/thumbnails/set", params={"videoId": video_id}, data=thumb.read_bytes(),
                               headers={"Authorization": f"Bearer {self._token()}", "Content-Type": "image/jpeg"}, service="youtube", retries=0); return True
         except Exception: return False
+
+    # ------------------------------------------------------------ 伸ばす機能(youtube.force-ssl / yt-analytics.readonly が必要)
+    API = "https://www.googleapis.com/youtube/v3"
+    def _api(self, method: str, path: str, **kw) -> dict:
+        """growth系は service='youtube-growth'(403でも認証切れ扱いにせず、権限不足として扱う)。"""
+        h = {"Authorization": f"Bearer {self._token()}"}
+        r = self.http.request(method, f"{self.API}/{path}", headers=h, service="youtube-growth", retries=2, **kw)
+        return r.json() if r.content else {}
+
+    def comment_threads(self, video_id: str, max_pages: int = 3) -> list[dict]:
+        """動画のコメント(スレッド)一覧。1回1unit。返信も含めて返す(自分が返信済みか判定するため)。"""
+        out, tok = [], None
+        for _ in range(max_pages):
+            r = self._api("GET", "commentThreads", params={"part": "snippet,replies", "videoId": video_id, "maxResults": 100, "order": "time", "textFormat": "plainText", **({"pageToken": tok} if tok else {})})
+            out += r.get("items", []); tok = r.get("nextPageToken")
+            if not tok: break
+        return out
+
+    def reply(self, parent_id: str, text: str) -> str:
+        """コメントへの返信(comments.insert, 50units)。"""
+        return self._api("POST", "comments", params={"part": "snippet"}, json={"snippet": {"parentId": parent_id, "textOriginal": text[:900]}}).get("id", "")
+
+    def post_comment(self, video_id: str, text: str) -> str:
+        """動画へのコメント(commentThreads.insert, 50units)。固定(ピン留め)はAPIでは不可。"""
+        return self._api("POST", "commentThreads", params={"part": "snippet"}, json={"snippet": {"videoId": video_id, "topLevelComment": {"snippet": {"textOriginal": text[:900]}}}}).get("id", "")
+
+    def video_snippet(self, video_id: str) -> dict:
+        items = self._api("GET", "videos", params={"part": "snippet,statistics", "id": video_id}).get("items") or []
+        return items[0] if items else {}
+
+    def update_snippet(self, video_id: str, title: str | None = None, description: str | None = None) -> None:
+        """タイトル・説明の差し替え(videos.update, 50units)。categoryId等は現在値を引き継ぐ。"""
+        cur = self.video_snippet(video_id).get("snippet") or {}
+        sn = {k: cur[k] for k in ("title", "description", "tags", "categoryId", "defaultLanguage", "defaultAudioLanguage") if k in cur}
+        if title: sn["title"] = title[:100]
+        if description is not None: sn["description"] = description[:5000]
+        sn.setdefault("categoryId", "22"); self._api("PUT", "videos", params={"part": "snippet"}, json={"id": video_id, "snippet": sn})
+
+    def ensure_playlist(self, title: str, existing: str | None = None) -> str:
+        if existing: return existing
+        return self._api("POST", "playlists", params={"part": "snippet,status"}, json={"snippet": {"title": title[:150], "description": f"{title}の動画まとめ", "defaultLanguage": "ja"}, "status": {"privacyStatus": "public"}})["id"]
+
+    def add_to_playlist(self, playlist_id: str, video_id: str) -> None:
+        self._api("POST", "playlistItems", params={"part": "snippet"}, json={"snippet": {"playlistId": playlist_id, "resourceId": {"kind": "youtube#video", "videoId": video_id}}})
+
+    def analytics(self, video_ids: list[str], start: str, end: str) -> list[dict]:
+        """YouTube Analytics API: 動画ごとの再生数・高評価・コメント・平均視聴率・登録者増。"""
+        if not video_ids: return []
+        h = {"Authorization": f"Bearer {self._token()}"}; out = []
+        for i in range(0, len(video_ids), 200):
+            r = self.http.json("GET", "https://youtubeanalytics.googleapis.com/v2/reports", headers=h, service="youtube-growth", retries=2,
+                               params={"ids": "channel==MINE", "startDate": start, "endDate": end, "dimensions": "video", "filters": "video==" + ",".join(video_ids[i:i + 200]),
+                                       "metrics": "views,likes,comments,averageViewPercentage,averageViewDuration,subscribersGained", "maxResults": 200})
+            cols = [c["name"] for c in r.get("columnHeaders", [])]; out += [dict(zip(cols, row)) for row in r.get("rows") or []]
+        return out

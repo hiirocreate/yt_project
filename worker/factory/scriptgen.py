@@ -32,6 +32,11 @@ FILLERS = ("いかがでしたか", "見ていきましょう", "について解
 def choose_structure(db: Repo, genre_id: str, rnd: random.Random | None = None) -> str:
     rnd = rnd or random.Random(); last = db.q("select structure from video_scripts s join video_projects p on p.id=s.project_id where p.genre_id=%s order by s.created_at desc limit 2", [genre_id])
     recent = [r["structure"] for r in last]; pool = [k for k in STRUCTURES if k not in recent] or list(STRUCTURES)
+    try:                                                        # 再生データで伸びた構成ほど選ばれやすく(伸びない構成も少しは試す)
+        sc = ((db.setting("growth_insights") or {}).get(str(genre_id)) or {}).get("structure_score") or {}
+        if sc and db.setting("growth").get("use_insights", True):
+            return rnd.choices(pool, weights=[min(max(float(sc.get(k, 1.0)), 0.3), 3.0) for k in pool])[0]
+    except Exception: pass
     return rnd.choice(pool)
 
 def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, material: str, sources: list[dict], revise: str = "", character: dict | None = None, cast: list[dict] | None = None, relation: dict | None = None) -> str:
@@ -200,6 +205,11 @@ def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material:
              feedback: str = "", relation: dict | None = None) -> dict:
     """feedback: やり直しの原因(前回の確認待ち理由・品質検査の不合格項目)。同じ問題を繰り返さないよう最初から修正指示として渡す。"""
     base_fix = f"前回の制作で次の問題がありました。原因を踏まえて、同じ問題が起きないように書き直してください: {feedback}" if feedback else ""
+    try:
+        from .growth import prompt_hint
+        hint = prompt_hint(db, genre["id"]) if genre.get("id") else ""
+    except Exception: hint = ""
+    if hint: material = (material or "") + "\n" + hint.replace("企画", "台本")
     revise = base_fix; best = None; polished = False
     for _ in range(tries):
         thread = ((genre.get("style") or {}).get("format") == "thread")

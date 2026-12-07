@@ -30,6 +30,7 @@ export function ChannelRow({ c }: { c: Record<string, any> }) {
       </div>
     <SaveStatus st={st} />
     <div className="pt-1"><ActionButton danger url={`/api/channels/${c.id}/disconnect`} label="🔌 接続を解除" done="解除しました" confirm={`${c.platform === "youtube" ? "YouTube" : "TikTok"}「${c.display_name}」の接続を解除します。\n・${c.platform === "youtube" ? "Google" : "TikTok"}側の許可も取り消します\n・予約中の投稿は「未投稿」に戻ります（投稿履歴は残ります）\nよろしいですか？`} /></div>
+    {c.growth_note && <p className="text-xs text-amber-300">{c.growth_note}</p>}
     {!c.api_audited && <p className="text-xs text-amber-300">{c.platform === "youtube" ? "未審査のAPIでは動画が非公開になる場合があります。" : "未審査のため、公開投稿(Direct Post)は使わず受信箱へ転送します。"}</p>}</div>;
 }
 
@@ -60,6 +61,15 @@ export function SettingsForm({ init }: { init: Record<string, any> }) {
     <div className="card p-3 space-y-3"><h3 className="font-bold">AI動画（Gemini Omni）</h3><div className="grid grid-cols-2 gap-3"><Field label="モデルID"><input className="inp" value={s.ai_video?.model ?? ""} onChange={(e) => set("ai_video", "model", e.target.value)} /></Field>
       <Field label="解像度"><select className="inp" value={s.ai_video?.resolution ?? "720p"} onChange={(e) => set("ai_video", "resolution", e.target.value)}><option>360p</option><option>720p</option><option>1080p</option></select></Field>{n("ai_video", "seconds_per_video", "1本あたりの生成秒数(3〜15)")}{n("ai_video", "max_clips_per_video", "1本あたりの最大クリップ数")}</div>
       <p className="text-xs text-slate-500">Veo 3.1は2026年10月に提供終了のため使用できません。料金は公式の料金表で定期的に確認してください。</p><Save keys={["ai_video"]} /></div>
+    <div className="card p-3 space-y-3"><h3 className="font-bold">伸ばす機能（YouTube・1日1回まとめて実行）</h3>
+      {([["comment_reply", "コメントにAIが短く返信（荒らし・スパム・誹謗中傷には返信しない）"], ["first_comment", "投稿直後に問いかけのコメントを投稿（固定はAPIでは不可）"], ["playlists", "ジャンルごとの再生リストに自動で追加"],
+        ["desc_links", "説明欄に関連動画・シリーズへのリンクを追加"], ["ab_titles", "伸びていない動画のタイトルを別案に差し替え、悪ければ戻す（A/B）"], ["ab_thumbnail", "A/Bのときサムネも作り直す（チャンネルの電話認証が必要）"],
+        ["use_insights", "再生データの傾向を企画・台本・構成の選び方に反映"]] as const).map(([k, l]) =>
+        <label key={k} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={s.growth?.[k] !== false} onChange={(e) => set("growth", k, e.target.checked)} /> {l}</label>)}
+      <div className="grid grid-cols-2 gap-3">{n("growth", "reply_max_per_day", "1日の返信の上限（件）")}{n("growth", "reply_days", "返信する動画（公開から何日まで）")}
+        {n("growth", "ab_after_days", "A/Bを始める（公開から何日後）")}{n("growth", "ab_eval_days", "A/Bの判定（何日後）")}{n("growth", "ab_threshold", "伸びていない基準（ジャンルの中央値の何倍未満）", 0.1)}</div>
+      <p className="text-xs text-slate-500">YouTubeのAPIにはコメントへの「いいね」「ハート」が無いため、代わりに返信します。使うにはYouTubeをもう一度連携してください（権限の追加）。</p>
+      <Save keys={["growth"]} /></div>
     <div className="card p-3 space-y-3"><h3 className="font-bold">AI予算 (USD)</h3><div className="grid grid-cols-2 gap-3">{n("ai_budget", "total", "月額上限", 0.5)}{n("ai_budget", "base", "基本生成", 0.1)}{n("ai_budget", "regen", "再生成・修正", 0.1)}{n("ai_budget", "reserve", "入力・テキスト・予備", 0.1)}</div><Save keys={["ai_budget"]} /></div>
     <div className="card p-3 space-y-3"><h3 className="font-bold">品質基準・保存</h3><div className="grid grid-cols-2 gap-3">{n("quality", "similarity_block", "重複とみなす類似度(0〜1)", 0.05)}{n("quality", "asr_min_ratio", "音声の一致率の下限", 0.01)}{n("storage", "min_free_gb", "Driveの最低空き容量(GB)")}</div><Save keys={["quality", "storage"]} /></div>
     </div>;

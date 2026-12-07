@@ -25,6 +25,6 @@ export async function GET(req: Request) {
   const ch = (await (await fetch("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", { headers: { Authorization: `Bearer ${t.access_token}` } })).json()) as { items?: { id: string; snippet: { title: string } }[] };
   const c = ch.items?.[0]; if (!c) return back("error=nochannel");
   const { data: ex } = await sb.from("channels").select("id").eq("platform", "youtube").eq("external_id", c.id).maybeSingle();
-  const row = { genre_id: genre || null, platform: "youtube", display_name: c.snippet.title, external_id: c.id, status: "connected", token_enc: enc, auto_publish: true, archived_at: null };
+  const row = { genre_id: genre || null, platform: "youtube", display_name: c.snippet.title, external_id: c.id, status: "connected", token_enc: enc, auto_publish: true, archived_at: null, growth_note: null };
   if (ex) await sb.from("channels").update(row).eq("id", ex.id); else await sb.from("channels").insert(row); return back("connected=youtube");
 }

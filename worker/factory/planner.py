@@ -16,11 +16,13 @@ def banned(topic: dict, banned_words: list[str]) -> str | None:
 def plan_topic(db: Repo, llm, genre: dict, count: int = 6) -> dict:
     """候補を生成→禁止テーマ除外→過去との類似度で重複除外→スコア順に最良を返す。全滅時は ValueError。"""
     past = _past(db, genre["id"]); recent = [p["title"] for p in past[:40] if p["title"]]
+    from .growth import prompt_hint
+    hint = prompt_hint(db, genre["id"])                       # 再生データから: 伸びた/伸びなかった傾向
     prompt = f"""あなたはショート動画(70〜90秒)の企画担当です。次のジャンルの企画案を{count}件、JSONで出力してください。
 ジャンル: {genre['name']} / チャンネル: {genre.get('channel_name','')} / コンセプト: {genre.get('concept','')} / 想定視聴者: {genre.get('audience','')}
 扱うテーマ例: {', '.join(genre.get('themes') or []) or '自由'} / 禁止テーマ: {', '.join(genre.get('banned_topics') or []) or 'なし'}
 条件: 視聴者の興味・話題性・検索されやすさ・70〜90秒で説明できる・独自の切り口が作れる・事実確認が可能であること。
-最近作ったタイトル(これらと似た企画は禁止): {recent}
+最近作ったタイトル(これらと似た企画は禁止): {recent}{hint}
 出力: {{"topics":[{{"title":"","angle":"独自の切り口","keywords":["",""],"theme":"大分類","hook_idea":"","interest":1-10,"search_demand":1-10,"originality":1-10,"feasibility":1-10}}]}}"""
     data, _ = llm.json(prompt, system="日本語で回答。架空の統計や出来事を企画に含めない。", temperature=0.9)
     cands = data["topics"] if isinstance(data, dict) else data

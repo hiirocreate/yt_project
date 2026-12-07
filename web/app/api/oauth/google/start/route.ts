@@ -2,8 +2,9 @@ import { randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import { deny, requireAdmin } from "@/lib/auth";
 
-// Drive: drive.file(このアプリが作成したファイルのみ)。YouTube: アップロードと自分のチャンネル情報の参照のみ。
-const SCOPES: Record<string, string> = { drive: "https://www.googleapis.com/auth/drive.file", youtube: "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly" };
+// Drive: drive.file(このアプリが作成したファイルのみ)。YouTube: アップロード・チャンネル情報の参照・コメント返信/再生リスト/タイトル変更(force-ssl)・再生データ(Analytics)。
+const SCOPES: Record<string, string> = { drive: "https://www.googleapis.com/auth/drive.file",
+  youtube: "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.force-ssl https://www.googleapis.com/auth/yt-analytics.readonly" };
 export async function GET(req: Request) {
   const a = await requireAdmin(); if (!a) return deny(); const u = new URL(req.url); const purpose = u.searchParams.get("purpose") ?? "drive"; const genre = u.searchParams.get("genre") ?? "";
   if (!SCOPES[purpose]) return Response.json({ error: "invalid" }, { status: 400 });

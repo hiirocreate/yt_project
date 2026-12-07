@@ -9,6 +9,7 @@ export const NAV = [
   { href: "/publish", label: "投稿待ち", icon: "📤" },
   { href: "/", label: "ダッシュボード", icon: "🏠", home: true },
   { href: "/videos", label: "動画一覧", icon: "🎞" },
+  { href: "/growth", label: "伸ばす(分析)", icon: "📈" },
   { href: "/characters", label: "キャラクター", icon: "🧑‍🎤" },
   { href: "/genres", label: "ジャンル", icon: "🗂" },
   { href: "/assets", label: "素材", icon: "🎵" },

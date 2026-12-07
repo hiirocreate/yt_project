@@ -117,6 +117,8 @@ def h_publish_youtube(ctx: Ctx, job: dict) -> dict:
     sched = pj.get("scheduled_at"); publish_at = None
     if vis == "public" and sched and sched > ctx.now() + dt.timedelta(minutes=5):           # 予約時刻ちょうどに公開(非公開でアップ→指定時刻に公開)
         vis, publish_at = "private", sched.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    from . import growth
+    meta = {**meta, "description": growth.enrich_description(db, ch, p, meta["description"])}          # 関連動画・シリーズへの導線
     try:
         res = yt.upload(video, meta, bool(p["contains_ai"]), vis, publish_at, on_progress=lambda f: progress(db, pj["id"], 10 + int(f * 85)))
     except AuthExpired: _mark_auth(ctx, ch, pj); raise
@@ -125,6 +127,8 @@ def h_publish_youtube(ctx: Ctx, job: dict) -> dict:
     if p["thumbnail_drive_file_id"]:
         try: ctx.drive.download(p["thumbnail_drive_file_id"], work / "t.jpg"); yt.set_thumbnail(res["id"], work / "t.jpg")
         except Exception: pass
+    try: log(db, pj["id"], "growth", **growth.on_published(ctx, ch, p, yt, res["id"], _latest_script(db, p["id"])))   # 再生リスト追加・最初のコメント
+    except Exception as e: log(db, pj["id"], "growth_failed", error=str(e)[:200])
     set_project(db, p["id"], status="published"); shutil.rmtree(work, ignore_errors=True); return {"video_id": res["id"], "visibility": vis}
 
 # ---------------------------------------------------------------- TikTok

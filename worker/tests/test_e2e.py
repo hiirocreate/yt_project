@@ -49,6 +49,11 @@ class FakeLLM:
             if self.fixable:
                 for x in sc: x["narration"] = x["narration"].replace("87パーセント", "多く")
             return {"scenes": sc}, {"provider": "fake"}
+        if "最初のコメントを1つ" in prompt: return {"comment": "あなたはどっち派？"}, {"provider": "fake"}
+        if "視聴者コメントに返信" in prompt:
+            ids = re.findall(r"'id': '([^']+)'", prompt.split("コメント: ", 1)[1])
+            return {"items": [{"id": i, "action": "skip" if i.endswith("spam") else "reply", "reason": "スパム" if i.endswith("spam") else "", "reply": "ありがとうございます！"} for i in ids]}, {"provider": "fake"}
+        if "クリックされやすい別案" in prompt: return {"title": "【衝撃】富士山の高さ、実は…"}, {"provider": "fake"}
         if "事実主張を" in prompt: return {"claims": [{"claim": "標高3776m", "verdict": "SUPPORTED", "note": ""}], "fabricated_quote": False}, {"provider": "fake"}
         raise AssertionError("unexpected prompt: " + prompt[:60])
 
@@ -82,7 +87,18 @@ class FakeYT:
     def upload(self, path, meta, ai, vis, publish_at, on_progress=None):
         if on_progress: on_progress(0.5)
         FakeYT.uploads.append((meta["title"], ai, vis)); return {"id": "yt123", "url": "https://www.youtube.com/shorts/yt123"}
-    def set_thumbnail(self, vid, p): return True
+    def set_thumbnail(self, vid, p): FakeYT.calls.append(("thumb", vid)); return True
+    calls = []; views = 0; title = "orig"
+    def ensure_playlist(self, title, existing=None): FakeYT.calls.append(("playlist", title)); return existing or "PL1"
+    def add_to_playlist(self, pl, vid): FakeYT.calls.append(("pl_add", pl, vid))
+    def post_comment(self, vid, text): FakeYT.calls.append(("comment", text)); return "c_own"
+    def comment_threads(self, vid):
+        def th(i, txt, author="UCviewer"): return {"id": i, "snippet": {"channelId": "UCme", "topLevelComment": {"snippet": {"authorChannelId": {"value": author}, "authorDisplayName": "u", "textOriginal": txt, "publishedAt": "2026-12-02T00:00:00Z"}}}}
+        return [th("t1", "面白かった"), th("t2spam", "儲かる話 http://x"), th("t3own", "固定", "UCme")]
+    def reply(self, pid, text): FakeYT.calls.append(("reply", pid, text)); return "r_" + pid
+    def analytics(self, ids, start, end): return [{"video": i, "views": FakeYT.views, "likes": 1, "comments": 2, "averageViewPercentage": 55.0, "averageViewDuration": 30, "subscribersGained": 0} for i in ids]
+    def video_snippet(self, vid): return {"snippet": {"title": FakeYT.title, "description": "d", "categoryId": "22"}, "statistics": {"viewCount": str(FakeYT.views)}}
+    def update_snippet(self, vid, title=None, description=None): FakeYT.calls.append(("update", vid, title)); FakeYT.title = title or FakeYT.title
 
 class FakeTT:
     states = ["tiktok_confirm_wait", "published"]; transfers = []; new_refresh = None
@@ -99,7 +115,7 @@ def ctx(db, tmp_path):
     db.set_setting("automation", {**db.setting("automation"), "exclusive_ratio": 0})      # 既定テストは両媒体へ投稿
     for plat in ("youtube", "tiktok"):
         db.insert("channels", {"genre_id": g["id"], "platform": plat, "display_name": plat, "status": "connected", "auto_publish": True, "token_enc": encrypt_json({"refresh_token": "r"}, KEY)})
-    FakeYT.uploads = []; FakeTT.states = ["tiktok_confirm_wait", "published"]; FakeTT.transfers = []
+    FakeYT.uploads = []; FakeYT.calls = []; FakeYT.views = 0; FakeYT.title = "orig"; FakeTT.states = ["tiktok_confirm_wait", "published"]; FakeTT.transfers = []
     env = Env(token_key=KEY, work_dir=str(tmp_path / "work"))
     c = Ctx(db=db, env=env, drive=LocalDrive(tmp_path / "drive"), llm=FakeLLM(), grounded=FakeGrounded(), omni=Omni("k", db, FakeHttp(tmp_path / "clip.mp4")), pexels=FakePexels(tmp_path), voicevox=FakeVoicevox(),
             youtube_factory=FakeYT, tiktok_factory=FakeTT, work=tmp_path / "work", fontsdir="/usr/share/fonts/opentype/noto")
@@ -229,3 +245,16 @@ def test_thread_format_matome_video(ctx, tmp_path):
     oc = [x["on_screen"]["post"]["ochi"] for x in sc]; assert oc[3] == oc[7] == "small" and oc[11] == "big" and oc.count("none") == 9           # 各ビューの最後=小オチ、最後=大オチ
     nar = db.one("select meta from generated_files where project_id=%s and kind='narration'", [p["id"]])["meta"]; assert nar["thread"] and {3, 2, 8} <= set(seen)
     ass = Path(ctx.drive.ids[db.one("select drive_file_id from generated_files where project_id=%s and kind='subtitles'", [p["id"]])["drive_file_id"]]).read_text(); assert "Dialogue:" not in ass
+
+
+def test_growth_publish_hooks_and_daily(ctx):
+    from factory import growth
+    db = ctx.db; stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx)
+    kinds = [c[0] for c in FakeYT.calls]; assert "pl_add" in kinds and ("comment", "あなたはどっち派？") in FakeYT.calls      # 投稿時: 再生リスト追加・最初のコメント
+    ch = db.where("channels", platform="youtube")[0]; assert ch["playlists"]
+    db.update("channels", ch["id"], {"external_id": "UCme"})
+    r = growth.daily(ctx); c = r["youtube"]["comments"]
+    assert c["replied"] == 1 and c["skipped"] == 1                                                     # スパムは返信しない・自分のコメントは対象外
+    assert db.one("select status from yt_comments where id='t1'")["status"] == "replied" and not db.one("select 1 x from yt_comments where id='t3own'")
+    assert db.one("select count(*) n from video_stats")["n"] >= 1
+    r2 = growth.daily(ctx); assert r2["youtube"]["comments"]["replied"] == 0                            # 同じコメントに二度返信しない
