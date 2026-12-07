@@ -124,7 +124,7 @@ def test_thread_with_characters_banter_after_each_view(ctx, tmp_path):
     assert db.q("select kind,status,error from video_jobs where status in ('FAILED','HOLD')") == [], db.q("select message, detail from error_logs")
     p = db.where("video_projects")[0]; sc = sorted(db.where("video_scenes", project_id=p["id"]), key=lambda r: r["idx"])
     kinds = ["post" if x["on_screen"].get("post") else "chara" for x in sc]
-    assert kinds == (["post"] * 4 + ["chara"] * 2) * 3 and [x["char_visible"] for x in sc] == [k == "chara" for k in kinds]
+    assert kinds == (["post"] * 4 + ["chara"] * 2) * 3 and all(x["char_visible"] for x in sc)      # キャラは常に表示
     ass = Path(ctx.drive.ids[db.one("select drive_file_id from generated_files where project_id=%s and kind='subtitles'", [p["id"]])["drive_file_id"]]).read_text()
     assert ass.count("これは草") >= 3 and "ずんだ" in ass and "富士山は日本一" not in ass         # 字幕はキャラの掛け合いだけ
     info = db.one("select meta from generated_files where project_id=%s and kind='final'", [p["id"]])["meta"]["character"]

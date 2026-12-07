@@ -99,6 +99,9 @@ def build_thread_prompt(topic: dict, genre: dict, target_sec: int, material: str
 - 住人は性格がバラバラ: 知ったかぶり・すぐ茶化す奴・冷静に訂正する奴・脱線する奴・イッチを疑う奴など。全員が同意して褒め合う流れ、教科書的な説明、まとめ・教訓・「勉強になった」で終わる流れは禁止。
 - レスの長さはバラバラにする(一言レスと数行レスが混ざる)。誤解→訂正、煽り→反論、脱線→戻る、のような生きた流れを作る。
 - 匿名掲示板の書き言葉(ワイ・ニキ・ガチ？・〜で草・ｗ・ファッ!?・はえ〜・せやな・ソースは？・これマジ？・〜定期 など)を自然な頻度で。毎レスに入れない。丁寧語・「〜でしょう」「〜ですね」・絵文字は使わない。
+- 感情を乗せる: 驚き・呆れ・興奮・ツッコミが伝わるように、感嘆詞(ファッ!?・は？・えぇ…・ヒェッ・マジかよ・うおおお・あっ…)や「！」「？」「…」、文末の「ｗ」「ｗｗｗ」「草」を適度に付ける(全レスではなく、3〜4割程度)。
+- 「。」はほぼ使わない(掲示板では文末に句点を付けない。文の区切りは改行か読点・スペース)。説明っぽく整った文にしない。
+- 面白い流れの直後には、「草」「ワロタ」「くっさｗ」「ｗｗｗｗ」だけの一言レスを1〜3個続けて挟むことがある(毎回ではなく、動画全体で1〜2か所。kind は aizuchi)。
 - 差別・誹謗中傷・下品すぎる表現・実在の個人や団体への攻撃は禁止。
 【日時】スレの日時は表示用に別で決めるので、本文に今日の日付や「2026年」など制作時を示す言葉は書かない。
 内容が特定の日時に関わる時だけ(実況・事件当日・年末年始・季節行事など) thread_date に過去の日時(YYYY-MM-DD HH:MM)を入れ、本文の時刻・曜日・季節の話題がそれと矛盾しないようにする(レスはスレ立てから数分〜数十分の間に進む)。関係ない時は thread_date を空にする。
@@ -121,6 +124,12 @@ def strip_labels(t: str) -> str:
     """台本の構成ラベル(【小オチ】・大オチ: 等)が本文に混ざったら消す(画面・読み上げに出さない)。「オチ」を含む普通の言葉(落ち着く等)は消さない。"""
     return re.sub(r"\s{2,}", " ", _LABEL.sub("", t or "")).strip()
 
+def board_text(t: str) -> str:
+    """レスの表示用: 掲示板では「。」をほぼ使わない。文末の「。」は消し、途中の「。」は改行にする(読み上げ用の文は別に持つ)。"""
+    t = re.sub(r"。+(?=[ｗw草!！?？…」』)）]*$)", "", t.strip())
+    t = re.sub(r"。+\s*", "\n", t).strip()
+    return re.sub(r"\n{2,}", "\n", t)
+
 def thread_to_scenes(s: dict, roles: list[str] | None = None) -> list[str]:
     """スレッド台本 → シーン列。1レス=1シーン、各ビューの後にキャラの掛け合い(1セリフ=1シーン)。
     各ビューの最後のレスを小オチ、最後のビューの最後を大オチとして扱う(強調表示・効果音)。"""
@@ -136,13 +145,14 @@ def thread_to_scenes(s: dict, roles: list[str] | None = None) -> list[str]:
     for vi, v in enumerate(views):
         posts = [p for p in v["posts"] if isinstance(p, dict) and (p.get("text") or "").strip()]; last_view = vi == len(views) - 1
         for pi, p in enumerate(posts):
-            no += 1; poster = str(p.get("poster") or ("イッチ" if no == 1 else "A")); text = strip_labels(p["text"]) or p["text"].strip()
+            no += 1; poster = str(p.get("poster") or ("イッチ" if no == 1 else "A")); text = board_text(strip_labels(p["text"]) or p["text"].strip()) or p["text"].strip()
+            spoken = text.replace("\n", "。")
             ochi = "big" if (last_view and pi == len(posts) - 1) else "small" if pi == len(posts) - 1 else "none"
             style = p.get("style") or "normal"
             if ochi == "big": style = "big" if style == "normal" else style
             elif ochi == "small" and style == "normal": style = "red"
             aizuchi = ochi == "none" and (p.get("kind") == "aizuchi" or len(re.sub(r"[。、！？!?ｗw\s]", "", text)) <= 8)     # 短い相づち・反応レス
-            scenes.append({"narration": text if re.search(r"[。！？!?ｗw草]$", text) else text + "。", "lines": [{"speaker": poster, "text": text, "emotion": "neutral", "aizuchi": aizuchi}],
+            scenes.append({"narration": spoken if re.search(r"[。！？!?ｗw草…]$", spoken) else spoken + "。", "lines": [{"speaker": poster, "text": spoken, "emotion": "neutral", "aizuchi": aizuchi}],
                            "on_screen": {"post": {"no": int(p.get("no") or no), "name": "イッチ" if poster == "イッチ" else "名無しさん", "id": pid(poster), "text": text, "style": style,
                                                   "reply_to": [int(x) for x in (p.get("reply_to") or []) if str(x).isdigit()], "op": poster == "イッチ", "ochi": ochi, "aizuchi": aizuchi}, "view": vi,
                                          "thread_title": s.get("thread_title") or s.get("title"), "thread_date": s.get("thread_date") or ""},
