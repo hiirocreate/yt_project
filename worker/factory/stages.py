@@ -1,6 +1,6 @@
 """制作ジョブ: plan → script → assets → voice(+字幕) → render → qc。各工程の成果物はDriveに保存し、次の工程(別ランナー)がDriveから取得する。"""
 from __future__ import annotations
-import datetime as dt, hashlib, json, math, random, shutil, uuid
+import datetime as dt, hashlib, json, math, random, re, shutil, uuid
 from pathlib import Path
 from . import budget, bgm as bgmgen, cards, factcheck, licensing, planner, qc as qcmod, render, scriptgen, sources, subtitles
 from .config import month_key
@@ -195,14 +195,15 @@ def name_readings(rows: list) -> dict:
         if y and nm and y != nm: out[nm] = y
     return out
 
-THREAD_AUTO_VOICES = [2, 8, 10, 13, 14, 16, 11, 9, 12, 21, 23, 47]
+# まとめ風の自動の声: 男性の声を中心に(掲示板の住人らしく)。先頭がイッチ。女性の声は少しだけ混ぜる
+THREAD_AUTO_VOICES = [11, 13, 21, 12, 42, 40, 2, 39, 8, 34, 14]      # 玄野武宏/青山龍星/剣崎雌雄/白上虎太郎/ちび式じい/玄野(ツンギレ)/四国めたん/玄野(喜び)/春日部つむぎ/虎太郎(おこ)/冥鳴ひまり
 
 def thread_voice_pool(st: dict, vset: dict, chara_voices: list) -> list[int]:
-    """まとめ風の声: 先頭=イッチ、残り=住人に順に割り当て。manual=ジャンルで選んだ声、auto=ナレーションの声をイッチにし、住人はキャラと被らない声を自動で選ぶ。"""
+    """まとめ風の声: 先頭=イッチ、残り=住人に順に割り当て。manual=ジャンルで選んだ声、auto=男性中心の声から、キャラの声と被らないものを使う。"""
     ids = [int(x) for x in (st.get("thread_voices") or []) if str(x).lstrip("-").isdigit()]
     if (st.get("thread_voice_mode") or ("manual" if ids else "auto")) == "manual" and ids: return ids
-    first = int(vset.get("speaker", 3)); used = {first, *[int(v) for v in chara_voices if v is not None]}
-    return [first] + [v for v in THREAD_AUTO_VOICES if v not in used]
+    used = {int(v) for v in chara_voices if v is not None}
+    return [v for v in THREAD_AUTO_VOICES if v not in used] or THREAD_AUTO_VOICES
 
 def h_voice(ctx: Ctx, job: dict) -> dict:
     db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = db.get("genres", p["genre_id"]); q = db.setting("quality")
@@ -241,6 +242,12 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
         res = build_dialogue(ctx.voicevox, items, wav, dictionary); counts = [len(x["lines"]) for x in sc_script]
     else:
         res = build_narration(ctx.voicevox, narr, vset, wav, dictionary); counts = [len(split_sentences(s["narration"])) for s in scenes]
+    st_ = g.get("style") or {}; ttl = (p.get("title") or _latest_script(db, pid).get("title") or "").strip()
+    if ttl and st_.get("title_intro", True) and st_.get("title_call", True):       # タイトルコール(メインキャラの声で。キャラがいなければナレーションの声)
+        from .voice import prepend_title
+        lead_v = (voice_for(next(iter(chars))) if thread and chars else voices.get(cast[0]["role"], vset) if dialogue and cast else vset)
+        try: res = prepend_title(ctx.voicevox, res, re.sub(r"[【】\[\]]", " ", ttl), {**lead_v, "speed": float(lead_v.get("speed", 1.0)) * 1.05}, dictionary)
+        except Exception: pass
     # シーンごとの尺 = 所属する文(セリフ)の合計。先頭は導入の無音、最後は余韻を含める
     sents = res["sentences"]; k = 0; durs = []; t0 = 0.0
     for i, s in enumerate(scenes):
@@ -263,7 +270,7 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
                                 speakers=({k: m["name"] for k, m in chars.items()} if thread else {m["role"]: m["name"] for m in cast} if dialogue else None),
                                 center_free=not p["character_id"])
     ass = work / "subtitles.ass"; ass.write_text(ass_text, encoding="utf-8")
-    meta = {"scene_durs": durs, "duration": res["duration"], "asr": asr_res, "voice": vset, "sentences": sents, "mouth_events": res.get("mouth_events", []), "mouth_events_by": res.get("mouth_events_by") if (dialogue or thread) else None, "dialogue": dialogue, "thread": thread, "thread_chars": sorted(chars) if thread else [], "sfx_cues": subtitles.sfx_cues(screens, emphasis)}
+    meta = {"scene_durs": durs, "duration": res["duration"], "title_dur": res.get("title_dur"), "asr": asr_res, "voice": vset, "sentences": sents, "mouth_events": res.get("mouth_events", []), "mouth_events_by": res.get("mouth_events_by") if (dialogue or thread) else None, "dialogue": dialogue, "thread": thread, "thread_chars": sorted(chars) if thread else [], "sfx_cues": subtitles.sfx_cues(screens, emphasis)}
     wu = ctx.drive.upload(wav, folders["Audio"], "narration.wav", "audio/wav"); au = ctx.drive.upload(ass, folders["Subtitles"], "subtitles.ass", "text/plain")
     old = db.q("select drive_file_id from generated_files where project_id=%s and kind in ('narration','subtitles')", [pid])
     if hasattr(ctx.drive, "trash"): ctx.drive.trash([r["drive_file_id"] for r in old])          # 作り直し前の音声・字幕はDriveからも削除
@@ -366,7 +373,7 @@ def _dialogue_overlay(ctx: Ctx, p: dict, cast: list[dict], scenes: list[dict], d
             if mine: held = mine[0].get("emotion") or held
             post = bool((s.get("on_screen") or {}).get("post"))     # まとめ風でレスを読んでいる間は、画面下の端に小さく居る
             mscenes.append({**s, "emotion": held, "gesture": "explain" if mine else "idle", "char_visible": s.get("char_visible", True) is not False,
-                            "char_layout": layout.replace("duo_", "thread_") if prefix and post else layout})       # 掛け合いは常に左右の定位置
+                            "char_layout": (layout.replace("duo_", "thread_") if post else layout.replace("duo_", "talk_")) if prefix else layout})   # まとめ風: 待機は下の端に小さく・喋る時は中段に大きく
         sw = _speaker_wav(wav, [(a, b) for a, b, r in speaking if r == role], wav.with_name(f"narration_{role}.wav"))
         notes = []
         for lv in ("full", "static"):
@@ -435,7 +442,7 @@ def h_render(ctx: Ctx, job: dict) -> dict:
                              library=_usable_assets(db, ["sfx"], g["slug"], ctx.now()), fetch=lambda a, dest: ctx.drive.download(a["drive_file_id"], dest))
     ver = int(p["version"]); out = work / f"{pid}_v{ver}.mp4"
     title_png = cards.title_card(p["title"] or sc.get("title") or "", style, work / "title.png") if (p["title"] or sc.get("title")) and style.get("title_intro", True) else None   # 冒頭のタイトル(SEは冒頭のドン)
-    render.assemble(clips, durs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, title_png=title_png, bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx_events=sfx_events, fontsdir=ctx.fontsdir, overlay=overlay)
+    render.assemble(clips, durs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, title_png=title_png, title_dur=float(nar["meta"].get("title_dur") or 1.8), bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx_events=sfx_events, fontsdir=ctx.fontsdir, overlay=overlay)
     folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid)
     thumb = cards.thumbnail(render.extract_frame(out, min(1.5, sum(durs) / 3), work / "frame.png"), p["title"] or "", style, work / "thumbnail.jpg")
     fu = ctx.drive.upload(out, folders["Final"], out.name, "video/mp4"); tu = ctx.drive.upload(thumb, folders["Final"], "thumbnail.jpg", "image/jpeg")

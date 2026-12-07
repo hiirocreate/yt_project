@@ -9,6 +9,9 @@ from . import layout as L, lipsync, motion
 
 W, H = L.W, L.H
 
+SWAP_OUT, SWAP_IN = 0.28, 0.38        # 配置替え: 出ていく時間(前の場面の最後) / 入ってくる時間(次の場面の最初)
+W_CANVAS = 1080
+
 class Puppet:
     """モデルを読み込み、表示サイズに合わせて縮小して保持(毎フレームの重い処理を避ける)。"""
     def __init__(self, model: dict, d: Path, work_h: int = 1100):
@@ -95,10 +98,17 @@ class Track:
         if not prev_vis and t - s.start < 0.45: a = motion.enter((t - s.start) / 0.45); alpha, ed, es = a["alpha"], a["dy_frac"], a["scale"]
         elif not next_vis and s.end - t < 0.35: a = motion.exit_(1 - (s.end - t) / 0.35); alpha, ed, es = a["alpha"], a["dy_frac"], a["scale"]
         th = self.target_h[s.layout] * s.scale; lay = L.LAYOUTS[s.layout]; cx0, by0 = lay["cx"], lay["bottom"]; moving = False
-        if prev_vis and self.scenes[i - 1].layout != s.layout and t - s.start < 0.32:       # 配置が変わる時は移動で見せる(顔だけ→ぴょんと飛び出す / すっと引っ込む)
-            ps = self.scenes[i - 1]; pl = L.LAYOUTS[ps.layout]; pth = self.target_h[ps.layout] * ps.scale; q = (t - s.start) / 0.32; moving = True
-            e = motion._ease_out_back(q) if pl.get("peek") else q * q * (3 - 2 * q)
-            th = pth + (th - pth) * e; cx0 = pl["cx"] + (cx0 - pl["cx"]) * e; by0 = pl["bottom"] + (by0 - pl["bottom"]) * e
+        side = -1 if lay["cx"] < W_CANVAS / 2 else 1
+        nxt = self.scenes[i + 1] if next_vis else None
+        if nxt is not None and nxt.layout != s.layout and s.end - t < SWAP_OUT:              # 配置が変わる直前: 今の場所から画面外へ出ていく
+            q = 1 - (s.end - t) / SWAP_OUT; moving = True
+            if lay.get("wait"):                                                               # 待機(下の端) → ぴょんと跳ねて下へ消える
+                by0 = lay["bottom"] - th * 0.25 * math.sin(math.pi * min(q * 1.6, 1)) + max(q - 0.55, 0) / 0.45 * (th * 1.15); cx0 += side * 40 * q
+            else: cx0 += side * (q * q) * (th * 0.75 + 300)                                   # 喋り終わり → 横へ画面外に出ていく
+        elif prev_vis and self.scenes[i - 1].layout != s.layout and t - s.start < SWAP_IN:   # 配置が変わった直後: 画面外から入ってくる
+            q = (t - s.start) / SWAP_IN; e = motion._ease_out_back(q); moving = True
+            if lay.get("wait"): by0 = lay["bottom"] + (1 - e) * (th * 1.1)                    # 下の端から、小さくなってぴょんと跳ねて戻ってくる
+            else: cx0 += side * (1 - e) * (th * 0.75 + 300)                                  # 画面中段の左右の端から飛び込んでくる
         sc = th / self.p.size[1] * m["scale"] * es
         cx = cx0 + m["dx"]; by = by0 + m["dy"] + ed * th
         w, h = self.p.size; px, py = self.p.pivot
@@ -106,7 +116,7 @@ class Track:
         pts = [(cx + (x * c - y * sn) * sc, by + (x * sn + y * c) * sc) for x, y in corners]
         rect = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
         return {"t": t, "visible": True, "rect": rect, "scene": i, "cx": cx, "by": by, "scale": sc, "rot": m["rot"], "alpha": alpha, "pose": (m["pose"], m["pose_alpha"]) if m["pose"] else None,
-                "expr": None if s.emotion in ("neutral",) else s.emotion, "entering": (not prev_vis and t - s.start < 0.45) or moving, "exiting": not next_vis and s.end - t < 0.35, "peek": bool(lay.get("peek"))}
+                "expr": None if s.emotion in ("neutral",) else s.emotion, "entering": (not prev_vis and t - s.start < 0.45) or moving, "exiting": (not next_vis and s.end - t < 0.35) or moving, "peek": False}
 
     def frames(self):
         """viewport(x0,y0,w,h)サイズのRGBAフレームのバイト列を順に返す。キャラ非表示のフレームは透明。"""

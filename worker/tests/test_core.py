@@ -140,9 +140,10 @@ def test_stock_relevance_filters_unrelated_items():
 
 def test_thread_voice_pool_auto_and_manual():
     from factory.stages import thread_voice_pool as t
-    auto = t({}, {"speaker": 3}, [2]); assert auto[0] == 3 and 2 not in auto and len(set(auto)) == len(auto)   # 自動: イッチ=ナレーションの声、キャラの声とは被らない
+    auto = t({}, {"speaker": 3}, [2]); assert auto[0] == 11 and 2 not in auto and len(set(auto)) == len(auto)   # 自動: 男性の声中心(イッチ=玄野武宏)、キャラの声とは被らない
+    assert sum(v in (11, 12, 13, 21, 42, 39, 40, 34) for v in auto[:6]) >= 5
     assert t({"thread_voices": [5, 6]}, {"speaker": 3}, []) == [5, 6]                                           # 旧設定(モード無し・ID有り)は手動扱い
-    assert t({"thread_voices": [5, 6], "thread_voice_mode": "auto"}, {"speaker": 3}, [])[0] == 3
+    assert t({"thread_voices": [5, 6], "thread_voice_mode": "auto"}, {"speaker": 3}, [])[0] == 11
 
 def test_factcheck_mode_fiction_skips():
     assert factcheck.mode_of({"style": {"format": "thread"}}) == "fiction" and factcheck.mode_of({}) == "auto"

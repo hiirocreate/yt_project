@@ -102,3 +102,23 @@ def sync_speakers(db, engine: Voicevox) -> int:
     """VOICEVOXの話者一覧を system_settings.voicevox_speakers に保存する（失敗しても制作は止めない）。"""
     import datetime as dt
     lst = engine.speakers(); db.set_setting("voicevox_speakers", {"list": lst, "synced_at": dt.datetime.now(dt.timezone.utc).isoformat()}); return len(lst)
+
+def prepend_title(engine: Voicevox, res: dict, title: str, voice: dict, dictionary: dict[str, str] | None = None, lead: float = 0.3, gap: float = 0.45) -> dict:
+    """タイトルコール: 冒頭にタイトルの読み上げ(メインキャラの声)を足し、以降の全タイミング(文・口パク・字幕用の区間)をその分だけ後ろへずらす。
+    戻り値の res["title_dur"] = タイトル画面を出しておく長さ(読み上げが終わって一呼吸まで)。"""
+    if not title.strip(): return res
+    if hasattr(engine, "synth_ex"): tw, _ = engine.synth_ex(normalize(title, dictionary), voice)
+    else: tw = engine.synth(normalize(title, dictionary), voice)
+    path = Path(res["path"]); rate, width, tf = _wav_info(tw)
+    with wave.open(str(path)) as w: r0, w0, body = w.getframerate(), w.getsampwidth(), w.readframes(w.getnframes())
+    if (r0, w0) != (rate, width): return res                                  # 形式が違う時は付けない(安全側)
+    shift = lead + len(tf) / (rate * width) + gap
+    pcm = b"\x00" * int(rate * lead) * width + tf + b"\x00" * int(rate * gap) * width + body
+    with wave.open(str(path), "wb") as w: w.setnchannels(1); w.setsampwidth(width); w.setframerate(rate); w.writeframes(pcm)
+    def sh(ev): return {**ev, "t0": round(ev["t0"] + shift, 3), "t1": round(ev["t1"] + shift, 3)}
+    for s in res["sentences"]:
+        s["start"] = round(s["start"] + shift, 3)
+        if s.get("spans"): s["spans"] = [[round(a + shift, 3), round(b + shift, 3)] for a, b in s["spans"]]
+    res["mouth_events"] = [sh(e) for e in res.get("mouth_events") or []]
+    if res.get("mouth_events_by"): res["mouth_events_by"] = {k: [sh(e) for e in v] for k, v in res["mouth_events_by"].items()}
+    res["duration"] = round(res["duration"] + shift, 3); res["title_dur"] = round(shift - gap * 0.4, 3); return res

@@ -11,11 +11,13 @@ LAYOUTS = {   # target_h: キャラの高さ / cx: 水平中心 / bottom: 足元
     "small":  {"target_h": 520, "cx": 840, "bottom": 1262},
     "duo_left":  {"target_h": 620, "cx": 285, "bottom": 1262},      # 掛け合い: 2人並び(上部は図解用に空ける)
     "duo_right": {"target_h": 620, "cx": 795, "bottom": 1262},
-    "thread_left":  {"target_h": 600, "cx": 170, "bottom": 2290, "peek": True},   # まとめ風: レスを読んでいる間は画面の一番下の両端から顔だけ出している(体は画面外)
-    "thread_right": {"target_h": 600, "cx": 910, "bottom": 2290, "peek": True},
+    "thread_left":  {"target_h": 400, "cx": 135, "bottom": 1890, "wait": True},   # まとめ風: レスを読んでいる間は両端の下に小さく全身で待機
+    "thread_right": {"target_h": 400, "cx": 945, "bottom": 1890, "wait": True},
+    "talk_left":  {"target_h": 930, "cx": 285, "bottom": 1262, "side": -1},       # まとめ風: 喋る時は画面中段に大きく(左右の端から飛び込んでくる)
+    "talk_right": {"target_h": 930, "cx": 795, "bottom": 1262, "side": 1},
 }
 FALLBACK = {"center": ["bottom", "small"], "bottom": ["small"], "left": ["small", "right"], "right": ["small", "left"], "small": ["left", "right"],
-            "duo_left": ["thread_left"], "duo_right": ["thread_right"]}
+            "duo_left": ["thread_left"], "duo_right": ["thread_right"], "talk_left": ["duo_left"], "talk_right": ["duo_right"]}
 MIN_SCALE = 0.55
 
 def rect_for(layout: str, canvas: tuple[int, int], scale: float = 1.0) -> tuple[float, float, float, float]:
@@ -31,7 +33,7 @@ def resolve(layout: str, canvas: tuple[int, int], card_bbox: tuple | None, limit
     s = 1.0
     while s >= MIN_SCALE - 1e-6:
         r = rect_for(layout, canvas, s)
-        if (layout.startswith("thread_") or overlap_ratio(r, SUB_RECT) <= limit) and (card_bbox is None or max(overlap_ratio(r, card_bbox), overlap_ratio(card_bbox, r)) <= limit): return {"visible": True, "scale": s, "rect": r, "layout": layout}
+        if (layout.startswith(("thread_", "talk_")) or overlap_ratio(r, SUB_RECT) <= limit) and (card_bbox is None or max(overlap_ratio(r, card_bbox), overlap_ratio(card_bbox, r)) <= limit): return {"visible": True, "scale": s, "rect": r, "layout": layout}
         s -= 0.08
     return {"visible": False, "scale": 0.0, "rect": rect_for(layout, canvas, MIN_SCALE), "layout": layout}
 

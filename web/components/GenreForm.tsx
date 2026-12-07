@@ -49,6 +49,7 @@ export function GenreForm({ g, characters }: { g: G; characters: { id: string; n
       <Field label="強調色"><input className="inp" type="color" value={f.style?.accent ?? "#ffcc33"} onChange={(e) => sub("style", "accent", e.target.value)} /></Field>
       <Field label="動画の形式" hint="まとめ風: 2ch/5chのスレッド風(創作)。レスをカードで表示し、レスごとに声を変えて読み上げます"><select className="inp" value={f.style?.format ?? "standard"} onChange={(e) => sub("style", "format", e.target.value)}><option value="standard">解説(標準)</option><option value="thread">2chまとめ風(スレッド)</option></select></Field>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.style?.title_intro !== false} onChange={(e) => sub("style", "title_intro", e.target.checked)} /> 動画の最初にタイトルを表示する（効果音つき）</label>
+      {f.style?.title_intro !== false && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.style?.title_call !== false} onChange={(e) => sub("style", "title_call", e.target.checked)} /> タイトルをメインキャラの声で読み上げる（タイトルコール）</label>}
       {f.style?.format !== "thread" && <Field label="口調" hint="台本・キャラのセリフの話し方"><select className="inp" value={f.style?.speech ?? "desu"} onChange={(e) => sub("style", "speech", e.target.value)}><option value="desu">です・ます(丁寧)</option><option value="casual">くだけた話し言葉(〜だよ・〜じゃん)</option></select></Field>}
       {f.style?.format === "thread" && <><ThreadVoices mode={f.style?.thread_voice_mode ?? ((f.style?.thread_voices ?? []).length ? "manual" : "auto")} ids={f.style?.thread_voices ?? []} set={(k, v) => sub("style", k, v)} />
         <Field label="レスの日時" hint="制作した日時は使いません。内容が日時に関わる時は、その内容に合う過去の日時になります"><select className="inp" value={f.style?.thread_date ?? "past"} onChange={(e) => sub("style", "thread_date", e.target.value)}><option value="past">過去の日時を表示</option><option value="none">日時を表示しない</option></select></Field>
@@ -83,7 +84,7 @@ function ThreadVoices({ mode, ids, set }: { mode: string; ids: number[]; set: (k
   return <div className="space-y-2">
     <span className="lbl">まとめ風の声の割り当て</span>
     <div className="flex gap-2">{[["auto", "自動"], ["manual", "手動で選ぶ"]].map(([k, l]) => <button key={k} type="button" className={`btn ${mode === k ? "btn-acc" : ""}`} onClick={() => { set("thread_voice_mode", k); if (k === "manual" && !ids.length) put(AUTO_DEFAULT); }}>{l}</button>)}</div>
-    {mode === "auto" ? <p className="text-xs text-slate-400">イッチ(スレ主)はこのジャンルのナレーションの声、他の住人は投稿者ごとに、キャラと被らない声を自動で割り当てます。</p> : <>
+    {mode === "auto" ? <p className="text-xs text-slate-400">男性の声を中心に（イッチは玄野武宏）、投稿者ごとにキャラと被らない声を自動で割り当てます。</p> : <>
       {list.map((id, i) => <div key={i} className="card p-2 space-y-1">
         <div className="flex items-center justify-between text-sm"><b>{i === 0 ? "イッチ(スレ主)" : `住人${i}`}</b>{i > 0 && list.length > 2 && <button type="button" className="text-xs underline text-slate-400" onClick={() => put(list.filter((_, j) => j !== i))}>削除</button>}</div>
         <VoicePicker value={id} onChange={(v) => put(list.map((x, j) => (j === i ? v : x)))} /></div>)}

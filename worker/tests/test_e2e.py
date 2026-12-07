@@ -136,6 +136,8 @@ def test_full_pipeline_to_publish(ctx):
     jobs = stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); assert len(jobs) >= 1
     drain(ctx)
     assert db.q("select kind,status,error from video_jobs where status in ('FAILED','HOLD')") == [], db.q("select message, detail from error_logs")
+    nm = db.one("select meta from generated_files where kind='narration'")["meta"]
+    assert nm["title_dur"] > 0.5 and nm["sentences"][0]["start"] > nm["title_dur"]                    # 冒頭にタイトルコール、本文はその後から
     p = db.where("video_projects")[0]; assert p["status"] == "published" and p["contains_ai"] is True and 10 <= float(p["duration_sec"]) <= 20
     # 工程の連鎖と成果物
     kinds = {j["kind"] for j in db.where("video_jobs")}; assert {"plan", "script", "assets", "voice", "render", "qc", "drive_upload", "publish_youtube", "tiktok_upload", "tiktok_status"} <= kinds
