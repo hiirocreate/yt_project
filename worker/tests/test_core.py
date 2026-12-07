@@ -147,3 +147,9 @@ def test_thread_voice_pool_auto_and_manual():
 def test_factcheck_mode_fiction_skips():
     assert factcheck.mode_of({"style": {"format": "thread"}}) == "fiction" and factcheck.mode_of({}) == "auto"
     assert factcheck.check(None, {"scenes": []}, "", [], {"title": ""}, {"source_policy": {"factcheck": "fiction", "requires_sources": True}})["mode"] == "fiction"
+
+def test_tempo_issues_detects_slow_script():
+    from factory.scriptgen import tempo_issues
+    slow = {"scenes": [{"narration": "さて、今回は富士山の標高について解説していきますので最後までぜひご覧ください。"}, {"narration": "富士山は高いです。とても有名です。多くの人が登ります。"}, {"narration": "富士山は高いです。"}]}
+    t = " ".join(tempo_issues(slow)); assert "冒頭" in t and "つなぎ" in t and "語尾" in t and "繰り返し" in t
+    assert tempo_issues({"scenes": [{"narration": "富士山、実は伸びてる？"}, {"narration": "答えはノー。"}, {"narration": "でも測り方で変わるんです。"}]}) == []

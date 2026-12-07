@@ -14,6 +14,15 @@ STRUCTURES = {
     "compare":  "AとBの対比で始め、違いの理由→具体例→どちらを選ぶか",
 }
 CHARS_PER_SEC = 6.6   # VOICEVOX 話速1.05のナレーション目安
+TEMPO = ("1シーン=1つの情報。1文は35字以内、短い文と少し長い文を混ぜてリズムを作る。"
+         "最初の1文は20字以内で、結論の手前まで言い切る強い一言(問い・意外な事実・否定)。挨拶・自己紹介・「今回は〜を解説します」は書かない。"
+         "前置き・つなぎの言葉(さて/それでは/ということで/皆さん/見ていきましょう/いかがでしたか/について解説)は使わない。同じ内容を言い直さない。"
+         "語尾を変化させる(「です」「ます」を3文続けない。体言止め・問いかけ・「〜なんです」「〜だった」を混ぜる)。"
+         "中盤(4割あたり)に「でも実は」「ここからが本題」のような引き直しを1回入れ、答えは引っ張りすぎず次のシーンで出す。最後の1文は短く言い切る。")
+TEMPO_THREAD = ("1レスは基本15〜40字、長くても60字。長い説明は2レスに分けるか住人のツッコミを挟む。"
+                "テンポ良く「振り→反応→ボケ/ツッコミ→オチ」を繰り返し、同じ内容の相づちレス(それな/わかる だけ等)を続けない。"
+                "小オチ・大オチのレスは短く(25字以内)切れ味よく。スレ冒頭のイッチの1レス目で話題と興味を一気に提示する。")
+FILLERS = ("いかがでしたか", "見ていきましょう", "について解説", "ということで", "それでは", "さて、", "皆さん", "みなさん", "ご存知でしょうか")
 
 def choose_structure(db: Repo, genre_id: str, rnd: random.Random | None = None) -> str:
     rnd = rnd or random.Random(); last = db.q("select structure from video_scripts s join video_projects p on p.id=s.project_id where p.genre_id=%s order by s.created_at desc limit 2", [genre_id])
@@ -21,7 +30,7 @@ def choose_structure(db: Repo, genre_id: str, rnd: random.Random | None = None) 
     return rnd.choice(pool)
 
 def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, material: str, sources: list[dict], revise: str = "", character: dict | None = None, cast: list[dict] | None = None, relation: dict | None = None) -> str:
-    n = int(target_sec * CHARS_PER_SEC)
+    n = int(target_sec * CHARS_PER_SEC); k = min(max(round(n / 34), 6), 12)
     src = "\n".join(f"- [{s['rank']}] {s['title']} {s['url']}" for s in sources) or "（情報源なし）"
     char = ""
     if character:
@@ -50,7 +59,8 @@ def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, mate
 出力JSON: {{"title":"","hook":"","scenes":[{{"narration":"1〜2文","on_screen":{{"headline":"12字以内","sub":"","number":"","unit":"","bullets":[],"label":""}},
 "visual":{{"type":"ai|stock|motion","query":"英語の検索語","prompt":"英語の映像プロンプト(単一の連続ショット/文字や会話なし)"}},"importance":0-1,"emphasis":["強調語"],"sfx":"none|reveal|question|shock|funny|tension|sad","fact_refs":["資料の根拠となる一文"]}}],
 "caption":"投稿用キャプション","hashtags":["#",""],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
-scenesは6〜10個、ナレーションは自然な話し言葉。sfx(効果音)は場面の感情に本当に合う時だけ付け、半分以上のシーンは none にする(鳴らしすぎない)。on_screenの数値は資料にあるものだけ。AI映像(type=ai)は最も重要な1〜2シーンのみ。"""
+【テンポ(最重要)】{TEMPO}
+scenesは{k}個前後(1シーン{n // k}字前後)、ナレーションは自然な話し言葉。sfx(効果音)は場面の感情に本当に合う時だけ付け、半分以上のシーンは none にする(鳴らしすぎない)。on_screenの数値は資料にあるものだけ。AI映像(type=ai)は最も重要な1〜2シーンのみ。"""
 
 THREAD_CHARS_PER_SEC = 7.2      # まとめ動画は少し速めに読む
 
@@ -82,6 +92,7 @@ def build_thread_prompt(topic: dict, genre: dict, target_sec: int, material: str
 出力JSON: {{"title":"動画タイトル(【悲報】【朗報】【驚愕】などの隅付き括弧で始める)","thread_title":"スレタイ","hook":"冒頭の一言",
 "views":[{{"posts":[{{"no":1,"poster":"イッチ|A|B|C|D|E|F","text":"本文","style":"normal|big|red|blue","reply_to":[],"ochi":"none|small|big"}}]{chara_json}}}],
 "caption":"投稿用キャプション","hashtags":["#"],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
+【テンポ(最重要)】{TEMPO_THREAD}
 style: 小オチ・大オチや驚きのレスは big / red / blue で目立たせる。それ以外は normal。posterは同じ人なら同じ記号。"""
 
 def thread_to_scenes(s: dict, roles: list[str] | None = None) -> list[str]:
@@ -132,6 +143,35 @@ def validate(s: dict, target_sec: int) -> list[str]:
     if sum(1 for x in sc if (x.get("visual") or {}).get("type") == "ai") > 3: errs.append("AI映像シーンが多すぎる")
     return errs
 
+def _sentences(t: str) -> list[str]:
+    return [x for x in re.split(r"(?<=[。！？!?])", t or "") if x.strip()]
+
+def tempo_issues(s: dict) -> list[str]:
+    """テンポの悪さを機械的に検出(長すぎる文・長すぎるシーン・つなぎ言葉・同じ語尾の連続・言い直し・弱い冒頭)。品質条件ではなく、直せる時だけ直す。"""
+    sc = s.get("scenes") or []; thread = s.get("format") == "thread"; out = []
+    texts = [x.get("narration", "") for x in sc if not thread or (x.get("on_screen") or {}).get("post")]
+    sents = [y.strip() for t in texts for y in _sentences(t)]
+    lim = 60 if thread else 40
+    long_ = [y for y in sents if len(y) > lim]
+    if long_: out.append(f"長すぎる文が{len(long_)}個(1文{lim}字以内に。例: {long_[0][:30]}…)")
+    if not thread:
+        avg = sum(map(len, texts)) / max(len(texts), 1); cap = max(50, avg * 1.6); big = [i + 1 for i, t in enumerate(texts) if len(t) > cap]
+        if big: out.append(f"シーン{big}が他より長すぎる(1シーン{int(avg)}字前後にそろえ、長い所は分ける)")
+        if sents and len(sents[0]) > 26: out.append(f"冒頭の1文が長い({len(sents[0])}字。20字以内の強い一言に)")
+    else:
+        ochi = [x["on_screen"]["post"]["text"] for x in sc if (x.get("on_screen") or {}).get("post", {}).get("ochi") in ("small", "big")]
+        lo = [t for t in ochi if len(t) > 35]
+        if lo: out.append(f"オチのレスが長い({len(lo)}個。25字以内で切れ味よく)")
+    fill = sorted({f for f in FILLERS if any(f in t for t in texts)})
+    if fill: out.append(f"前置き・つなぎ言葉を削る: {fill}")
+    run = 0
+    for y in sents:
+        run = run + 1 if re.search(r"(です|ます|でした|ました)[。！!]?$", y) else 0
+        if run >= 3: out.append("「です・ます」の語尾が3文以上続いている(体言止め・問いかけを混ぜる)"); break
+    norm = [re.sub(r"[、。！？!?\s]", "", y) for y in sents]
+    if len(set(norm)) < len(norm): out.append("同じ文を繰り返している")
+    return out
+
 def normalize_dialogue(s: dict, roles: list[str]) -> list[str]:
     """掛け合い台本を整える: 各sceneの lines を検証し、narration を lines から作り直す。"""
     errs = []; used = set()
@@ -148,7 +188,7 @@ def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material:
              feedback: str = "", relation: dict | None = None) -> dict:
     """feedback: やり直しの原因(前回の確認待ち理由・品質検査の不合格項目)。同じ問題を繰り返さないよう最初から修正指示として渡す。"""
     base_fix = f"前回の制作で次の問題がありました。原因を踏まえて、同じ問題が起きないように書き直してください: {feedback}" if feedback else ""
-    revise = base_fix
+    revise = base_fix; best = None; polished = False
     for _ in range(tries):
         thread = ((genre.get("style") or {}).get("format") == "thread")
         prompt = build_thread_prompt(topic, genre, target_sec, material, sources, revise, cast or ([{"role": "A", "name": character["name"], "personality": character.get("personality")}] if character else None), relation) if thread else build_prompt(topic, genre, structure, target_sec, material, sources, revise, character, cast, relation)
@@ -156,8 +196,15 @@ def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material:
         roles = [m["role"] for m in cast] if cast else (["A"] if character else None)
         errs = thread_to_scenes(s, roles) if thread else (normalize_dialogue(s, [m["role"] for m in cast]) if cast else [])
         errs += validate(s, target_sec)
-        if not errs: s["structure"] = structure; s["narration"] = "".join(x["narration"] for x in s["scenes"]); s["_provider"] = meta["provider"]; return s
+        if not errs:
+            s["structure"] = structure; s["narration"] = "".join(x["narration"] for x in s["scenes"]); s["_provider"] = meta["provider"]
+            tem = tempo_issues(s); s["tempo_issues"] = tem
+            if best is None or len(tem) < len(best["tempo_issues"]): best = s
+            if not tem or polished: return best                     # テンポの問題が無い/1回直した後は、良い方を採用(テンポだけで保留はしない)
+            polished = True; revise = (base_fix + " / " if base_fix else "") + "内容はそのままで、テンポを良くして書き直してください: " + " / ".join(tem); continue
+        if best: return best
         revise = (base_fix + " / " if base_fix else "") + "前回の問題を直してください: " + " / ".join(errs)
+    if best: return best
     raise HoldForReview("台本の品質条件を満たせませんでした", {"errors": errs})
 
 def check_similarity(db: Repo, genre_id: str, script: dict, topic: dict, project_id: str, limit: float) -> dict:
