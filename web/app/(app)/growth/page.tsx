@@ -15,7 +15,7 @@ export default async function Growth() {
   const vids = [...latest.values()].sort((a, b) => b.views - a.views);
   const gname = Object.fromEntries((genres ?? []).map((g) => [g.id, g.name])); const insight = (ins?.value ?? {}) as Record<string, any>;
   const S: Record<string, string> = { running: "検証中", kept: "新タイトルを採用", reverted: "元に戻した", failed: "失敗" };
-  return <div><h1 className="text-xl font-bold mb-1">伸ばす（分析）</h1><p className="text-sm text-slate-400 mb-4">毎日1回まとめて、再生データの取得・コメント返信・タイトルの見直しを行います。</p>
+  return <div><h1 className="text-xl font-bold mb-1">伸ばす（運用）</h1><p className="text-sm text-slate-400 mb-4">毎日1回まとめて、再生データの取得・コメント返信・タイトルの見直しを行います。グラフでの分析は <a className="underline" href="/analytics">分析</a> へ。</p>
     {(chans ?? []).map((c) => <p key={c.display_name} className="card p-3 mb-3 text-sm text-amber-300">{c.display_name}: {c.growth_note}</p>)}
     <Section title="動画ごとの成績"><div className="card divide-y divide-white/5 text-sm">{vids.length === 0 && <p className="p-3 text-slate-400">まだデータがありません（投稿後、翌日以降に表示されます）。</p>}
       {vids.slice(0, 50).map((v) => <a key={v.video_id} href={`https://www.youtube.com/shorts/${v.video_id}`} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-2 p-2.5 hover:bg-white/5">
