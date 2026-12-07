@@ -216,11 +216,12 @@ def thread_card(posts: list[dict], idx: int, start: int, thread_title: str, styl
     dest.parent.mkdir(parents=True, exist_ok=True); img.save(dest); return dest
 
 def title_card(title: str, style: dict, dest: Path) -> Path:
-    """動画冒頭のタイトル表示(透過PNG)。画面中央の帯に、太い文字+強調色の縁取り。最初の約1.8秒だけ重ねる。"""
-    img = Image.new("RGBA", (W, H), (0, 0, 0, 0)); d = ImageDraw.Draw(img); acc = hex_rgb(style.get("accent", "#ffcc33"))
+    """動画冒頭のタイトル画面。背景ごと不透明(動画の中身は見せない)。中央の帯に太い文字+強調色の縁取り。最初の約1.8秒だけ表示し、フェードで本編へ。"""
+    acc = hex_rgb(style.get("accent", "#ffcc33")); pal = style.get("palette") or ["#141a2e", "#05070d"]
+    img = gradient(pal[0], pal[-1], (W, H)).convert("RGBA"); d = ImageDraw.Draw(img)                  # 画面全体を不透明に(後ろのレスや映像は見せない)
     lines, f = fit_lines(d, title, 96, W - 140, kind="impact", max_lines=3, min_size=60)
     lh = int(f.size * 1.25); bh = lh * len(lines) + 120; y0 = int(H * 0.40) - bh // 2
-    d.rectangle([0, y0, W, y0 + bh], fill=(10, 10, 16, 215)); d.rectangle([0, y0, W, y0 + 10], fill=acc + (255,)); d.rectangle([0, y0 + bh - 10, W, y0 + bh], fill=acc + (255,))
+    d.rectangle([0, y0, W, y0 + bh], fill=(10, 10, 16, 255)); d.rectangle([0, y0, W, y0 + 10], fill=acc + (255,)); d.rectangle([0, y0 + bh - 10, W, y0 + bh], fill=acc + (255,))
     for i, l in enumerate(lines):
         d.text((W / 2, y0 + 60 + lh * i + lh / 2), l, font=f, fill=(255, 255, 255, 255), anchor="mm", stroke_width=8, stroke_fill=acc + (255,))
     dest.parent.mkdir(parents=True, exist_ok=True); img.save(dest); return dest

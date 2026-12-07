@@ -366,7 +366,7 @@ def _dialogue_overlay(ctx: Ctx, p: dict, cast: list[dict], scenes: list[dict], d
             if mine: held = mine[0].get("emotion") or held
             post = bool((s.get("on_screen") or {}).get("post"))     # まとめ風でレスを読んでいる間は、画面下の端に小さく居る
             mscenes.append({**s, "emotion": held, "gesture": "explain" if mine else "idle", "char_visible": s.get("char_visible", True) is not False,
-                            **({"char_layout": layout.replace("duo_", "thread_")} if prefix and post else {"char_layout": layout} if prefix else {})})
+                            "char_layout": layout.replace("duo_", "thread_") if prefix and post else layout})       # 掛け合いは常に左右の定位置
         sw = _speaker_wav(wav, [(a, b) for a, b, r in speaking if r == role], wav.with_name(f"narration_{role}.wav"))
         notes = []
         for lv in ("full", "static"):
@@ -406,7 +406,7 @@ def h_render(ctx: Ctx, job: dict) -> dict:
         xf = 0.08; title = (scenes[0]["on_screen"].get("thread_title") or p["title"] or "")
         dmode = style.get("thread_date", "past"); d0 = cards.thread_date0(pid, scenes[0]["on_screen"].get("thread_date"), ctx.now().replace(tzinfo=None))
         tc_kw = {"date0": d0, "show_date": dmode != "none"}           # レスの日時: 過去の適当な日時(制作日時にしない)/表示しない
-        bottom = cards.THREAD_BOTTOM_CHARS if nar["meta"].get("thread_chars") else cards.THREAD_BOTTOM      # キャラが下に居る時はレスをその上までに収める
+        bottom = cards.THREAD_BOTTOM                  # キャラはレス中は画面の一番下から顔だけ出すので、レスの範囲は狭めない
         view_of = lambda s_: s_["on_screen"].get("view", s_["on_screen"].get("chara_view", 0))
         for i, s_ in enumerate(scenes):
             vposts = [x["on_screen"]["post"] for x in scenes if x["on_screen"].get("post") and view_of(x) == view_of(s_)]
@@ -421,7 +421,7 @@ def h_render(ctx: Ctx, job: dict) -> dict:
         clips.append(render.scene_clip({"idx": s["idx"], "dur": d, "kind": kind, "path": path, "on_screen": s["on_screen"],
                                         **({"card_path": work / f"card{s['idx']}.png", "card_anim": "none", "bg_seed": 0, "simple": True, "kind": "motion"} if thread else {})}, work / f"clip_{s['idx']}.mp4", work, style, xf if s["idx"] < len(scenes) - 1 else 0, hook=(s["idx"] == 0),
                                        card_y=(0.07 if has_char else None)))      # キャラがいる動画は図解を上部に寄せる
-    if thread and nar["meta"].get("thread_chars"):          # まとめ風+キャラ: 常に表示(レス中は下端に小さく、掛け合いでは大きく)
+    if thread and nar["meta"].get("thread_chars"):          # まとめ風+キャラ: 常に表示(レス中は両端の一番下から顔だけ、喋る時にぴょんと出てくる)
         tc = _thread_cast(ctx, p); overlay, char_info = _dialogue_overlay(ctx, p, tc, [dict(s) for s in scenes], durs, nar["meta"], work / "narration.wav", [None] * len(scenes), prefix="char_") if tc else (None, {})
     else: overlay, char_info = (None, {}) if thread else _character_overlay(ctx, p, [dict(s) for s in scenes], durs, nar["meta"], work / "narration.wav", [work / f"card{s['idx']}.png" for s in scenes])
     smood = ((sc.get("scenes") or [{}])[0] or {}).get("bgm_mood")

@@ -94,14 +94,19 @@ class Track:
         alpha, ed, es = 1.0, 0.0, 1.0
         if not prev_vis and t - s.start < 0.45: a = motion.enter((t - s.start) / 0.45); alpha, ed, es = a["alpha"], a["dy_frac"], a["scale"]
         elif not next_vis and s.end - t < 0.35: a = motion.exit_(1 - (s.end - t) / 0.35); alpha, ed, es = a["alpha"], a["dy_frac"], a["scale"]
-        th = self.target_h[s.layout] * s.scale; sc = th / self.p.size[1] * m["scale"] * es; lay = L.LAYOUTS[s.layout]
-        cx = lay["cx"] + m["dx"]; by = lay["bottom"] + m["dy"] + ed * th
+        th = self.target_h[s.layout] * s.scale; lay = L.LAYOUTS[s.layout]; cx0, by0 = lay["cx"], lay["bottom"]; moving = False
+        if prev_vis and self.scenes[i - 1].layout != s.layout and t - s.start < 0.32:       # 配置が変わる時は移動で見せる(顔だけ→ぴょんと飛び出す / すっと引っ込む)
+            ps = self.scenes[i - 1]; pl = L.LAYOUTS[ps.layout]; pth = self.target_h[ps.layout] * ps.scale; q = (t - s.start) / 0.32; moving = True
+            e = motion._ease_out_back(q) if pl.get("peek") else q * q * (3 - 2 * q)
+            th = pth + (th - pth) * e; cx0 = pl["cx"] + (cx0 - pl["cx"]) * e; by0 = pl["bottom"] + (by0 - pl["bottom"]) * e
+        sc = th / self.p.size[1] * m["scale"] * es
+        cx = cx0 + m["dx"]; by = by0 + m["dy"] + ed * th
         w, h = self.p.size; px, py = self.p.pivot
         corners = [(-px, -py), (w - px, -py), (w - px, h - py), (-px, h - py)]; th_r = math.radians(m["rot"]); c, sn = math.cos(th_r), math.sin(th_r)
         pts = [(cx + (x * c - y * sn) * sc, by + (x * sn + y * c) * sc) for x, y in corners]
         rect = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
         return {"t": t, "visible": True, "rect": rect, "scene": i, "cx": cx, "by": by, "scale": sc, "rot": m["rot"], "alpha": alpha, "pose": (m["pose"], m["pose_alpha"]) if m["pose"] else None,
-                "expr": None if s.emotion in ("neutral",) else s.emotion, "entering": not prev_vis and t - s.start < 0.45, "exiting": not next_vis and s.end - t < 0.35}
+                "expr": None if s.emotion in ("neutral",) else s.emotion, "entering": (not prev_vis and t - s.start < 0.45) or moving, "exiting": not next_vis and s.end - t < 0.35, "peek": bool(lay.get("peek"))}
 
     def frames(self):
         """viewport(x0,y0,w,h)サイズのRGBAフレームのバイト列を順に返す。キャラ非表示のフレームは透明。"""

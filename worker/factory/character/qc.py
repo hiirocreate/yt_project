@@ -42,7 +42,7 @@ def check_track(tr, model: dict, d: Path, wav: Path, events: list[dict], fps: in
     # 6) 画面外・字幕/図解との重なり
     out = overlap_sub = 0
     for st in tr.plan:
-        if not st["visible"] or st.get("entering") or st.get("exiting"): continue
+        if not st["visible"] or st.get("entering") or st.get("exiting") or st.get("peek"): continue      # 顔だけ出している配置は画面外が正常
         r = st["rect"]
         if r[0] < -2 or r[2] > W + 2 or r[3] > H + 2 or r[1] < -2: out += 1
         if L.overlap_ratio(r, L.SUB_RECT) > 0.06: overlap_sub += 1

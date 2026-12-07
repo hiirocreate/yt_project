@@ -11,8 +11,8 @@ LAYOUTS = {   # target_h: キャラの高さ / cx: 水平中心 / bottom: 足元
     "small":  {"target_h": 520, "cx": 840, "bottom": 1262},
     "duo_left":  {"target_h": 620, "cx": 285, "bottom": 1262},      # 掛け合い: 2人並び(上部は図解用に空ける)
     "duo_right": {"target_h": 620, "cx": 795, "bottom": 1262},
-    "thread_left":  {"target_h": 360, "cx": 200, "bottom": 1480},   # まとめ風: レスを読んでいる間は画面下の両端に小さく(字幕が出ない場面なので字幕帯に入ってよい)
-    "thread_right": {"target_h": 360, "cx": 860, "bottom": 1480},
+    "thread_left":  {"target_h": 600, "cx": 170, "bottom": 2290, "peek": True},   # まとめ風: レスを読んでいる間は画面の一番下の両端から顔だけ出している(体は画面外)
+    "thread_right": {"target_h": 600, "cx": 910, "bottom": 2290, "peek": True},
 }
 FALLBACK = {"center": ["bottom", "small"], "bottom": ["small"], "left": ["small", "right"], "right": ["small", "left"], "small": ["left", "right"],
             "duo_left": ["thread_left"], "duo_right": ["thread_right"]}
