@@ -166,3 +166,15 @@ def test_thread_aizuchi_marked():
     posts = [{"no": i + 1, "poster": "イッチ" if i == 0 else "A", "text": "草" if i == 1 else "これは長めの普通のレスやで。ほんまに。"} for i in range(8)]
     s = {"thread_title": "t", "views": [{"posts": posts[:4]}, {"posts": posts[4:]}]}; assert thread_to_scenes(s) == []
     az = [x["on_screen"]["post"]["aizuchi"] for x in s["scenes"]]; assert az[1] and not az[0] and not az[3]
+
+def test_thread_dates_labels_and_title_card(tmp_path):
+    import datetime as dt
+    from factory import cards
+    from factory.scriptgen import strip_labels
+    now = dt.datetime(2026, 12, 7, 12, 0)
+    d = cards.thread_date0("p1", "", now); assert d.year <= 2022 and d == cards.thread_date0("p1", "", now)      # 過去の適当な日時(毎回同じ)
+    assert cards.thread_date0("p1", "2011-03-11 14:50", now) == dt.datetime(2011, 3, 11, 14, 50, 7)               # 内容に合わせた日時
+    assert cards.thread_date0("p1", "2026-12-07 10:00", now).year <= 2022                                          # 制作日付近は使わない
+    assert cards.post_time(d, 1) < cards.post_time(d, 2) < cards.post_time(d, 10)
+    assert strip_labels("【小オチ】それな") == "それな" and strip_labels("大オチ：草") == "草" and strip_labels("オチがないやんけ") == "オチがないやんけ"
+    assert cards.title_card("【悲報】ワイ、富士山の高さを3000mだと思っていたｗｗｗ", {}, tmp_path / "t.png").exists()

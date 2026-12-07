@@ -20,7 +20,7 @@ TEMPO = ("1シーン=1つの情報。1文は35字以内、短い文と少し長�
          "中盤(4割あたり)に「でも実は」「ここからが本題」のような引き直しを1回入れ、答えは引っ張りすぎず次のシーンで出す。最後の1文は短く言い切る。")
 TEMPO_THREAD = ("1レスは基本15〜40字、長くても60字。長い説明は2レスに分けるか住人のツッコミを挟む。"
                 "テンポ良く「振り→反応→ボケ/ツッコミ→オチ」を繰り返す。短い相づち・反応レス(それな/草/ファッ!?/マジか 等、12字以内)は続けてもよく、その場合は kind を aizuchi にする(読み上げの間を詰めてテンポよく流す)。"
-                "小オチ・大オチのレスは短く(25字以内)切れ味よく。スレ冒頭のイッチの1レス目で話題と興味を一気に提示する。")
+                "各ビューの落ちのレス・最後の落ちのレスは短く(25字以内)切れ味よく。スレ冒頭のイッチの1レス目で話題と興味を一気に提示する。")
 SPEECH = {"desu": "口調は「です・ます」の丁寧語。ただし語尾を変化させる(「です」「ます」を3文続けない。体言止め・問いかけ・「〜なんです」を混ぜる)。",
           "casual": "口調は友達に話すようなくだけた話し言葉(「〜だよ」「〜なんだ」「〜じゃん」「〜だった」、体言止め・問いかけ)。「です・ます」は使わない。"}
 
@@ -71,6 +71,8 @@ def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, mate
 "caption":"投稿用キャプション","hashtags":["#",""],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
 【テンポ(最重要)】{TEMPO}
 【口調】{SPEECH[speech_of(genre)]}
+【AIっぽさを消す】抽象的なまとめ・教訓・「〜と言えるでしょう」「〜が重要です」「いかがでしたか」は書かない。身近な具体例・場面・意外な一点に絞って語る。全シーンが同じ長さ・同じ型の文にならないようにする。
+【タイトル】title は YouTube ショートで実際にクリックされる言い方: 32字以内、気になる言葉を前半に、結論は伏せる(疑問・意外性・数字・「実は」)。「徹底解説」「完全ガイド」「〜の秘密」「〜とは？」の決まり文句と【】の多用は避ける。誇張・嘘の釣りは禁止。
 scenesは{k}個前後(1シーン{n // k}字前後)、ナレーションは自然な話し言葉。sfx(効果音)は場面の感情に本当に合う時だけ付け、半分以上のシーンは none にする(鳴らしすぎない)。on_screenの数値は資料にあるものだけ。AI映像(type=ai)は最も重要な1〜2シーンのみ。"""
 
 THREAD_CHARS_PER_SEC = 7.2      # まとめ動画は少し速めに読む
@@ -81,30 +83,43 @@ def build_thread_prompt(topic: dict, genre: dict, target_sec: int, material: str
     if cast:
         who = " / ".join(f"{m['role']}=「{m['name']}」(口調: {m.get('personality') or '自然な話し言葉'})" for m in cast)
         r = relation or {}; rel = (f" 関係性: {r['cast_relation']}。" if r.get("cast_relation") else "") + (f" AはBを「{r['cast_call_ab']}」と呼ぶ。" if r.get("cast_call_ab") else "") + (f" BはAを「{r['cast_call_ba']}」と呼ぶ。" if r.get("cast_call_ba") else "")
-        chara = (f"\n【キャラクター】{who}。{rel}このスレを一緒に読んでいる実況役。各ビューの小オチの直後に、キャラの短い掛け合い(chara: 2〜3セリフ、各25字以内)を入れる。"
-                 "最後のビュー(大オチ)の後は、キャラが大きくリアクションする(驚き・爆笑・ツッコミなど。2〜4セリフ)。キャラのセリフはスレの内容への感想・ツッコミで、スレの説明の繰り返しはしない。"
+        chara = (f"\n【キャラクター】{who}。{rel}このスレを一緒に読んでいる実況役。各ビューの最後のレス(落ち)の直後に、キャラの短い掛け合い(chara: 2〜3セリフ、各25字以内)を入れる。"
+                 "最後のビュー(動画全体の落ち)の後は、キャラが大きくリアクションする(驚き・爆笑・ツッコミなど。2〜4セリフ)。キャラのセリフはスレの内容への感想・ツッコミで、スレの説明の繰り返しはしない。"
                  + ("1人だけなので speaker は全部 A。" if len(cast) == 1 else ""))
         chara_json = ',"chara":[{"speaker":"A|B","text":"","emotion":"neutral|smile|surprise|confused|angry|sad|panic|smug|mock"}]'
     return f"""2ちゃんねる(5ちゃんねる)の「まとめ動画」風の台本を、日本語で創作してください。実在のスレッドの転載ではなく、この動画のためのオリジナルの架空スレッドです。
 テーマ: {topic['title']} / 切り口: {topic.get('angle','')} / ジャンル: {genre['name']} / 雰囲気: {genre.get('tone') or '軽快で笑える、ときどき鋭いツッコミ'}
 目標尺{target_sec}秒、全レスの本文合計およそ{n}文字(±12%)。{chara}
 構成: スレを3〜6個の「ビュー」(1画面に表示するレスのまとまり。各3〜5レス)に分ける。
-- 各ビューの最後のレスは「小オチ」(そのビューの話の落ち・ひとボケ・意外な一言)。
-- 最後のビューの最後のレスは動画全体の「大オチ」(一番の驚き・笑い・きれいな締め)。
-- 1(イッチ=スレ主)が話題を振り、他の住人が質問・ツッコミ・ボケ・知識で返す。イッチは途中でも登場する。
-口調: 匿名掲示板らしい短い話し言葉(〜やろ、〜で草、ワイ、ガチで、ファッ!? など)。差別・誹謗中傷・下品すぎる表現・実在の個人や団体への攻撃は禁止。
+- 各ビューの最後のレスは、そのビューの話の落ち(ひとボケ・意外な一言・鋭いツッコミ)にする。
+- 動画の最後のレスは、動画全体で一番の落ち(一番の驚き・笑い・きれいな締め)にする。
+- 「オチ」「小オチ」「大オチ」「ボケ」「ツッコミ」などの構成の言葉や【】のラベルは、本文・スレタイ・タイトルに絶対に書かない(どれが落ちかは ochi 欄だけで示す)。
+【本物のスレっぽさ(最重要)】
+- 1(イッチ)が具体的な体験・疑問・報告でスレを立てる(「〜について語ろう」「〜を解説する」のような宣言・司会進行はしない)。イッチは質問に答える形で情報を小出しにし、途中でも登場する。
+- 住人は性格がバラバラ: 知ったかぶり・すぐ茶化す奴・冷静に訂正する奴・脱線する奴・イッチを疑う奴など。全員が同意して褒め合う流れ、教科書的な説明、まとめ・教訓・「勉強になった」で終わる流れは禁止。
+- レスの長さはバラバラにする(一言レスと数行レスが混ざる)。誤解→訂正、煽り→反論、脱線→戻る、のような生きた流れを作る。
+- 匿名掲示板の書き言葉(ワイ・ニキ・ガチ？・〜で草・ｗ・ファッ!?・はえ〜・せやな・ソースは？・これマジ？・〜定期 など)を自然な頻度で。毎レスに入れない。丁寧語・「〜でしょう」「〜ですね」・絵文字は使わない。
+- 差別・誹謗中傷・下品すぎる表現・実在の個人や団体への攻撃は禁止。
+【日時】スレの日時は表示用に別で決めるので、本文に今日の日付や「2026年」など制作時を示す言葉は書かない。
+内容が特定の日時に関わる時だけ(実況・事件当日・年末年始・季節行事など) thread_date に過去の日時(YYYY-MM-DD HH:MM)を入れ、本文の時刻・曜日・季節の話題がそれと矛盾しないようにする(レスはスレ立てから数分〜数十分の間に進む)。関係ない時は thread_date を空にする。
 事実を語るレスは調査資料の範囲だけで書く(数値や固有名詞を創作しない)。不確かな話は「〜らしい」「ソースは?」のように掲示板らしく扱う。
-安価(>>番号)で前のレスに返信してよい。1レスは1〜3文、長くても60字程度。番号(no)はスレ全体の通し番号。
+安価(>>番号)で前のレスに返信してよい。1レスは1〜3文、長くても60字程度。番号(no)はスレ全体の通し番号(途中が飛んでもよい)。
+【タイトル】title は YouTube で実際によく見る「まとめ動画」風: 【悲報】【朗報】【衝撃】【画像あり】などの隅付き括弧で始め、スレタイを活かして続きが気になる言い方に(40字以内、末尾にｗｗｗ可)。結論は書かない。誇張しすぎ・嘘の釣りは禁止。
 【調査資料】
 {material or '（資料なし: 一般常識の範囲のみ）'}
 【情報源】
 {src}
 {('【修正指示】' + revise) if revise else ''}
-出力JSON: {{"title":"動画タイトル(【悲報】【朗報】【驚愕】などの隅付き括弧で始める)","thread_title":"スレタイ","hook":"冒頭の一言",
+出力JSON: {{"title":"動画タイトル","thread_title":"スレタイ(イッチが立てた題名。掲示板らしく)","thread_date":"","hook":"冒頭の一言",
 "views":[{{"posts":[{{"no":1,"poster":"イッチ|A|B|C|D|E|F","text":"本文","style":"normal|big|red|blue","reply_to":[],"ochi":"none|small|big","kind":"normal|aizuchi"}}]{chara_json}}}],
 "caption":"投稿用キャプション","hashtags":["#"],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
 【テンポ(最重要)】{TEMPO_THREAD}
-style: 小オチ・大オチや驚きのレスは big / red / blue で目立たせる。それ以外は normal。posterは同じ人なら同じ記号。"""
+style: 落ちのレスや驚きのレスは big / red / blue で目立たせる。それ以外は normal。posterは同じ人なら同じ記号。"""
+
+_LABEL = re.compile(r"[【\[（(＜<]\s*(?:小|中|大|ミニ|最終|真の)?\s*オチ\s*[】\]）)＞>]\s*[:：]?\s*|^\s*(?:小|中|大|ミニ|最終|真の)\s*オチ\s*[:：]\s*|^\s*オチ\s*[:：]\s*|[【\[（(](?:ボケ|ツッコミ|フリ|振り|伏線|回収|起|承|転|結)[】\]）)]\s*")
+def strip_labels(t: str) -> str:
+    """台本の構成ラベル(【小オチ】・大オチ: 等)が本文に混ざったら消す(画面・読み上げに出さない)。「オチ」を含む普通の言葉(落ち着く等)は消さない。"""
+    return re.sub(r"\s{2,}", " ", _LABEL.sub("", t or "")).strip()
 
 def thread_to_scenes(s: dict, roles: list[str] | None = None) -> list[str]:
     """スレッド台本 → シーン列。1レス=1シーン、各ビューの後にキャラの掛け合い(1セリフ=1シーン)。
@@ -121,7 +136,7 @@ def thread_to_scenes(s: dict, roles: list[str] | None = None) -> list[str]:
     for vi, v in enumerate(views):
         posts = [p for p in v["posts"] if isinstance(p, dict) and (p.get("text") or "").strip()]; last_view = vi == len(views) - 1
         for pi, p in enumerate(posts):
-            no += 1; poster = str(p.get("poster") or ("イッチ" if no == 1 else "A")); text = p["text"].strip()
+            no += 1; poster = str(p.get("poster") or ("イッチ" if no == 1 else "A")); text = strip_labels(p["text"]) or p["text"].strip()
             ochi = "big" if (last_view and pi == len(posts) - 1) else "small" if pi == len(posts) - 1 else "none"
             style = p.get("style") or "normal"
             if ochi == "big": style = "big" if style == "normal" else style
@@ -130,16 +145,18 @@ def thread_to_scenes(s: dict, roles: list[str] | None = None) -> list[str]:
             scenes.append({"narration": text if re.search(r"[。！？!?ｗw草]$", text) else text + "。", "lines": [{"speaker": poster, "text": text, "emotion": "neutral", "aizuchi": aizuchi}],
                            "on_screen": {"post": {"no": int(p.get("no") or no), "name": "イッチ" if poster == "イッチ" else "名無しさん", "id": pid(poster), "text": text, "style": style,
                                                   "reply_to": [int(x) for x in (p.get("reply_to") or []) if str(x).isdigit()], "op": poster == "イッチ", "ochi": ochi, "aizuchi": aizuchi}, "view": vi,
-                                         "thread_title": s.get("thread_title") or s.get("title")},
-                           "visual": {"type": "motion"}, "importance": 0.4, "emphasis": [], "sfx": "shock" if ochi == "big" else "reveal" if ochi == "small" else "none" if aizuchi else "funny", "char_visible": False})
+                                         "thread_title": s.get("thread_title") or s.get("title"), "thread_date": s.get("thread_date") or ""},
+                           "visual": {"type": "motion"}, "importance": 0.4, "emphasis": [], "sfx": "shock" if ochi == "big" else "reveal" if ochi == "small" else "none" if aizuchi else "funny", "char_visible": True})
         if roles:
             lines = [l for l in (v.get("chara") or []) if isinstance(l, dict) and (l.get("text") or "").strip()]
             if not lines: errs.append(f"ビュー{vi + 1}のキャラの掛け合い(chara)が無い"); continue
             for l in lines[:4]:
-                sp = l.get("speaker") if l.get("speaker") in roles else roles[0]; t = l["text"].strip()
+                sp = l.get("speaker") if l.get("speaker") in roles else roles[0]; t = strip_labels(l["text"]) or l["text"].strip()
                 scenes.append({"narration": t if re.search(r"[。！？!?ｗw草]$", t) else t + "。", "lines": [{"speaker": f"char_{sp}", "text": t, "emotion": l.get("emotion") or ("surprise" if last_view else "smile")}],
                                "on_screen": {"chara_view": vi, "thread_title": s.get("thread_title") or s.get("title")}, "visual": {"type": "motion"}, "importance": 0.3, "emphasis": [],
                                "sfx": "none", "char_visible": True, "emotion": l.get("emotion") or ("surprise" if last_view else "smile"), "gesture": "surprise" if last_view else "explain"})
+    for k in ("title", "thread_title"):
+        if s.get(k): s[k] = strip_labels(s[k])
     s["scenes"] = scenes; s["format"] = "thread"; return errs
 
 def validate(s: dict, target_sec: int) -> list[str]:

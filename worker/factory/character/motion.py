@@ -46,7 +46,8 @@ def _ease_out_back(p: float) -> float:
     c1 = 1.4; c3 = c1 + 1; return 1 + c3 * (p - 1) ** 3 + c1 * (p - 1) ** 2
 
 def idle(t: float) -> dict:
-    return {"dx": 0.0, "dy": 3.0 * math.sin(2 * math.pi * t / 3.2), "rot": 0.6 * math.sin(2 * math.pi * t / 4.1), "scale": 1 + 0.004 * math.sin(2 * math.pi * t / 3.6), "pose": None, "pose_alpha": 0.0}
+    """何もしていない時は静止(ずっと揺れ続けると落ち着かないため)。動くのはジェスチャー・登場/退場の時だけ。"""
+    return {"dx": 0.0, "dy": 0.0, "rot": 0.0, "scale": 1.0, "pose": None, "pose_alpha": 0.0}
 
 def gesture(name: str, p: float, t: float) -> dict:
     """p: ジェスチャー内の進行度(0-1)。基本ポーズ画像が無くても、全身の変形だけで見える程度に動く(控えめ)。"""

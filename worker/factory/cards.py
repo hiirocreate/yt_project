@@ -139,6 +139,7 @@ def thumbnail(frame: Path, title: str, style: dict, dest: Path) -> Path:
 
 # ---------------------------------------------------------------- 2chまとめ風(スレッド形式)
 THREAD_TOP, THREAD_BOTTOM = 300, 1480          # レスを並べる範囲(下はShorts/TikTokのUIを避ける)
+THREAD_BOTTOM_CHARS = 1100                      # キャラが画面下(thread_left/right: 高さ360・足元1480)に居る時
 _POST_STYLE = {"normal": ((30, 30, 36), 1.0), "big": ((30, 30, 36), 1.45), "red": ((214, 30, 40), 1.25), "blue": ((30, 90, 210), 1.15)}
 
 def _plain(size: int) -> ImageFont.FreeTypeFont:
@@ -163,33 +164,63 @@ def wrap_phrases(d: ImageDraw.ImageDraw, text: str, f, max_w: int) -> list[str]:
         else: parts = wrap(d, ph, f, max_w); out += parts[:-1]; cur = parts[-1] if parts else ""
     return out + ([cur] if cur else [])
 
-def thread_pages(posts: list[dict]) -> list[int]:
+def thread_pages(posts: list[dict], bottom: int = THREAD_BOTTOM) -> list[int]:
     """各レスの画面に表示する最初のレス(インデックス)。最新のレスを一番下に置き、収まる範囲で直前のレスを上に並べる(タイムラインのように流れる)。"""
     d = ImageDraw.Draw(Image.new("RGBA", (10, 10))); hs = [_post_layout(d, p, W - 220)[2] + 22 for p in posts]; starts = []
     for i in range(len(posts)):
         j, used = i, hs[i]
-        while j > 0 and used + hs[j - 1] <= THREAD_BOTTOM - THREAD_TOP: j -= 1; used += hs[j]
+        while j > 0 and used + hs[j - 1] <= bottom - THREAD_TOP: j -= 1; used += hs[j]
         starts.append(j)
     return starts
 
-def thread_card(posts: list[dict], idx: int, start: int, thread_title: str, style: dict, dest: Path, date0=None, dim: bool = False) -> Path:
+def post_time(date0, no: int):
+    """レス番号ごとの投稿時刻: スレ立てから、番号が進むほど少しずつ間隔が開く(数十秒〜数分)。同じ番号は毎回同じ時刻。"""
+    import datetime as _dt
+    sec = sum(25 + (k * 53) % 140 + k * 4 for k in range(max(no - 1, 0))); return date0 + _dt.timedelta(seconds=sec, milliseconds=(no * 370) % 1000)
+
+def thread_date0(seed: str, given: str | None = None, today=None):
+    """スレ立て日時: 台本が指定した日時(内容が日時に関わる時)を優先。無ければ過去の適当な日時(2010〜2022年・夜が多め)。未来・制作日にはしない。"""
+    import datetime as _dt, hashlib, re as _re
+    today = today or _dt.datetime.now()
+    m = _re.match(r"(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2}))?", given or "")
+    if m:
+        try:
+            d = _dt.datetime(int(m[1]), int(m[2]), int(m[3]), int(m[4] or 21), int(m[5] or 0), 7)
+            if d < today - _dt.timedelta(days=30): return d
+        except ValueError: pass
+    h = int(hashlib.md5(seed.encode()).hexdigest(), 16)
+    day = _dt.datetime(2010, 1, 1) + _dt.timedelta(days=h % (13 * 365)); hour = [20, 21, 22, 23, 0, 1, 18, 19, 12, 15][h // 7 % 10]
+    return day.replace(hour=hour, minute=h // 11 % 60, second=h // 13 % 60)
+
+def thread_card(posts: list[dict], idx: int, start: int, thread_title: str, style: dict, dest: Path, date0=None, dim: bool = False, show_date: bool = True) -> Path:
     """スレタイ(上部)+ページ内のレスを上から順に。最新のレスは枠を強調、古いレスは少し薄く。"""
     import datetime as _dt
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0)); d = ImageDraw.Draw(img); acc = hex_rgb(style.get("accent", "#ffcc33"))
     d.rectangle([0, 110, W, 270], fill=(18, 18, 24, 225)); d.rectangle([0, 266, W, 274], fill=acc + (255,))
     tl, tf = fit_lines(d, thread_title, 64, W - 120, max_lines=2, min_size=40)
     for i, l in enumerate(tl): d.text((W / 2, 190 - (len(tl) - 1) * tf.size * 0.6 + i * tf.size * 1.2), l, font=tf, fill=(255, 255, 255, 255), anchor="mm")
-    date0 = date0 or _dt.datetime(2026, 12, 3, 21, 4, 12); wd = "月火水木金土日"; y = THREAD_TOP
+    date0 = date0 or thread_date0(thread_title); wd = "月火水木金土日"; y = THREAD_TOP
     for j in range(start, idx + 1):
         p = posts[j]; lines, bf, h = _post_layout(d, p, W - 220); newest = j == idx and not dim
         box = Image.new("RGBA", (W - 120, h), (0, 0, 0, 0)); bd = ImageDraw.Draw(box)
         bd.rounded_rectangle([0, 0, W - 121, h - 1], radius=22, fill=(255, 255, 255, 246 if newest else 225), outline=acc + (255,) if newest else (210, 210, 215, 255), width=6 if newest else 2)
-        t = date0 + _dt.timedelta(seconds=37 * j + (j * j) % 23); hf = _plain(30)
-        head = f"{p['no']} ： {p['name']} ： {t:%Y/%m/%d}({wd[t.weekday()]}) {t:%H:%M:%S}.{(j * 37) % 100:02d}  ID:{p['id']}"
+        t = post_time(date0, int(p.get("no") or j + 1)); hf = _plain(30)
+        head = (f"{p['no']} ： {p['name']} ： {t:%Y/%m/%d}({wd[t.weekday()]}) {t:%H:%M:%S}.{t.microsecond // 10000:02d}  ID:{p['id']}" if show_date
+                else f"{p['no']} ： {p['name']}  ID:{p['id']}")
         bd.text((26, 18), head, font=hf, fill=(17, 119, 67, 255) if not p.get("op") else (200, 40, 40, 255))
         col = _POST_STYLE.get(p.get("style") or "normal", _POST_STYLE["normal"])[0]
         for i, l in enumerate(lines):
             bd.text((40, 64 + i * int(bf.size * 1.32)), l, font=bf, fill=((30, 90, 210) if l.startswith(">>") else col) + (255,))
         if not newest: box.putalpha(box.getchannel("A").point(lambda v: int(v * (0.55 if dim else 0.9))))
         img.alpha_composite(box, (60, y)); y += h + 22
+    dest.parent.mkdir(parents=True, exist_ok=True); img.save(dest); return dest
+
+def title_card(title: str, style: dict, dest: Path) -> Path:
+    """動画冒頭のタイトル表示(透過PNG)。画面中央の帯に、太い文字+強調色の縁取り。最初の約1.8秒だけ重ねる。"""
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0)); d = ImageDraw.Draw(img); acc = hex_rgb(style.get("accent", "#ffcc33"))
+    lines, f = fit_lines(d, title, 96, W - 140, kind="impact", max_lines=3, min_size=60)
+    lh = int(f.size * 1.25); bh = lh * len(lines) + 120; y0 = int(H * 0.40) - bh // 2
+    d.rectangle([0, y0, W, y0 + bh], fill=(10, 10, 16, 215)); d.rectangle([0, y0, W, y0 + 10], fill=acc + (255,)); d.rectangle([0, y0 + bh - 10, W, y0 + bh], fill=acc + (255,))
+    for i, l in enumerate(lines):
+        d.text((W / 2, y0 + 60 + lh * i + lh / 2), l, font=f, fill=(255, 255, 255, 255), anchor="mm", stroke_width=8, stroke_fill=acc + (255,))
     dest.parent.mkdir(parents=True, exist_ok=True); img.save(dest); return dest

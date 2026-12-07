@@ -62,7 +62,7 @@ def pick_transitions(n: int, seed: int, template: str = "standard") -> list[str]
     return out
 
 def assemble(clips: list[Path], durs: list[float], transitions: list[str], xf: float, ass: Path, narration: Path, out: Path,
-             bgm: Path | None = None, bgm_volume: float = 0.14, sfx: Path | None = None, sfx_events: list | None = None, fontsdir: str | None = None, fps: int = FPS, crf: int = 18, preset: str = "medium", overlay=None):
+             bgm: Path | None = None, bgm_volume: float = 0.14, sfx: Path | None = None, sfx_events: list | None = None, fontsdir: str | None = None, fps: int = FPS, crf: int = 18, preset: str = "medium", overlay=None, title_png: Path | None = None, title_dur: float = 1.8):
     """clips[i]の長さ = durs[i] + xf(最後を除く)。xfadeのoffsetは累積durs。"""
     n = len(clips); args = ["ffmpeg", "-y", "-v", "error"]
     for c in clips: args += ["-i", str(c)]
@@ -79,6 +79,10 @@ def assemble(clips: list[Path], durs: list[float], transitions: list[str], xf: f
     if overlay is not None and overlay.view:                       # キャラクタートラック(RGBAフレームをパイプで受け取る)
         vx, vy, vw, vh = overlay.view; oi = n + 1 + (1 if bgm else 0) + len(sfx_inputs)
         args += ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{vw}x{vh}", "-r", str(fps), "-i", "-"]
+    if title_png: args += ["-loop", "1", "-framerate", str(fps), "-t", f"{title_dur:.2f}", "-i", str(title_png)]
+    ti = None
+    if title_png:                                                  # 冒頭のタイトル表示(ポンと出てフェードで消える)
+        ti = n + 1 + (1 if bgm else 0) + len(sfx_inputs) + (1 if overlay is not None and overlay.view else 0)
     f: list[str] = []
     if n == 1: f.append("[0:v]null[vx]")
     else:
@@ -91,7 +95,10 @@ def assemble(clips: list[Path], durs: list[float], transitions: list[str], xf: f
     if oi is not None:
         f.append(f"[vx][{oi}:v]overlay=x={overlay.view[0]}:y={overlay.view[1]}:eof_action=pass:format=auto[vo]"); src = "vo"     # 字幕より下、映像・図解より上
     else: src = "vx"
-    f.append(f"[{src}]ass='{str(ass).replace(chr(92), '/').replace(':', chr(92) + ':')}'{fd}[vout]")
+    if ti is None: f.append(f"[{src}]ass='{str(ass).replace(chr(92), '/').replace(':', chr(92) + ':')}'{fd}[vout]")
+    else:
+        f.append(f"[{src}]ass='{str(ass).replace(chr(92), '/').replace(':', chr(92) + ':')}'{fd}[va]")
+        f.append(f"[{ti}:v]format=rgba,fade=t=out:st={max(title_dur - 0.3, 0):.2f}:d=0.3:alpha=1[tt]; [va][tt]overlay=0:0:eof_action=pass:format=auto[vout]")
     total = sum(durs); mix = [f"[{ai}:a]aresample=44100,aformat=channel_layouts=stereo,asplit=2[nar][narsc]"]
     labels = ["[nar]"]; idx = ai + 1
     if bgm:

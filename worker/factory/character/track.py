@@ -122,7 +122,7 @@ def build_timeline(scenes_in: list[dict], durs: list[float], default_layout: str
     for s, d in zip(scenes_in, durs): raw.append({"start": t, "end": t + d, "emotion": s.get("emotion"), "gesture": s.get("gesture"), "char_layout": s.get("char_layout"), "visible": s.get("char_visible", True), "on_screen": s.get("on_screen")}); t += d
     planned = motion.plan_scenes(raw); out = []
     for i, (p, card) in enumerate(zip(planned, cards)):
-        lay = L.pick_layout(p, default_layout, bool(card), i, len(planned)); res = L.resolve(lay, canvas, card)
+        lay = L.pick_layout(p, default_layout, bool(card), i, len(planned)); res = L.resolve_any(lay, canvas, card); lay = res["layout"]
         out.append(SceneTL(p["start"], p["end"], p["emotion"], p["gesture"], lay, bool(p["visible"]) and res["visible"], res["scale"] or 1.0))
     return out
 

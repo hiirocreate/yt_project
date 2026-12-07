@@ -11,7 +11,11 @@ LAYOUTS = {   # target_h: キャラの高さ / cx: 水平中心 / bottom: 足元
     "small":  {"target_h": 520, "cx": 840, "bottom": 1262},
     "duo_left":  {"target_h": 620, "cx": 285, "bottom": 1262},      # 掛け合い: 2人並び(上部は図解用に空ける)
     "duo_right": {"target_h": 620, "cx": 795, "bottom": 1262},
+    "thread_left":  {"target_h": 360, "cx": 200, "bottom": 1480},   # まとめ風: レスを読んでいる間は画面下の両端に小さく(字幕が出ない場面なので字幕帯に入ってよい)
+    "thread_right": {"target_h": 360, "cx": 860, "bottom": 1480},
 }
+FALLBACK = {"center": ["bottom", "small"], "bottom": ["small"], "left": ["small", "right"], "right": ["small", "left"], "small": ["left", "right"],
+            "duo_left": ["thread_left"], "duo_right": ["thread_right"]}
 MIN_SCALE = 0.55
 
 def rect_for(layout: str, canvas: tuple[int, int], scale: float = 1.0) -> tuple[float, float, float, float]:
@@ -27,13 +31,19 @@ def resolve(layout: str, canvas: tuple[int, int], card_bbox: tuple | None, limit
     s = 1.0
     while s >= MIN_SCALE - 1e-6:
         r = rect_for(layout, canvas, s)
-        if overlap_ratio(r, SUB_RECT) <= limit and (card_bbox is None or max(overlap_ratio(r, card_bbox), overlap_ratio(card_bbox, r)) <= limit): return {"visible": True, "scale": s, "rect": r, "layout": layout}
+        if (layout.startswith("thread_") or overlap_ratio(r, SUB_RECT) <= limit) and (card_bbox is None or max(overlap_ratio(r, card_bbox), overlap_ratio(card_bbox, r)) <= limit): return {"visible": True, "scale": s, "rect": r, "layout": layout}
         s -= 0.08
     return {"visible": False, "scale": 0.0, "rect": rect_for(layout, canvas, MIN_SCALE), "layout": layout}
 
 def pick_layout(scene: dict, default: str, has_card: bool, idx: int, total: int) -> str:
-    """指定が無ければ内容から選ぶ: カード/図解が大きい→small、冒頭→center、それ以外は左右交互(単調回避)。"""
+    """指定が無ければ既定の位置。箇条書きなど図解が大きい場面だけ small。"""
     if scene.get("char_layout") in LAYOUTS: return scene["char_layout"]
-    if idx == 0: return "center"
     if has_card and (scene.get("on_screen") or {}).get("bullets"): return "small"
-    return default if idx % 2 else ("right" if default == "left" else "left")
+    return default                    # 基本は同じ位置に居続ける(場面ごとに左右へ飛ばない)
+
+def resolve_any(layout: str, canvas: tuple[int, int], card_bbox: tuple | None) -> dict:
+    """指定の配置で重なるなら、別の配置(小さめ・反対側)を試してからでないと消さない(キャラは基本いつも画面に居る)。"""
+    for lay in [layout] + FALLBACK.get(layout, []):
+        r = resolve(lay, canvas, card_bbox)
+        if r["visible"]: return r
+    return resolve(layout, canvas, card_bbox)

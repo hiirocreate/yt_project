@@ -354,7 +354,9 @@ def _dialogue_overlay(ctx: Ctx, p: dict, cast: list[dict], scenes: list[dict], d
         for k, s in enumerate(scenes):         # そのキャラの最初のセリフの表情を場面の表情にする(話していない場面は直前の表情を保つ=表情がちらつかない)
             mine = [l for l in (script[k].get("lines") or []) if l.get("speaker") == role] if k < len(script) else []
             if mine: held = mine[0].get("emotion") or held
-            mscenes.append({**s, "emotion": held, "gesture": "explain" if mine else "idle", "char_visible": s.get("char_visible", True) is not False})
+            post = bool((s.get("on_screen") or {}).get("post"))     # まとめ風でレスを読んでいる間は、画面下の端に小さく居る
+            mscenes.append({**s, "emotion": held, "gesture": "explain" if mine else "idle", "char_visible": s.get("char_visible", True) is not False,
+                            **({"char_layout": layout.replace("duo_", "thread_")} if prefix and post else {"char_layout": layout} if prefix else {})})
         sw = _speaker_wav(wav, [(a, b) for a, b, r in speaking if r == role], wav.with_name(f"narration_{role}.wav"))
         notes = []
         for lv in ("full", "static"):
@@ -392,21 +394,24 @@ def h_render(ctx: Ctx, job: dict) -> dict:
     thread = bool(nar["meta"].get("thread")); posts = [s_["on_screen"].get("post") for s_ in scenes] if thread else []
     if thread:                                    # まとめ風: ビューごとにレスを積み上げるカードを事前に作る(背景は全シーン共通・切り替えは短く)
         xf = 0.08; title = (scenes[0]["on_screen"].get("thread_title") or p["title"] or "")
+        dmode = style.get("thread_date", "past"); d0 = cards.thread_date0(pid, scenes[0]["on_screen"].get("thread_date"), ctx.now().replace(tzinfo=None))
+        tc_kw = {"date0": d0, "show_date": dmode != "none"}           # レスの日時: 過去の適当な日時(制作日時にしない)/表示しない
+        bottom = cards.THREAD_BOTTOM_CHARS if nar["meta"].get("thread_chars") else cards.THREAD_BOTTOM      # キャラが下に居る時はレスをその上までに収める
         view_of = lambda s_: s_["on_screen"].get("view", s_["on_screen"].get("chara_view", 0))
         for i, s_ in enumerate(scenes):
             vposts = [x["on_screen"]["post"] for x in scenes if x["on_screen"].get("post") and view_of(x) == view_of(s_)]
             if s_["on_screen"].get("post"):          # そのビューの、このレスまで(新しいビューで画面をリセット)
-                k_ = next(j for j, x in enumerate(vposts) if x is s_["on_screen"]["post"] or x == s_["on_screen"]["post"]); upto = vposts[:k_ + 1]; st = cards.thread_pages(upto)[-1]
-                cards.thread_card(upto, len(upto) - 1, st, title, style, work / f"card{s_['idx']}.png")
+                k_ = next(j for j, x in enumerate(vposts) if x is s_["on_screen"]["post"] or x == s_["on_screen"]["post"]); upto = vposts[:k_ + 1]; st = cards.thread_pages(upto, bottom)[-1]
+                cards.thread_card(upto, len(upto) - 1, st, title, style, work / f"card{s_['idx']}.png", **tc_kw)
             else:                                    # キャラの掛け合い中: そのビューのレスを薄く残す
-                st = cards.thread_pages(vposts)[-1] if vposts else 0
-                cards.thread_card(vposts, len(vposts) - 1, st, title, style, work / f"card{s_['idx']}.png", dim=True) if vposts else None
+                st = cards.thread_pages(vposts, bottom)[-1] if vposts else 0
+                cards.thread_card(vposts, len(vposts) - 1, st, title, style, work / f"card{s_['idx']}.png", dim=True, **tc_kw) if vposts else None
     for s, d in zip(scenes, durs):
         kind, path = ("video", ctx.drive.download(s["drive_file_id"], work / f"in_{s['idx']}.mp4")) if s["drive_file_id"] else ("motion", None)
         clips.append(render.scene_clip({"idx": s["idx"], "dur": d, "kind": kind, "path": path, "on_screen": s["on_screen"],
                                         **({"card_path": work / f"card{s['idx']}.png", "card_anim": "none", "bg_seed": 0, "simple": True, "kind": "motion"} if thread else {})}, work / f"clip_{s['idx']}.mp4", work, style, xf if s["idx"] < len(scenes) - 1 else 0, hook=(s["idx"] == 0),
                                        card_y=(0.07 if has_char else None)))      # キャラがいる動画は図解を上部に寄せる
-    if thread and nar["meta"].get("thread_chars"):          # まとめ風+キャラ: 掛け合いの場面だけキャラが登場
+    if thread and nar["meta"].get("thread_chars"):          # まとめ風+キャラ: 常に表示(レス中は下端に小さく、掛け合いでは大きく)
         tc = _thread_cast(ctx, p); overlay, char_info = _dialogue_overlay(ctx, p, tc, [dict(s) for s in scenes], durs, nar["meta"], work / "narration.wav", [None] * len(scenes), prefix="char_") if tc else (None, {})
     else: overlay, char_info = (None, {}) if thread else _character_overlay(ctx, p, [dict(s) for s in scenes], durs, nar["meta"], work / "narration.wav", [work / f"card{s['idx']}.png" for s in scenes])
     smood = ((sc.get("scenes") or [{}])[0] or {}).get("bgm_mood")
@@ -419,7 +424,8 @@ def h_render(ctx: Ctx, job: dict) -> dict:
     sfx_events = _sfx_events(db.setting("video").get("sfx_level", "normal"), durs, sfx_scenes, nar["meta"].get("sfx_cues") or {}, sfx_path, work,
                              library=_usable_assets(db, ["sfx"], g["slug"], ctx.now()), fetch=lambda a, dest: ctx.drive.download(a["drive_file_id"], dest))
     ver = int(p["version"]); out = work / f"{pid}_v{ver}.mp4"
-    render.assemble(clips, durs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx_events=sfx_events, fontsdir=ctx.fontsdir, overlay=overlay)
+    title_png = cards.title_card(p["title"] or sc.get("title") or "", style, work / "title.png") if (p["title"] or sc.get("title")) and style.get("title_intro", True) else None   # 冒頭のタイトル(SEは冒頭のドン)
+    render.assemble(clips, durs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, title_png=title_png, bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx_events=sfx_events, fontsdir=ctx.fontsdir, overlay=overlay)
     folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid)
     thumb = cards.thumbnail(render.extract_frame(out, min(1.5, sum(durs) / 3), work / "frame.png"), p["title"] or "", style, work / "thumbnail.jpg")
     fu = ctx.drive.upload(out, folders["Final"], out.name, "video/mp4"); tu = ctx.drive.upload(thumb, folders["Final"], "thumbnail.jpg", "image/jpeg")
