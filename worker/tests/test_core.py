@@ -143,3 +143,7 @@ def test_thread_voice_pool_auto_and_manual():
     auto = t({}, {"speaker": 3}, [2]); assert auto[0] == 3 and 2 not in auto and len(set(auto)) == len(auto)   # 自動: イッチ=ナレーションの声、キャラの声とは被らない
     assert t({"thread_voices": [5, 6]}, {"speaker": 3}, []) == [5, 6]                                           # 旧設定(モード無し・ID有り)は手動扱い
     assert t({"thread_voices": [5, 6], "thread_voice_mode": "auto"}, {"speaker": 3}, [])[0] == 3
+
+def test_factcheck_mode_fiction_skips():
+    assert factcheck.mode_of({"style": {"format": "thread"}}) == "fiction" and factcheck.mode_of({}) == "auto"
+    assert factcheck.check(None, {"scenes": []}, "", [], {"title": ""}, {"source_policy": {"factcheck": "fiction", "requires_sources": True}})["mode"] == "fiction"

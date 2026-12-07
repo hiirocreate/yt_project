@@ -18,8 +18,16 @@ def unverified_numbers(script: dict, material: str, topic: dict) -> list[str]:
         used |= numbers_in(f"{os.get('number','')} {os.get('headline','')}")
     return sorted(x for x in used - allowed if len(x) >= 2 or x.isdigit() and int(x) > 12)
 
-def check(llm, script: dict, material: str, sources: list[dict], topic: dict, genre: dict, strict: bool = True) -> dict:
+def mode_of(genre: dict) -> str:
+    """事実確認の厳しさ: strict=疑いがあれば保留 / auto=自動で直し、直らない時だけ保留(既定) / fiction=創作(都市伝説・もしも話・まとめ風)なので検証しない。"""
+    m = (genre.get("source_policy") or {}).get("factcheck")
+    if m in ("strict", "auto", "fiction"): return m
+    return "fiction" if (genre.get("style") or {}).get("format") == "thread" else "auto"
+
+def check(llm, script: dict, material: str, sources: list[dict], topic: dict, genre: dict, strict: bool = True, final: bool = True) -> dict:
+    """final=False のときは保留せず、問題点を report["issues"] に入れて返す(呼び出し側で自動修正→再検査)。"""
     policy = genre.get("source_policy") or {}; need = policy.get("requires_sources", True)
+    if mode_of(genre) == "fiction": return {"mode": "fiction", "claims": [], "unverified_numbers": [], "needs_hedge": []}
     if need and not sources: raise HoldForReview("情報源が確認できないため台本を保留しました", {"topic": topic.get("title")})
     unv = unverified_numbers(script, material, topic)
     verdict, _ = llm.json(f"""次の台本の事実主張を【資料】だけを根拠に検証してください。資料に無い主張は UNSUPPORTED、資料と食い違えば CONTRADICTED。
@@ -29,6 +37,8 @@ JSON: {{"claims":[{{"claim":"","verdict":"SUPPORTED|UNSUPPORTED|CONTRADICTED|OPI
     unsup = [c for c in claims if c.get("verdict") == "UNSUPPORTED"]
     report = {"claims": claims, "unverified_numbers": unv, "best_source_rank": best_rank(sources), "unsupported": len(unsup), "contradicted": len(bad)}
     if bad or verdict.get("fabricated_quote") or (strict and unv):
+        if not final:
+            report["issues"] = {"contradicted": [c.get("claim") for c in bad], "numbers": unv, "quote": bool(verdict.get("fabricated_quote"))}; return report
         raise HoldForReview("台本に事実誤認または出典のない数値/引用の疑いがあります", report)
     report["needs_hedge"] = [c["claim"] for c in unsup]
     return report
@@ -37,6 +47,19 @@ def hedge(llm, script: dict, claims: list[str]) -> dict:
     """UNSUPPORTED の主張を断定しない表現へ書き換える（数値・固有名詞は増やさない）。"""
     if not claims: return script
     r, _ = llm.json(f"次の主張が含まれるシーンのナレーションだけ、「〜と言われています」「〜という説があります」等に直し、新しい事実を足さずに返してください。\n主張: {claims}\n台本scenes: {script['scenes']}\n出力JSON: {{\"scenes\": [...同じ構造...]}}", temperature=0.2)
+    if len(r.get("scenes", [])) == len(script["scenes"]):
+        script["scenes"] = r["scenes"]; script["narration"] = "".join(x["narration"] for x in script["scenes"])
+    return script
+
+def repair(llm, script: dict, issues: dict) -> dict:
+    """事実確認で引っかかった箇所だけ直す: 出典の無い数値は消すかぼかす(「数多く」「かなり」等)、資料と食い違う主張は削除、出所不明の引用は言い換え。新しい事実は足さない。"""
+    r, _ = llm.json(f"""次の台本を、指摘された箇所だけ直してください。
+- 出典の無い数値 {issues.get('numbers')} は削除するか「多く」「かなり」などのぼかした表現にする(新しい数値は書かない)
+- 資料と食い違う主張 {issues.get('contradicted')} は削除するか「〜という説もある」に弱める
+- {'出所不明の引用(「」で誰かの発言とするもの)は地の文に言い換える' if issues.get('quote') else ''}
+それ以外の文・構成・長さ・on_screen 等の項目はそのまま。
+台本scenes: {script['scenes']}
+出力JSON: {{"scenes": [...同じ構造...]}}""", temperature=0.2)
     if len(r.get("scenes", [])) == len(script["scenes"]):
         script["scenes"] = r["scenes"]; script["narration"] = "".join(x["narration"] for x in script["scenes"])
     return script

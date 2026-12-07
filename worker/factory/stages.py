@@ -96,7 +96,12 @@ def h_script(ctx: Ctx, job: dict) -> dict:
     script = scriptgen.generate(ctx.llm, db, topic, g, target, got["material"], got["sources"], structure, character=chrow, feedback=feedback,
                                 cast=[{"role": m["role"], "name": m["name"], "personality": m["row"].get("personality")} for m in cast] if len(cast) >= 2 else None,
                                 relation={k: (g.get("style") or {}).get(k) for k in ("cast_relation", "cast_call_ab", "cast_call_ba")})
-    report = factcheck.check(ctx.llm, script, got["material"], got["sources"], topic, g)
+    fmode = factcheck.mode_of(g)
+    report = factcheck.check(ctx.llm, script, got["material"], got["sources"], topic, g, final=fmode == "strict")
+    for i in range(2):                                    # 疑いがあれば、その箇所だけ自動で直して再検査(2回直してもダメな時だけ保留)
+        if not report.get("issues"): break
+        script = factcheck.repair(ctx.llm, script, report["issues"])
+        report = factcheck.check(ctx.llm, script, got["material"], got["sources"], topic, g, final=i == 1); report["auto_repaired"] = i + 1
     if report.get("needs_hedge"): script = factcheck.hedge(ctx.llm, script, report["needs_hedge"])        # 断定を避ける表現へ
     sim = scriptgen.check_similarity(db, g["id"], script, topic, str(p["id"]), db.setting("quality")["similarity_block"])
     ver = (db.one("select coalesce(max(version),0)+1 v from video_scripts where project_id=%s", [p["id"]]) or {"v": 1})["v"]

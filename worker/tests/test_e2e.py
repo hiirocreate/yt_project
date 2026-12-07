@@ -1,5 +1,5 @@
 """全工程の結合テスト: 実PostgreSQL + 実FFmpeg。外部サービス(Gemini/VOICEVOX/Pexels/Drive/SNS)のみ偽物。"""
-import base64, datetime as dt, json, math, os, re, struct, subprocess, wave, io
+import ast, base64, datetime as dt, json, math, os, re, struct, subprocess, wave, io
 from pathlib import Path
 import pytest
 from factory import budget, runner, stages, publishing
@@ -17,7 +17,7 @@ ALL = list(runner.HANDLERS)
 def ff(*a): subprocess.run(["ffmpeg", "-y", "-v", "error", *a], check=True)
 
 class FakeLLM:
-    def __init__(self, bad_number=False): self.bad_number = bad_number; self.n = 0
+    def __init__(self, bad_number=False, fixable=False): self.bad_number = bad_number; self.fixable = fixable; self.n = 0
     def complete(self, prompt, **kw): return {"text": "", "sources": [], "provider": "fake"}
     def json(self, prompt, **kw):
         self.n += 1
@@ -44,6 +44,11 @@ class FakeLLM:
                 for sc_ in scenes:
                     t = sc_["narration"]; h = max(len(t) // 2, 4); sc_["lines"] = [{"speaker": "A", "text": t[:h], "emotion": "smile"}, {"speaker": "B", "text": t[h:], "emotion": "surprise"}]
             return {"title": "富士山の標高の秘密", "hook": "日本一の山の高さ、知っていますか？", "scenes": scenes, "caption": "富士山の標高について解説", "hashtags": ["#富士山", "#雑学"], "facts": [], "bgm_mood": "calm"}, {"provider": "fake"}
+        if "指摘された箇所だけ直して" in prompt:            # 事実確認の自動修正: fixable なら出典の無い数値をぼかす
+            sc = ast.literal_eval(prompt.split("台本scenes: ", 1)[1].rsplit("\n出力JSON", 1)[0])
+            if self.fixable:
+                for x in sc: x["narration"] = x["narration"].replace("87パーセント", "多く")
+            return {"scenes": sc}, {"provider": "fake"}
         if "事実主張を" in prompt: return {"claims": [{"claim": "標高3776m", "verdict": "SUPPORTED", "note": ""}], "fabricated_quote": False}, {"provider": "fake"}
         raise AssertionError("unexpected prompt: " + prompt[:60])
 
@@ -148,6 +153,11 @@ def test_fabricated_statistic_holds_then_resume(ctx):
     assert db.one("select status from video_jobs where kind='script'")["status"] == "HOLD" and not db.where("publishing_jobs")
     ctx.llm = FakeLLM(); j = stages.resume_project(db, str(p["id"])); assert j["kind"] == "script"; drain(ctx)
     assert db.get("video_projects", p["id"])["status"] == "published"
+
+def test_fabricated_statistic_is_auto_repaired(ctx):
+    db = ctx.db; ctx.llm = FakeLLM(bad_number=True, fixable=True); stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx)
+    p = db.where("video_projects")[0]; assert p["status"] == "published"                       # 保留せず、数値をぼかして続行
+    s = db.one("select narration, facts from video_scripts where project_id=%s", [p["id"]]); assert "87" not in s["narration"] and s["facts"]["auto_repaired"] == 1
 
 def test_budget_exhausted_falls_back_without_failing_video(ctx):
     db = ctx.db; m = budget.ensure_month(db); budget.commit(db, m, "base", 0, 16.8)            # 基本枠を使い切る
