@@ -3,6 +3,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import { Field } from "./ui";
+import { VoicePicker } from "./VoicePicker";
 
 export function NewGenre() {
   const r = useRouter(); const [name, setName] = useState(""); const [msg, setMsg] = useState("");
@@ -45,7 +46,7 @@ export function GenreForm({ g, characters }: { g: G; characters: { id: string; n
       <Field label="背景色(上)"><input className="inp" type="color" value={f.style?.bg?.[0] ?? "#0b1020"} onChange={(e) => sub("style", "bg", [e.target.value, f.style?.bg?.[1] ?? "#1d2b64"])} /></Field><Field label="背景色(下)"><input className="inp" type="color" value={f.style?.bg?.[1] ?? "#1d2b64"} onChange={(e) => sub("style", "bg", [f.style?.bg?.[0] ?? "#0b1020", e.target.value])} /></Field>
       <Field label="強調色"><input className="inp" type="color" value={f.style?.accent ?? "#ffcc33"} onChange={(e) => sub("style", "accent", e.target.value)} /></Field>
       <Field label="動画の形式" hint="まとめ風: 2ch/5chのスレッド風(創作)。レスをカードで表示し、レスごとに声を変えて読み上げます"><select className="inp" value={f.style?.format ?? "standard"} onChange={(e) => sub("style", "format", e.target.value)}><option value="standard">解説(標準)</option><option value="thread">2chまとめ風(スレッド)</option></select></Field>
-      {f.style?.format === "thread" && <><Field label="まとめ風の声（VOICEVOX話者ID・カンマ区切り）" hint="先頭がイッチ(スレ主)。他の住人は投稿者ごとに順に割り当て。例: 3,2,8,10,13,14"><input className="inp" defaultValue={(f.style?.thread_voices ?? []).join(",")} onBlur={(e) => sub("style", "thread_voices", e.target.value.split(/[,、\s]+/).map((x) => parseInt(x, 10)).filter((x) => !isNaN(x)))} /></Field>
+      {f.style?.format === "thread" && <><ThreadVoices mode={f.style?.thread_voice_mode ?? ((f.style?.thread_voices ?? []).length ? "manual" : "auto")} ids={f.style?.thread_voices ?? []} set={(k, v) => sub("style", k, v)} />
         <Field label="読み上げの速さ"><input className="inp" type="number" step="0.05" min={0.8} max={1.6} value={f.style?.thread_speed ?? 1.15} onChange={(e) => sub("style", "thread_speed", +e.target.value)} /></Field></>}
       <Field label="字幕デザイン"><select className="inp" value={f.subtitle?.preset ?? "pop"} onChange={(e) => sub("subtitle", "preset", e.target.value)}><option value="pop">ポップ</option><option value="clean">シンプル</option><option value="doc">ドキュメンタリー</option><option value="box">ボックス</option></select></Field>
       <Field label="BGMの雰囲気"><select className="inp" value={f.bgm?.mood ?? "calm"} onChange={(e) => sub("bgm", "mood", e.target.value)}><option value="calm">穏やか</option><option value="upbeat">明るい</option><option value="tense">緊張感</option><option value="cinematic">映画風</option></select></Field>
@@ -68,4 +69,20 @@ export function GenreForm({ g, characters }: { g: G; characters: { id: string; n
       <button type="button" className="btn btn-danger ml-auto" onClick={async () => { if (!archived && !confirm("このジャンルをアーカイブしますか？過去の動画やデータは残ります。")) return;
         const { error } = await supabaseBrowser().from("genres").update({ archived_at: archived ? null : new Date().toISOString(), enabled: archived }).eq("id", g.id); if (!error) r.push("/genres"); }}>{archived ? "復元する" : "アーカイブ（削除せず停止）"}</button></div>
     {msg && <p role="status" className="text-sm text-emerald-300">{msg}</p>}</form>;
+}
+
+const AUTO_DEFAULT = [3, 2, 8, 10];
+/** まとめ風の声: 自動(キャラと被らない声を自動で割り当て) / 手動(イッチ・住人の声を名前で選ぶ)。内部では話者IDの配列を保存。 */
+function ThreadVoices({ mode, ids, set }: { mode: string; ids: number[]; set: (k: string, v: unknown) => void }) {
+  const list = ids.length ? ids : AUTO_DEFAULT; const put = (v: number[]) => set("thread_voices", v);
+  return <div className="space-y-2">
+    <span className="lbl">まとめ風の声の割り当て</span>
+    <div className="flex gap-2">{[["auto", "自動"], ["manual", "手動で選ぶ"]].map(([k, l]) => <button key={k} type="button" className={`btn ${mode === k ? "btn-acc" : ""}`} onClick={() => { set("thread_voice_mode", k); if (k === "manual" && !ids.length) put(AUTO_DEFAULT); }}>{l}</button>)}</div>
+    {mode === "auto" ? <p className="text-xs text-slate-400">イッチ(スレ主)はこのジャンルのナレーションの声、他の住人は投稿者ごとに、キャラと被らない声を自動で割り当てます。</p> : <>
+      {list.map((id, i) => <div key={i} className="card p-2 space-y-1">
+        <div className="flex items-center justify-between text-sm"><b>{i === 0 ? "イッチ(スレ主)" : `住人${i}`}</b>{i > 0 && list.length > 2 && <button type="button" className="text-xs underline text-slate-400" onClick={() => put(list.filter((_, j) => j !== i))}>削除</button>}</div>
+        <VoicePicker value={id} onChange={(v) => put(list.map((x, j) => (j === i ? v : x)))} /></div>)}
+      <button type="button" className="btn" onClick={() => put([...list, 2])}>＋ 住人の声を追加</button>
+      <p className="text-xs text-slate-400">住人の声は、投稿者ごとに上から順に割り当て、足りなければ繰り返します。</p></>}
+  </div>;
 }

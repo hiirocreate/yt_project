@@ -181,6 +181,15 @@ def h_assets(ctx: Ctx, job: dict) -> dict:
     return {"ai": contains_ai, "notes": log}
 
 # ---------------------------------------------------------------- voice + subtitles
+THREAD_AUTO_VOICES = [2, 8, 10, 13, 14, 16, 11, 9, 12, 21, 23, 47]
+
+def thread_voice_pool(st: dict, vset: dict, chara_voices: list) -> list[int]:
+    """まとめ風の声: 先頭=イッチ、残り=住人に順に割り当て。manual=ジャンルで選んだ声、auto=ナレーションの声をイッチにし、住人はキャラと被らない声を自動で選ぶ。"""
+    ids = [int(x) for x in (st.get("thread_voices") or []) if str(x).lstrip("-").isdigit()]
+    if (st.get("thread_voice_mode") or ("manual" if ids else "auto")) == "manual" and ids: return ids
+    first = int(vset.get("speaker", 3)); used = {first, *[int(v) for v in chara_voices if v is not None]}
+    return [first] + [v for v in THREAD_AUTO_VOICES if v not in used]
+
 def h_voice(ctx: Ctx, job: dict) -> dict:
     db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = db.get("genres", p["genre_id"]); q = db.setting("quality")
     if not ctx.voicevox or not ctx.voicevox.alive(): raise PermanentError("VOICEVOX Engineに接続できません（voice-generation.ymlのserviceコンテナを確認）")
@@ -196,8 +205,9 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
     dialogue = not thread and len(cast) >= 2 and all(isinstance(x.get("lines"), list) and x["lines"] for x in sc_script) and len(sc_script) == len(scenes)
     chars: dict = {}
     if thread:        # まとめ風: レスごとに声を変える(イッチは固定の声、他の住人は投稿者ごとに声を割り当て)
-        st = g.get("style") or {}; pool = [int(x) for x in (st.get("thread_voices") or [vset.get("speaker", 3), 2, 8, 10, 13, 14, 16, 11]) if str(x).lstrip("-").isdigit()]
+        st = g.get("style") or {}
         chars = {f"char_{m['role']}": m for m in cast} if cast else ({"char_A": {"role": "A", "name": chrow["name"], "row": chrow}} if chrow else {})
+        pool = thread_voice_pool(st, vset, [(m["row"].get("voice") or {}).get("speaker") for m in chars.values()])
         posters = list(dict.fromkeys(x["lines"][0]["speaker"] for x in sc_script if x["lines"][0]["speaker"] not in chars)); others = [p_ for p_ in posters if p_ != "イッチ"]
         vmap = {"イッチ": pool[0]} | {p_: pool[1 + i % max(len(pool) - 1, 1)] if len(pool) > 1 else pool[0] for i, p_ in enumerate(others)}
         speed = float(st.get("thread_speed", 1.15))
