@@ -203,3 +203,15 @@ def test_fx_tint_only_on_skin_and_no_box():
 def test_name_reading_dictionary():
     from factory.stages import name_readings
     assert name_readings([{"name": "紫苑", "voice": {"reading": "しおん"}}, None, {"name": "ずんだ", "voice": {}}]) == {"紫苑": "しおん"}
+
+def test_matte_enclosed_background_inside_white_hair():
+    from PIL import ImageDraw
+    im = Image.new("RGB", (1000, 1000), (254, 254, 254)); d = ImageDraw.Draw(im)
+    d.ellipse([200, 100, 800, 700], fill=(250, 247, 248), outline=(70, 60, 60), width=2)        # 白っぽい髪(細い線)
+    d.ellipse([300, 300, 420, 460], fill=(254, 254, 254), outline=(70, 60, 60), width=2)        # 髪に囲まれた背景(縁とつながらない)
+    d.ellipse([480, 250, 495, 265], fill=(254, 254, 254))                                         # 髪のハイライト(小さい白)は残す
+    d.rectangle([380, 650, 620, 950], fill=(247, 241, 238), outline=(70, 60, 60), width=2)       # 白い服
+    out, rep = imaging.matte(im.convert("RGBA")); a = np.asarray(out.getchannel("A"))
+    assert a[380, 360] == 0 and rep["enclosed_bg"] == 1                                            # 囲まれた背景も透明
+    assert a[200, 500] == 255 and a[257, 487] == 255 and a[800, 500] == 255 and a[5, 5] == 0       # 髪・ハイライト・服は残る
+    assert np.asarray(out)[150, 500, :3].tolist() == [250, 247, 248]                               # 髪の色は変わらない

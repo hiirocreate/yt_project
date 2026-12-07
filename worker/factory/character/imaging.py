@@ -57,15 +57,41 @@ def matte(im: Image.Image, tol: float = 34.0, soft: float = 18.0) -> tuple[Image
         for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
             if 0 <= ny < sh and 0 <= nx < sw and small[ny, nx] and not seen[ny, nx]: seen[ny, nx] = True; dq.append((ny, nx))
     bgmask = np.kron(seen, np.ones((s, s), bool))[:h, :w]
-    grow = (k + 2 * s) | 1                                     # 壁の手前に残った背景を線の所まで戻す(線の外側だけ。隙間越しには広がらない距離)
-    bgmask = np.asarray(Image.fromarray((bgmask * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(grow))) > 0
-    bgmask &= dist < tol + soft                                # 縮小誤差をフルサイズの色距離で補正
-    alpha = np.where(bgmask, np.clip((dist - tol * 0.5) / max(soft + tol * 0.5, 1), 0, 1), 1.0)   # 境界は滑らかに
-    a_img = Image.fromarray((alpha * 255).astype(np.uint8)).filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(0.8))   # 1px縮めて背景色のフリンジを除去
-    out = im.copy(); out.putalpha(a_img)
+    # 髪の毛の内側などに閉じ込められた背景(縁とつながらない背景)も拾う: 背景色とほぼ完全に同じ色で、ある程度の広さがある領域。
+    # キャラ自身の白(髪・服・ハイライト)は背景色ぴったりにはならないか、ごく小さいので残る。大きすぎる領域(白い服の全面など)は念のため残す。
+    exact = ~wp.reshape(wp.shape[0] // s, s, wp.shape[1] // s, s).any(axis=(1, 3)) & np.pad(dist < 4.0, ((0, ph), (0, pw)), constant_values=False).reshape(sh, s, sw, s).all(axis=(1, 3))
+    pockets = np.zeros_like(seen); lab = seen.copy(); n_pockets = 0
+    for y0, x0 in zip(*np.where(exact & ~lab)):
+        if lab[y0, x0]: continue
+        comp = [(y0, x0)]; lab[y0, x0] = True; dq.append((y0, x0))
+        while dq:
+            y, x = dq.popleft()
+            for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
+                if 0 <= ny < sh and 0 <= nx < sw and exact[ny, nx] and not lab[ny, nx]: lab[ny, nx] = True; dq.append((ny, nx)); comp.append((ny, nx))
+        area = len(comp) * s * s
+        if h * w * 0.0003 <= area <= h * w * 0.03:
+            ys, xs = zip(*comp); pockets[list(ys), list(xs)] = True; n_pockets += 1
+    bgmask |= np.kron(pockets, np.ones((s, s), bool))[:h, :w]
+    # 線の所まで背景を戻す: 太らせる前の本当の線(raw)を越えないように1画素ずつ広げる(白っぽい髪の中まで食い込まない)
+    raw = dist >= tol * 0.6
+    for _ in range(k + 2 * s):
+        g = bgmask.copy(); g[1:] |= bgmask[:-1]; g[:-1] |= bgmask[1:]; g[:, 1:] |= bgmask[:, :-1]; g[:, :-1] |= bgmask[:, 1:]
+        g &= ~raw; 
+        if (g == bgmask).all(): break
+        bgmask = g
+    edge = np.asarray(Image.fromarray((bgmask * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(3))) > 0       # 線の外側1画素(アンチエイリアスの半透明部分)
+    near = np.asarray(Image.fromarray(np.clip(dist, 0, 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(5))).astype(np.float32)   # 近くの線(前景)の濃さ
+    a_est = np.clip(dist / np.maximum(near, tol), 0, 1)                                                          # 背景とその線の混ざり具合 = 不透明度
+    alpha = np.where(bgmask, np.clip((dist - 2.0) / np.maximum(near, tol), 0, 1) ** 1.2, np.where(edge, np.maximum(a_est, 0.0), 1.0))
+    alpha = np.where(bgmask & (dist < 3.0), 0.0, alpha)
+    # 色の「混ざり」を戻す(白いフリンジを消す): 前景色 = 背景 + (観測色 - 背景) / 不透明度
+    part = (alpha > 0.02) & (alpha < 0.98)
+    un = rgb.copy(); un[part] = np.clip(bg + (rgb[part] - bg) / alpha[part, None], 0, 255)
+    a_img = Image.fromarray((alpha * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.5))
+    out = Image.fromarray(un.astype(np.uint8), "RGB").convert("RGBA"); out.putalpha(a_img)
     fg = float((np.asarray(a_img) > 128).mean())
     ok = edge_std < 18 and 0.05 < fg < 0.95                    # 背景が単色で、前景が適正な割合
-    return out, {"method": "flood_bg", "ok": ok, "bg": [int(v) for v in bg], "foreground_ratio": round(fg, 3), "edge_std": round(edge_std, 1),
+    return out, {"method": "flood_bg", "ok": ok, "bg": [int(v) for v in bg], "foreground_ratio": round(fg, 3), "edge_std": round(edge_std, 1), "enclosed_bg": n_pockets,
                  "note": "" if ok else "背景が複雑な可能性があります。透過PNGで再登録するか、ChatGPTで『背景透過』を指定して再生成してください"}
 
 def alpha_bbox(im: Image.Image, thr: int = 24) -> tuple[int, int, int, int]:
