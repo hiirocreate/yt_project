@@ -27,7 +27,7 @@ def generate(llm, db, topic: dict, genre: dict, target_sec: int, material: str, 
 {n}個の章に分け、章ごとに違う見どころ(導入→掘り下げ→意外な事実→盛り上がり→締め)を作る。同じ話を繰り返さない。
 【調査資料(これ以外の事実を足さない)】{(material or '')[:2500]}
 タイトルは YouTube の横長動画で実際にクリックされる言い方(40字以内、結論は伏せる。誇張・嘘は禁止){'。【悲報】【朗報】などで始める' if thread else ''}。
-出力JSON: {{"title":"","thread_title":"","chapters":[{{"title":"章の見出し(15字以内)","point":"この章で扱う内容"}}]}}""", temperature=0.8)
+出力JSON: {{"title":"","title_emphasis":"タイトルの中で一番目立たせたい語(タイトルに含まれる文字列そのまま)","thread_title":"","chapters":[{{"title":"章の見出し(15字以内)","point":"この章で扱う内容"}}]}}""", temperature=0.8)
     chs = [c for c in (o.get("chapters") or []) if isinstance(c, dict) and c.get("title")][:n] or [{"title": topic["title"], "point": topic.get("angle", "")}]
     parts, chapters, prev = [], [], ""
     for i, c in enumerate(chs):
@@ -49,7 +49,7 @@ def generate(llm, db, topic: dict, genre: dict, target_sec: int, material: str, 
                 for k in ("view", "chara_view"):
                     if k in os: os[k] = int(os[k]) + vo; vmax = max(vmax, os[k])
             vo = vmax + 1
-    out = {**parts[0], "title": (o.get("title") or parts[0]["title"])[:100], "scenes": scenes, "narration": "".join(x["narration"] for x in scenes),
+    out = {**parts[0], "title": (o.get("title") or parts[0]["title"])[:100], "title_emphasis": o.get("title_emphasis") if o.get("title") else parts[0].get("title_emphasis"), "scenes": scenes, "narration": "".join(x["narration"] for x in scenes),
            "hashtags": list(dict.fromkeys(h for p in parts for h in (p.get("hashtags") or [])))[:8], "facts": [f for p in parts for f in (p.get("facts") or [])],
            "chapters": chapters, "format": "thread" if thread else parts[0].get("format")}
     if scenes: scenes[0]["chapters"] = chapters                   # 章の位置(概要欄のチャプター用)を台本に残す

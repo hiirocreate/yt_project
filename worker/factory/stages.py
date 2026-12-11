@@ -150,6 +150,7 @@ def h_script(ctx: Ctx, job: dict) -> dict:
     sim = scriptgen.check_similarity(db, g["id"], script, topic, str(p["id"]), db.setting("quality")["similarity_block"])
     ver = (db.one("select coalesce(max(version),0)+1 v from video_scripts where project_id=%s", [p["id"]]) or {"v": 1})["v"]
     if script.get("bgm_mood") and script.get("scenes"): script["scenes"][0]["bgm_mood"] = script["bgm_mood"]       # 台本が選んだBGMの雰囲気を保存
+    if script.get("title_emphasis") and script.get("scenes"): script["scenes"][0]["title_emphasis"] = script["title_emphasis"]     # サムネ・タイトル画面で目立たせる語
     db.insert("video_scripts", {"project_id": p["id"], "version": ver, "title": script["title"], "hook": script.get("hook"), "narration": script["narration"], "scenes": script["scenes"],
                                 "captions": script.get("caption"), "hashtags": script.get("hashtags", []), "facts": report, "sources": got["sources"], "similarity": sim, "structure": structure})
     set_project(db, p["id"], title=script["title"], status="assets", stage="assets")
@@ -499,20 +500,23 @@ def _render(ctx: Ctx, job: dict) -> dict:
     if end_on:
         clips.append(render.still_clip(cards.endcard(), cards.ENDCARD_SEC, work / "clip_end.mp4")); tr = list(tr) + ["fade"]; rdurs.append(cards.ENDCARD_SEC)
     ver = int(p["version"]); out = work / f"{pid}_v{ver}.mp4"
-    title_png = cards.title_card(p["title"] or sc.get("title") or "", style, work / "title.png") if (p["title"] or sc.get("title")) and style.get("title_intro", True) else None   # 冒頭のタイトル(SEは冒頭のドン)
-    ill = None
-    if is_long(p) and title_png:                           # 通常動画: AIイラストのタイトル画面(サムネと同じ絵)
+    from . import thumbstyle as TS
+    from PIL import Image as _Im
+    ttl = p["title"] or sc.get("title") or ""; mood = TS.mood_of(g, ttl, p.get("topic")); emph = ((sc.get("scenes") or [{}])[0] or {}).get("title_emphasis")       # タイトルの雰囲気(書体・色)と強調語
+    chimg = TS.character_image(ctx, p, mood); ill = None
+    if is_long(p):                                          # 通常動画: AIイラスト(タイトル画面とサムネに同じ絵)
         from . import longform
-        ill = longform.illustration(ctx, g, (p["topic"] or {}).get("theme") or p["title"] or "", work / "illustration.jpg")
-        if ill: title_png = longform.title_screen(ill, p["title"] or "", style, work / "title.png")
+        ill = longform.illustration(ctx, g, (p["topic"] or {}).get("theme") or ttl, work / "illustration.jpg")
+    title_png = None
+    if ttl and style.get("title_intro", True):              # 冒頭のタイトル画面(SEは冒頭のドン)
+        TS.compose((cards.W, cards.H), ttl, mood, bg=_Im.open(ill) if ill else None, char=chimg, emphasis=emph,
+                   palette=style.get("thread_bg") or style.get("bg"), seed=pid).save(work / "title.png"); title_png = work / "title.png"
     render.assemble(clips, rdurs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, title_png=title_png, title_dur=float(nar["meta"].get("title_dur") or 1.8), bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx_events=sfx_events, fontsdir=ctx.fontsdir, overlay=overlay)
     folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid)
     t_title = float(nar["meta"].get("title_dur") or 0) if title_png else 0.0          # サムネはタイトル画面ではなく本編から
-    thumb = None
-    if is_long(p):                                          # 通常動画: 専用サムネ(AIイラスト+タイトル)。作れなければ本編の一コマ
-        from . import longform
-        thumb = longform.thumbnail(ctx, g, p["title"] or "", (p["topic"] or {}).get("theme") or "", work / "thumbnail.jpg", ill=ill)
-    thumb = thumb or cards.thumbnail(render.extract_frame(out, min(t_title + 1.5, sum(durs) * 0.6), work / "frame.png"), p["title"] or "", style, work / "thumbnail.jpg")
+    frame = render.extract_frame(out, min(t_title + 1.5, sum(durs) * 0.6), work / "frame.png")       # サムネ: 本編の一コマ(ぼかす) or AIイラスト + キャラ + タイトル
+    bgimg = _Im.open(ill) if ill else _Im.open(frame).filter(__import__("PIL.ImageFilter", fromlist=["x"]).GaussianBlur(6))
+    TS.compose((1280, 720) if is_long(p) else (1080, 1920), ttl, mood, bg=bgimg, char=chimg, emphasis=emph, seed=pid).save(work / "thumbnail.jpg", quality=90); thumb = work / "thumbnail.jpg"
     fu = ctx.drive.upload(out, folders["Final"], out.name, "video/mp4"); tu = ctx.drive.upload(thumb, folders["Final"], "thumbnail.jpg", "image/jpeg")
     probe = render.probe(out); dur = float(probe["format"]["duration"])
     olds = db.q("select id, drive_file_id from generated_files where project_id=%s and kind in ('final','thumbnail') and coalesce(version, 0) <> %s", [pid, ver])

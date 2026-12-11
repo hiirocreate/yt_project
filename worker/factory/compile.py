@@ -90,12 +90,13 @@ def concat(parts: list[Path], out: Path) -> Path:
     lst = out.with_suffix(".txt"); lst.write_text("".join(f"file '{p.as_posix()}'\n" for p in parts), encoding="utf-8")
     _ff(["-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", "-movflags", "+faststart", str(out)], "concat"); return out
 
-def collage_thumb(thumbs: list[Path], title: str, style: dict, dest: Path) -> Path:
+def collage_thumb(thumbs: list[Path], title: str, style: dict, dest: Path, text: bool = True) -> Path:
     """元動画のサムネを並べ、大きなタイトルを乗せた総集編専用サムネ(1280x720)。"""
     W, H = 1280, 720; img = cards.gradient("#141a2e", "#05070d", (W, H)).convert("RGB"); n = min(len(thumbs), 4) or 1; cw = W // n
     for i, t in enumerate(thumbs[:4]):
         im = Image.open(t).convert("RGB"); r = max(cw / im.width, H / im.height); im = im.resize((int(im.width * r) + 1, int(im.height * r) + 1))
         img.paste(im.crop(((im.width - cw) // 2, (im.height - H) // 2, (im.width - cw) // 2 + cw, (im.height - H) // 2 + H)), (i * cw, 0))
+    if not text: dest.parent.mkdir(parents=True, exist_ok=True); img.save(dest, quality=90); return dest
     ov = Image.new("RGBA", (W, H), (0, 0, 0, 0)); d = ImageDraw.Draw(ov); acc = cards.hex_rgb(style.get("accent", "#ffcc33"))
     d.rectangle([0, int(H * 0.52), W, H], fill=(0, 0, 0, 175)); d.rectangle([0, int(H * 0.52), W, int(H * 0.52) + 8], fill=acc + (255,))
     lines, f = cards.fit_lines(d, title, 88, W - 80, kind="impact", max_lines=2, min_size=52)
@@ -111,8 +112,18 @@ def h_compile(ctx, job: dict) -> dict:
     if len(srcs) < 2: set_project(db, pid, status="failed", hold_reason="総集編の元動画が足りません"); return {"skipped": "not enough sources"}
     work = ctx.tmp(f"compile_{pid}"); parts: list[Path] = []; chapters: list[tuple[float, str]] = []; t = 0.0
     with canvas.use("landscape"):
-        op = cards.title_card(p["title"], style, work / "title.png"); parts.append(still(op, 3.0, work / "p_000.mp4")); chapters.append((0.0, "オープニング")); t = 3.0
+        from . import thumbstyle as TS
+        from .longform import illustration
+        mood = TS.mood_of(g, p["title"], p.get("topic")); chimg = TS.character_image(ctx, srcs[0], mood)                 # 元動画のメインキャラ
+        ill = illustration(ctx, g, (p["topic"] or {}).get("theme") or g["name"], work / "illustration.jpg")
         thumbs = []
+        for i, s in enumerate(srcs[:4], 1):
+            if s.get("thumbnail_drive_file_id"):
+                try: thumbs.append(ctx.drive.download(s["thumbnail_drive_file_id"], work / f"th_{i}.jpg"))
+                except Exception: pass
+        bgimg = Image.open(ill) if ill else (Image.open(collage_thumb(thumbs, "", style, work / "collage.jpg", text=False)) if thumbs else None)
+        op = work / "title.png"; TS.compose((cards.W, cards.H), p["title"], mood, bg=bgimg, char=chimg, palette=style.get("bg"), seed=pid).save(op)
+        parts.append(still(op, 3.0, work / "p_000.mp4")); chapters.append((0.0, "オープニング")); t = 3.0
         for i, s in enumerate(srcs, 1):
             src = ctx.drive.download(s["final_drive_file_id"], work / f"src_{i}.mp4")
             fin = db.one("select meta from generated_files where project_id=%s and kind='final' order by created_at desc limit 1", [s["id"]])
@@ -120,14 +131,10 @@ def h_compile(ctx, job: dict) -> dict:
             pr = render.probe(src); v = next(x for x in pr["streams"] if x["codec_type"] == "video")
             seg = segment(src, work / f"p_{i:03d}.mp4", trim, chapter_overlay(i, s["title"] or "", work / f"ch_{i}.png", int(v["height"]) > int(v["width"])))
             chapters.append((t, f"#{i} {s['title'] or ''}")); t += _dur(seg); parts.append(seg)
-            if s.get("thumbnail_drive_file_id"):
-                try: thumbs.append(ctx.drive.download(s["thumbnail_drive_file_id"], work / f"th_{i}.jpg"))
-                except Exception: pass
         parts.append(still(cards.endcard(), cards.ENDCARD_SEC, work / "p_end.mp4"))     # 高評価・チャンネル登録は最後に1回だけ
         out = concat(parts, work / f"{pid}_v{p['version']}.mp4")
     dur = _dur(out)
-    from .longform import thumbnail as ai_thumb
-    thumb = ai_thumb(ctx, g, p["title"], (p["topic"] or {}).get("theme") or g["name"], work / "thumbnail.jpg") or collage_thumb(thumbs, p["title"], style, work / "thumbnail.jpg")
+    thumb = work / "thumbnail.jpg"; TS.compose((1280, 720), p["title"], mood, bg=bgimg, char=chimg, seed=pid).save(thumb, quality=90)       # 総集編専用サムネ
     folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid)
     fu = ctx.drive.upload(out, folders["Final"], out.name, "video/mp4"); tu = ctx.drive.upload(thumb, folders["Final"], "thumbnail.jpg", "image/jpeg")
     db.insert("generated_files", {"project_id": pid, "kind": "final", "name": out.name, "drive_file_id": fu["id"], "sha256": fu["sha256"], "size_bytes": fu["size"], "version": p["version"], "meta": {"duration": dur, "chapters": chapters}})

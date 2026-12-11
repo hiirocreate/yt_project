@@ -1,0 +1,192 @@
+"""YouTuberらしいタイトル画面・サムネイル。
+- 雰囲気(ムード)ごとに書体を変える: ホラー=筆文字+明朝(赤)、面白い=極太ゴシック+ポップ体(黄)、雑学=極太ゴシック+明朝(金)、感動=明朝
+- 強調したい語だけ書体・色・大きさを変える(台本の title_emphasis。無ければ自動で選ぶ)
+- 【悲報】などの頭の括弧はラベル(色付きの箱)にする
+- 背景はムードに合わせて色調補正(ホラー=暗く赤い周辺減光とざらつき、面白い=集中線と鮮やかさ…)
+- 表情豊かなキャラ(驚き・ドヤ顔など)をステッカー風(白フチ+影)で大きく置く
+フォントはすべて SIL OFL 1.1(assets/fonts)。"""
+from __future__ import annotations
+import hashlib, math, random, re
+from pathlib import Path
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
+from . import cards
+
+FONTS = {"brush": "YujiBoku-Regular.ttf", "mincho": "ShipporiMinchoB1-ExtraBold.ttf", "pop": "PottaOne-Regular.ttf", "reggae": "ReggaeOne-Regular.ttf",
+         "impact": "DelaGothicOne-Regular.ttf", "round": "MPLUSRounded1c-ExtraBold.ttf"}
+
+MOODS = {
+    "horror":    {"base": "brush",  "em": "mincho", "fill": (236, 232, 228), "line": (8, 0, 0),    "em_fill": (215, 20, 30),  "em_line": (0, 0, 0),     "glow": (190, 0, 0),     "em_k": 1.3,
+                  "tag": (150, 0, 0), "expr": "panic", "pose": "surprise"},
+    "funny":     {"base": "impact", "em": "pop",    "fill": (255, 255, 255), "line": (20, 20, 30), "em_fill": (255, 222, 40), "em_line": (210, 30, 30), "glow": None,            "em_k": 1.3,
+                  "tag": (220, 30, 40), "expr": "smug", "pose": "joy"},
+    "thread":    {"base": "reggae", "em": "pop",    "fill": (255, 255, 255), "line": (20, 20, 30), "em_fill": (255, 222, 40), "em_line": (200, 20, 30), "glow": None,            "em_k": 1.28,
+                  "tag": (220, 30, 40), "expr": "surprise", "pose": "surprise"},
+    "info":      {"base": "impact", "em": "mincho", "fill": (255, 255, 255), "line": (12, 16, 30), "em_fill": (255, 205, 60), "em_line": (12, 16, 30), "glow": None,            "em_k": 1.3,
+                  "tag": (30, 90, 210), "expr": "surprise", "pose": "point"},
+    "emotional": {"base": "mincho", "em": "mincho", "fill": (255, 255, 255), "line": (30, 24, 40), "em_fill": (255, 196, 214), "em_line": (60, 20, 50), "glow": (255, 170, 200), "em_k": 1.25,
+                  "tag": (200, 70, 120), "expr": "cry", "pose": None},
+}
+TAG_COLORS = {"悲報": (40, 90, 220), "朗報": (220, 40, 50), "衝撃": (220, 120, 0), "速報": (220, 30, 40), "驚愕": (200, 30, 120), "閲覧注意": (120, 0, 0), "恐怖": (110, 0, 0)}
+_KW = {"horror": ["ホラー", "怖", "心霊", "怪談", "都市伝説", "呪", "幽霊", "事故物件", "閲覧注意", "未解決", "怪奇", "恐怖", "きさらぎ", "人面犬"],
+       "funny": ["面白", "爆笑", "草", "ネタ", "ｗ", "www", "笑", "珍", "あるある"],
+       "emotional": ["感動", "泣", "涙", "切な", "家族", "別れ"],
+       "info": ["雑学", "解説", "歴史", "科学", "知識", "仕組み", "理由", "なぜ", "実は"]}
+
+def font(kind: str, size: int):
+    from PIL import ImageFont
+    f = cards.ASSET_FONTS / FONTS.get(kind, FONTS["impact"])
+    return ImageFont.truetype(str(f), size) if f.exists() else cards.font(size, "impact")
+
+def mood_of(genre: dict, title: str = "", topic: dict | None = None) -> str:
+    """ジャンルの設定(タイトルの雰囲気)を優先。おまかせなら、ジャンル名・雰囲気・タイトルの言葉から推定。"""
+    st = genre.get("style") or {}; m = st.get("title_mood")
+    if m in MOODS: return m
+    text = " ".join([genre.get("name") or "", genre.get("tone") or "", title or "", (topic or {}).get("theme") or "", " ".join(genre.get("themes") or [])])
+    for k in ("horror", "emotional", "funny", "info"):
+        if any(w in text for w in _KW[k]): return "thread" if k == "funny" and st.get("format") == "thread" else k
+    return "thread" if st.get("format") == "thread" else "info"
+
+def split_title(title: str) -> tuple[list[str], str]:
+    """先頭の【悲報】などのラベルと、本文に分ける。"""
+    tags = []; t = title.strip()
+    while True:
+        m = re.match(r"^[【\[]([^】\]]{1,8})[】\]]\s*", t)
+        if not m: break
+        tags.append(m.group(1)); t = t[m.end():]
+    return tags, t
+
+def pick_emphasis(body: str, given: str | None = None) -> str:
+    """強調する語: 台本の指定 → 「」の中 → 数字を含む語 → 驚きの言葉 → 最後の語句。"""
+    if given and given in body: return given
+    m = re.search(r"「([^」]{1,12})」", body)
+    if m: return m.group(1)
+    m = re.search(r"[0-9０-９][0-9０-９,.万億千百]*[^\s、。！？!?]{0,3}", body)
+    if m and len(m.group(0)) >= 2: return m.group(0)
+    for w in ("ヤバすぎ", "ヤバい", "最強", "最悪", "衝撃", "禁断", "閲覧注意", "本当", "正体", "真相", "実は", "絶対", "ガチ"):
+        if w in body: return w
+    from .subtitles import phrases
+    ps = [p for p in (phrases(body) or [body]) if len(p.strip("、。！？!?ｗw")) >= 2]
+    return max(ps[-2:] or [body], key=len).strip("、。！？!? ") if ps else body
+
+# ------------------------------------------------------------------ 文字組み
+def _tokens(body: str, em: str) -> list[tuple[str, bool]]:
+    from .subtitles import phrases
+    out: list[tuple[str, bool]] = []; i = body.find(em) if em else -1
+    parts = [(body, False)] if i < 0 else [(body[:i], False), (em, True), (body[i + len(em):], False)]
+    for t, e in parts:
+        if not t: continue
+        if e and len(t) <= 10: out.append((t, True)); continue
+        out += [(p, e) for p in (phrases(t) or [t])]
+    return out
+
+def layout(tokens: list[tuple[str, bool]], mood: dict, box_w: int, box_h: int, max_lines: int = 3, start: int = 160):
+    """語句単位で折り返し、枠に収まる最大の文字サイズを探す。戻り値: (行=[(text,is_em,font)], 行の高さ)"""
+    d = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+    for size in range(start, 30, -6):
+        fb, fe = font(mood["base"], size), font(mood["em"], int(size * mood["em_k"]))
+        lines: list[list] = [[]]; w = 0
+        for t, e in tokens:
+            f = fe if e else fb; tw = d.textlength(t, font=f)
+            if w + tw > box_w and lines[-1]: lines.append([]); w = 0
+            lines[-1].append((t, e, f)); w += tw
+        lh = [max(f.size for _, _, f in ln) * 1.18 for ln in lines]
+        if len(lines) <= max_lines and sum(lh) <= box_h and all(sum(d.textlength(t, font=f) for t, _, f in ln) <= box_w * 1.02 for ln in lines): return lines, lh
+    return lines, lh
+
+def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, int, int, int], emphasis: str | None = None, align: str = "left", accent=None) -> Image.Image:
+    """box(x0,y0,x1,y1)の中にタイトルを組む。ラベル(【悲報】)は上に色箱で。"""
+    mood = MOODS.get(mood_name, MOODS["info"]); x0, y0, x1, y1 = box; bw, bh = x1 - x0, y1 - y0
+    tags, body = split_title(title); em = pick_emphasis(body, emphasis)
+    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0)); d = ImageDraw.Draw(layer); y = y0
+    for tg in tags[:2]:                                                         # ラベル: 色付きの箱に白文字
+        tf = font("impact", max(int(bh * 0.09), 28)); tw = d.textlength(tg, font=tf); pad = tf.size * 0.35
+        col = next((c for k, c in TAG_COLORS.items() if k in tg), mood["tag"]); tx = x0 if align == "left" else (x0 + x1 - tw - pad * 2) / 2
+        d.rounded_rectangle([tx, y, tx + tw + pad * 2, y + tf.size * 1.45], radius=int(tf.size * 0.2), fill=col + (255,), outline=(255, 255, 255, 255), width=max(tf.size // 12, 3))
+        d.text((tx + pad, y + tf.size * 0.72), tg, font=tf, fill=(255, 255, 255, 255), anchor="lm"); y += tf.size * 1.75
+    lines, lh = layout(_tokens(body, em), mood, bw, int(y1 - y))
+    for ln, h in zip(lines, lh):
+        lw = sum(d.textlength(t, font=f) for t, _, f in ln); x = x0 if align == "left" else (x0 + x1 - lw) / 2
+        for t, e, f in ln:
+            sw = max(f.size // 10, 4); fill, line = (mood["em_fill"], mood["em_line"]) if e else (mood["fill"], mood["line"])
+            by = y + h * 0.82                                                   # ベースラインをそろえる(強調語だけ大きくても行がそろう)
+            d.text((x + sw * 0.7, by + sw), t, font=f, fill=(0, 0, 0, 170), anchor="ls", stroke_width=sw, stroke_fill=(0, 0, 0, 170))
+            d.text((x, by), t, font=f, fill=fill + (255,), anchor="ls", stroke_width=sw, stroke_fill=line + (255,))
+            x += d.textlength(t, font=f)
+        y += h
+    if mood.get("glow"):                                                        # ホラー・感動: 文字のまわりに色の光
+        g = Image.new("RGBA", canvas.size, mood["glow"] + (0,)); g.putalpha(layer.getchannel("A").filter(ImageFilter.GaussianBlur(14)).point(lambda v: int(v * 0.8)))
+        canvas.alpha_composite(g)
+    canvas.alpha_composite(layer); return canvas
+
+# ------------------------------------------------------------------ 背景・キャラ
+def _cover(im: Image.Image, size) -> Image.Image:
+    r = max(size[0] / im.width, size[1] / im.height); im = im.resize((int(im.width * r) + 1, int(im.height * r) + 1), Image.LANCZOS)
+    x, y = (im.width - size[0]) // 2, (im.height - size[1]) // 2; return im.crop((x, y, x + size[0], y + size[1]))
+
+def grade(bg: Image.Image, mood_name: str, seed: str = "") -> Image.Image:
+    """ムードに合わせた色調。"""
+    im = bg.convert("RGB"); W, H = im.size; rnd = random.Random(seed)
+    if mood_name == "horror":
+        im = ImageEnhance.Color(im).enhance(0.35); im = ImageEnhance.Brightness(im).enhance(0.55); im = ImageEnhance.Contrast(im).enhance(1.35)
+        red = Image.new("RGB", (W, H), (120, 0, 0)); im = Image.blend(im, red, 0.18)
+        noise = Image.effect_noise((W // 2, H // 2), 40).resize((W, H)).convert("RGB"); im = Image.blend(im, noise, 0.07)
+    elif mood_name in ("funny", "thread"):
+        im = ImageEnhance.Color(im).enhance(1.35); im = ImageEnhance.Brightness(im).enhance(0.9)
+        rays = Image.new("RGBA", (W, H), (0, 0, 0, 0)); d = ImageDraw.Draw(rays); cx, cy = W * 0.72, H * 0.5
+        for i in range(24):                                                     # 集中線(放射状の光)
+            a0 = i * 2 * math.pi / 24 + rnd.random() * 0.05; a1 = a0 + math.pi / 48; R = max(W, H) * 1.2
+            d.polygon([(cx, cy), (cx + R * math.cos(a0), cy + R * math.sin(a0)), (cx + R * math.cos(a1), cy + R * math.sin(a1))], fill=(255, 235, 120, 46))
+        im = Image.alpha_composite(im.convert("RGBA"), rays).convert("RGB")
+    elif mood_name == "emotional":
+        im = im.filter(ImageFilter.GaussianBlur(2)); im = Image.blend(im, Image.new("RGB", (W, H), (255, 190, 170)), 0.15)
+    else: im = ImageEnhance.Brightness(im).enhance(0.8); im = ImageEnhance.Contrast(im).enhance(1.1)
+    vig = Image.new("L", (W, H), 0); ImageDraw.Draw(vig).ellipse([-W * 0.25, -H * 0.25, W * 1.25, H * 1.25], fill=255)       # 周辺減光
+    vig = vig.filter(ImageFilter.GaussianBlur(max(W, H) * 0.08)); dark = Image.new("RGB", (W, H), (0, 0, 0) if mood_name != "horror" else (25, 0, 0))
+    return Image.composite(im, dark, vig.point(lambda v: int(90 + v * 0.65)))
+
+def sticker(char: Image.Image, outline: int = 10) -> Image.Image:
+    """キャラをステッカー風に: 白フチ + 黒い細フチ + 影。"""
+    a = char.getchannel("A"); pad = outline * 3; W, H = char.width + pad * 2, char.height + pad * 2
+    base = Image.new("RGBA", (W, H), (0, 0, 0, 0)); A = Image.new("L", (W, H), 0); A.paste(a, (pad, pad))
+    white = A.filter(ImageFilter.MaxFilter(outline * 2 + 1)); black = white.filter(ImageFilter.MaxFilter(5))
+    sh = Image.new("RGBA", (W, H), (0, 0, 0, 0)); sh.putalpha(black.filter(ImageFilter.GaussianBlur(outline)).point(lambda v: int(v * 0.6)))
+    base.alpha_composite(sh, (outline // 2, outline)); bl = Image.new("RGBA", (W, H), (15, 15, 20, 255)); bl.putalpha(black); base.alpha_composite(bl)
+    wh = Image.new("RGBA", (W, H), (255, 255, 255, 255)); wh.putalpha(white); base.alpha_composite(wh); base.alpha_composite(char, (pad, pad))
+    return base
+
+def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image | None = None, char: Image.Image | None = None, emphasis: str | None = None,
+            palette: list[str] | None = None, seed: str = "") -> Image.Image:
+    """サムネ/タイトル画面を1枚に。横長: 左に文字・右にキャラ。縦長: 上に文字・下にキャラ。"""
+    W, H = size; land = W >= H
+    if bg is None: bg = cards.gradient((palette or ["#1d2b64", "#0b1020"])[0], (palette or ["#1d2b64", "#0b1020"])[-1], (W, H))
+    img = grade(_cover(bg.convert("RGB"), (W, H)), mood_name, seed).convert("RGBA")
+    if char is not None:                                                        # キャラを大きく(体の上の方を見せる)
+        st = sticker(char, max(int(H * 0.012), 6)); bb = st.getbbox() or (0, 0, st.width, st.height); st = st.crop(bb)
+        th = int(H * (1.05 if land else 0.56)); st = st.resize((max(int(st.width * th / st.height), 1), th), Image.LANCZOS)
+        cx = int(W * 0.76) if land else W // 2; img.alpha_composite(st, (cx - st.width // 2, int(H - th * (0.92 if land else 0.97))))
+    sh = Image.new("RGBA", (W, H), (0, 0, 0, 0)); sd = ImageDraw.Draw(sh)     # 文字側を少し暗く(読みやすく)
+    if land:
+        for x in range(int(W * 0.66)): sd.line([(x, 0), (x, H)], fill=(0, 0, 0, int(150 * (1 - x / (W * 0.66)) ** 1.4)))
+    else:
+        for y in range(int(H * 0.5)): sd.line([(0, y), (W, y)], fill=(0, 0, 0, int(150 * (1 - y / (H * 0.5)) ** 1.4)))
+    img.alpha_composite(sh)
+    box = (int(W * 0.04), int(H * 0.08), int(W * (0.62 if char is not None else 0.94)), int(H * 0.92)) if land else (int(W * 0.06), int(H * 0.08), int(W * 0.94), int(H * 0.47))
+    return draw_title(img, title, mood_name, box, emphasis, align="left" if land else "center").convert("RGB")
+
+# ------------------------------------------------------------------ キャラの表情つき画像
+def character_image(ctx, p: dict, mood_name: str) -> Image.Image | None:
+    """その動画のメインキャラを、ムードに合う表情(+ポーズ・漫符)で1枚に。使えなければ None。"""
+    try:
+        from .character import service as cs, track as T
+        ver_id = p.get("character_version_id") or ((p.get("cast_members") or [{}])[0] or {}).get("version_id")
+        if not ver_id: return None
+        ver = ctx.db.get("character_versions", ver_id)
+        if not ver: return None
+        model, d = cs.load_version(ctx, ver); pup = T.Puppet(model, d, work_h=1400); mood = MOODS.get(mood_name, MOODS["info"])
+        expr = mood["expr"]                                                     # 表情差分が無くても漫符(汗・涙・キラッなど)は付く
+        pose = (mood["pose"], 1.0) if mood.get("pose") and mood["pose"] in (model.get("poses") or {}) else None
+        return pup.compose(None, 0.0, expr, pose, fx_t=0.6)
+    except Exception:
+        return None
+
+def emphasis_seed(title: str) -> str: return hashlib.md5(title.encode()).hexdigest()[:8]

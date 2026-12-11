@@ -66,7 +66,7 @@ def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, mate
 【情報源】
 {src}
 {('【修正指示】' + revise) if revise else ''}
-出力JSON: {{"title":"","hook":"","scenes":[{{"narration":"1〜2文","on_screen":{{"headline":"12字以内","sub":"","number":"","unit":"","bullets":[],"label":""}},
+出力JSON: {{"title":"","title_emphasis":"タイトルの中で一番目立たせたい語(タイトルに含まれる文字列そのまま・2〜8字)","hook":"","scenes":[{{"narration":"1〜2文","on_screen":{{"headline":"12字以内","sub":"","number":"","unit":"","bullets":[],"label":""}},
 "visual":{{"type":"ai|stock|motion","query":"英語の検索語","prompt":"英語の映像プロンプト(単一の連続ショット/文字や会話なし)"}},"importance":0-1,"emphasis":["強調語"],"sfx":"none|reveal|question|shock|funny|tension|sad","fact_refs":["資料の根拠となる一文"]}}],
 "caption":"投稿用キャプション","hashtags":["#",""],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
 【テンポ(最重要)】{TEMPO}
@@ -118,7 +118,7 @@ def build_thread_prompt(topic: dict, genre: dict, target_sec: int, material: str
 【情報源】
 {src}
 {('【修正指示】' + revise) if revise else ''}
-出力JSON: {{"title":"動画タイトル","thread_title":"スレタイ(イッチが立てた題名。掲示板らしく)","thread_date":"","hook":"冒頭の一言",
+出力JSON: {{"title":"動画タイトル","title_emphasis":"タイトルの中で一番目立たせたい語(タイトルに含まれる文字列そのまま・2〜8字)","thread_title":"スレタイ(イッチが立てた題名。掲示板らしく)","thread_date":"","hook":"冒頭の一言",
 "views":[{{"posts":[{{"no":1,"poster":"イッチ|A|B|C|D|E|F","text":"本文","style":"normal|big|red|blue","reply_to":[],"ochi":"none|small|big","kind":"normal|aizuchi"}}]{chara_json}}}],
 "caption":"投稿用キャプション","hashtags":["#"],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
 【テンポ(最重要)】{TEMPO_THREAD}
