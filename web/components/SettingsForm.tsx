@@ -31,7 +31,7 @@ export function ChannelRow({ c }: { c: Record<string, any> }) {
     <SaveStatus st={st} />
     <div className="pt-1"><ActionButton danger url={`/api/channels/${c.id}/disconnect`} label="🔌 接続を解除" done="解除しました" confirm={`${c.platform === "youtube" ? "YouTube" : "TikTok"}「${c.display_name}」の接続を解除します。\n・${c.platform === "youtube" ? "Google" : "TikTok"}側の許可も取り消します\n・予約中の投稿は「未投稿」に戻ります（投稿履歴は残ります）\nよろしいですか？`} /></div>
     {c.growth_note && <p className="text-xs text-amber-300">{c.growth_note}</p>}
-    {c.platform === "youtube" && <PromoField c={c} />}
+    {c.platform === "youtube" && "promo_text" in c && <PromoField c={c} />}
     {!c.api_audited && <p className="text-xs text-amber-300">{c.platform === "youtube" ? "未審査のAPIでは動画が非公開になる場合があります。" : "未審査のため、公開投稿(Direct Post)は使わず受信箱へ転送します。"}</p>}</div>;
 }
 
@@ -79,7 +79,7 @@ export function SettingsForm({ init }: { init: Record<string, any> }) {
 /** 概要欄に毎回載せる「自分の別チャンネル」の紹介文(チャンネルごと)。 */
 function PromoField({ c }: { c: Record<string, any> }) {
   const [v, setV] = useState<string>(c.promo_text ?? ""); const [st, setSt] = useState<St>({});
-  return <details className="text-xs"><summary className="cursor-pointer text-slate-300">概要欄に載せる別チャンネルの紹介{c.promo_text ? "（設定済み）" : ""}</summary>
+  return <details className="text-xs rounded-lg border border-[#1f2a44] px-2.5 py-2"><summary className="cursor-pointer text-sm text-slate-200">📝 概要欄に載せる別チャンネルの紹介{c.promo_text ? "（設定済み）" : "（タップして入力）"}</summary>
     <div className="mt-2 space-y-1.5"><textarea className="inp text-sm" rows={3} maxLength={1000} value={v} onChange={(e) => setV(e.target.value)} placeholder={"例:\n▼姉妹チャンネル「〇〇まとめ」\nhttps://www.youtube.com/@xxxx"} />
       <button type="button" className="btn inline-flex items-center gap-1.5 disabled:opacity-50" disabled={st.busy} onClick={async () => { setSt({ busy: true });
         try { const { error } = await supabaseBrowser().from("channels").update({ promo_text: v.trim() || null }).eq("id", c.id); setSt(error ? { ok: false, msg: `保存できませんでした（${errText(error)}）` } : { ok: true, msg: "保存しました（次の投稿から概要欄の最後に載ります）" }); }
