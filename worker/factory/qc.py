@@ -22,8 +22,8 @@ def run_checks(video: Path, cfg: dict, expect: dict) -> dict:
     dur = float(p["format"]["duration"]); size = int(p["format"].get("size", 0))
     extra = float(expect.get("extra_sec") or 0)                    # エンドカードなど本編以外の秒数
     in_range = expect["min_sec"] - 3 <= dur - extra <= expect["max_sec"] + 5
-    add("動画尺", in_range, f"{dur:.1f}秒 (基準{expect['min_sec']}〜{expect['max_sec']}秒)", "warning" if 15 <= dur <= 180 else "error")      # Shortsとして成立する長さなら警告のみ
-    add("解像度", bool(v) and (v["width"], v["height"]) == (1080, 1920), f"{v and v['width']}x{v and v['height']}")
+    add("動画尺", in_range, f"{dur:.1f}秒 (基準{expect['min_sec']}〜{expect['max_sec']}秒)", "warning" if 15 <= dur <= (3600 if tuple(expect.get("size") or ()) == (1920, 1080) else 180) else "error")      # Shortsとして成立する長さなら警告のみ
+    add("解像度", bool(v) and (v["width"], v["height"]) == tuple(expect.get("size") or (1080, 1920)), f"{v and v['width']}x{v and v['height']}")
     fr = eval(v["r_frame_rate"]) if v and "/" in v.get("r_frame_rate", "") else 0   # noqa: S307 (ffprobeの "30/1" 形式のみ)
     add("フレームレート", abs(fr - 30) < 0.5, f"{fr:.2f}fps")
     add("コーデック", bool(v) and v["codec_name"] == "h264" and bool(a) and a["codec_name"] == "aac", f"{v and v['codec_name']}/{a and a['codec_name']}")

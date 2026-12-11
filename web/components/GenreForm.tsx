@@ -27,7 +27,7 @@ export function GenreForm({ g, characters }: { g: G; characters: { id: string; n
   async function save() {
     const sb = supabaseBrowser(); const { id, created_at, updated_at, ...patch } = f; void created_at; void updated_at;
     if (!/^(\d{2}:\d{2})$/.test((patch.post_times as string[]).join("") ? (patch.post_times as string[])[0] : "00:00")) return setMsg("投稿時刻は 12:00 の形式で入力してください");
-    const { error } = await sb.from("genres").update(patch).eq("id", id); setMsg(error ? "保存できませんでした。入力内容を確認してください。" : "保存しました"); if (!error) r.refresh();
+    const { error } = await sb.from("genres").update(patch).eq("id", id); setMsg(error ? (/long_settings/.test(error.message) ? "保存できませんでした（Supabaseで 0006_long_videos.sql を実行してください）" : "保存できませんでした。入力内容を確認してください。") : "保存しました"); if (!error) r.refresh();
   }
   const archived = !!f.archived_at;
   return <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save(); }}>
@@ -58,6 +58,7 @@ export function GenreForm({ g, characters }: { g: G; characters: { id: string; n
       <Field label="字幕デザイン"><select className="inp" value={f.subtitle?.preset ?? "pop"} onChange={(e) => sub("subtitle", "preset", e.target.value)}><option value="pop">ポップ</option><option value="clean">シンプル</option><option value="doc">ドキュメンタリー</option><option value="box">ボックス</option></select></Field>
       <Field label="BGMの雰囲気"><select className="inp" value={f.bgm?.mood ?? "calm"} onChange={(e) => sub("bgm", "mood", e.target.value)}><option value="calm">穏やか</option><option value="upbeat">明るい</option><option value="tense">緊張感</option><option value="cinematic">映画風</option></select></Field>
       <Field label="BGM音量"><input className="inp" type="number" step="0.01" min={0} max={0.5} value={f.bgm?.volume ?? 0.12} onChange={(e) => sub("bgm", "volume", +e.target.value)} /></Field></div>
+    <LongSettings ls={f.long_settings ?? {}} set={(v) => set("long_settings", v)} />
     <div className="card p-4"><h3 className="font-bold mb-2">出演キャラクター</h3>{characters.length === 0 ? <p className="text-sm text-slate-400">キャラクターが未登録です（キャラクター画面で登録・承認すると、ここで割り当てられます）。</p> :
       characters.map((c) => <label key={c.id} className="flex items-center gap-2 py-1"><input type="checkbox" checked={c.genre_ids.includes(g.id)} onChange={async (e) => { const ids = e.target.checked ? [...c.genre_ids, g.id] : c.genre_ids.filter((x) => x !== g.id); c.genre_ids = ids; await supabaseBrowser().from("characters").update({ genre_ids: ids }).eq("id", c.id); r.refresh(); }} />{c.name}</label>)}</div>
     {(() => { const mine = characters.filter((c) => c.genre_ids.includes(g.id)); const st = f.style ?? {}; const lead = mine.find((c) => c.id === st.cast_lead_id) ?? mine[0]; const other = mine.find((c) => c.id !== lead?.id);
@@ -91,5 +92,25 @@ function ThreadVoices({ mode, ids, set }: { mode: string; ids: number[]; set: (k
         <VoicePicker value={id} onChange={(v) => put(list.map((x, j) => (j === i ? v : x)))} /></div>)}
       <button type="button" className="btn" onClick={() => put([...list, 2])}>＋ 住人の声を追加</button>
       <p className="text-xs text-slate-400">住人の声は、投稿者ごとに上から順に割り当て、足りなければ繰り返します。</p></>}
+  </div>;
+}
+
+/** 横長の動画(ショートとは別の設定): 通常動画(8分以上)・ショートの総集編・通常動画のテーマ別総集編。 */
+function LongSettings({ ls, set }: { ls: Record<string, any>; set: (v: Record<string, any>) => void }) {
+  const on = !!ls.enabled; const st = ls.style ?? {}; const u = (k: string, v: unknown) => set({ ...ls, [k]: v }); const us = (k: string, v: unknown) => set({ ...ls, style: { ...st, [k]: v } });
+  const num = (k: string, label: string, def: number, min = 0, max = 30) => <Field label={label}><input className="inp" type="number" min={min} max={max} value={ls[k] ?? def} onChange={(e) => u(k, +e.target.value)} /></Field>;
+  return <div className="card p-4 space-y-3"><h3 className="font-bold">通常動画・総集編（横長）</h3>
+    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={on} onChange={(e) => u("enabled", e.target.checked)} /> このジャンルで横長の動画も作る（同じチャンネルにYouTubeだけ投稿）</label>
+    {on && <><div className="grid grid-cols-2 gap-3">
+      {num("long_per_month", "通常動画（8分以上）の本数／月", 2)}{num("compilations_per_month", "ショートの総集編の本数／月", 1, 0, 4)}
+      <Field label="通常動画の長さ（分）・最短"><input className="inp" type="number" min={8} max={20} value={Math.round((ls.min_sec ?? 480) / 60)} onChange={(e) => u("min_sec", Math.max(+e.target.value, 8) * 60)} /></Field>
+      <Field label="通常動画の長さ（分）・最長"><input className="inp" type="number" min={8} max={20} value={Math.round((ls.max_sec ?? 660) / 60)} onChange={(e) => u("max_sec", Math.max(+e.target.value, 8) * 60)} /></Field>
+      <Field label="横長の投稿時刻" hint="ショートとは別枠（1日1本まで）"><input className="inp" value={(ls.post_times ?? ["20:00"]).join(",")} onChange={(e) => u("post_times", e.target.value.split(/[,、\s]+/).filter((x) => /^\d{2}:\d{2}$/.test(x)))} /></Field>
+      <Field label="通常動画の形式"><select className="inp" value={st.format ?? ""} onChange={(e) => us("format", e.target.value || undefined)}><option value="">ショートと同じ</option><option value="thread">2chまとめ風</option><option value="narration">解説（ナレーション）</option></select></Field>
+      <Field label="通常動画の口調"><select className="inp" value={st.speech ?? ""} onChange={(e) => us("speech", e.target.value || undefined)}><option value="">ショートと同じ</option><option value="desu">です・ます</option><option value="casual">くだけた話し言葉</option></select></Field>
+      <div className="col-span-2"><Field label="通常動画の文体・雰囲気（任意）"><input className="inp" value={ls.tone ?? ""} onChange={(e) => u("tone", e.target.value)} placeholder="例: じっくり深掘り、最後に意外な結論" /></Field></div></div>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={ls.long_compilation !== false} onChange={(e) => u("long_compilation", e.target.checked)} /> 通常動画も月に1回、テーマごとに「●●総集編」にまとめる（前月分を月初に）</label>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={ls.ai_thumbnail !== false} onChange={(e) => u("ai_thumbnail", e.target.checked)} /> サムネイルと最初のタイトル画面をAIイラストで作る（AI予算を使用・作れない時は本編の一コマ）</label>
+      <p className="text-xs text-slate-500">総集編では各動画の最後の「高評価・チャンネル登録」画面を外し、最後に1回だけ入れます。概要欄には章（チャプター）が自動で入ります。</p></>}
   </div>;
 }

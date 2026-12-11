@@ -18,8 +18,9 @@ def probe(path: Path) -> dict:
     r = run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)], "ffprobe")
     return json.loads(r.stdout)
 
-def scene_clip(scene: dict, out: Path, work: Path, style: dict, extra: float, fps: int = FPS, w: int = W, h: int = H, hook: bool = False, card_y: float | None = None) -> Path:
+def scene_clip(scene: dict, out: Path, work: Path, style: dict, extra: float, fps: int = FPS, w: int | None = None, h: int | None = None, hook: bool = False, card_y: float | None = None) -> Path:
     """scene: {dur, kind: video|image|motion, path, on_screen, idx}。extra=次シーンとの重なり秒。"""
+    w, h = w or W, h or H
     d = float(scene["dur"]) + extra; kind = scene.get("kind", "motion")
     card = scene.get("card_path") or cards.overlay_card(scene.get("on_screen") or {}, style, work / f"card{scene['idx']}.png", hook=hook, y_frac=card_y)
     args = ["ffmpeg", "-y", "-v", "error"]; vf: str
@@ -119,7 +120,8 @@ def assemble(clips: list[Path], durs: list[float], transitions: list[str], xf: f
     else: run(args, "assemble")
     return out
 
-def still_clip(png: Path, sec: float, out: Path, fps: int = FPS, w: int = W, h: int = H) -> Path:
+def still_clip(png: Path, sec: float, out: Path, fps: int = FPS, w: int | None = None, h: int | None = None) -> Path:
+    w, h = w or W, h or H
     """静止画を sec 秒のクリップに(エンドカード用)。他のクリップと同じ形式(xfadeでつなげるように)。"""
     run(["ffmpeg", "-y", "-v", "error", "-loop", "1", "-framerate", str(fps), "-t", f"{sec:.3f}", "-i", str(png), "-vf", f"scale={w}:{h},format=yuv420p,setsar=1",
          "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-an", str(out)], "still"); return out

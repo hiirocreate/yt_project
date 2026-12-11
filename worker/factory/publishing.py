@@ -8,19 +8,26 @@ from .context import Ctx
 from .crypto import decrypt_json, encrypt_json
 from .errors import AuthExpired, HoldForReview, PermanentError
 from .publish_tiktok import signed_pull_url
-from .stages import genre_dir, set_project, _latest_script, _file
+from .stages import genre_dir, set_project, _latest_script, _file, genre_for, is_long
 
 def log(db, pj_id, event, **detail): db.insert("publishing_logs", {"publishing_job_id": pj_id, "event": event, "detail": detail})
 
 # ---------------------------------------------------------------- drive_upload (script/metadata/reports) + 投稿キュー登録
 def h_drive_upload(ctx: Ctx, job: dict) -> dict:
-    db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = db.get("genres", p["genre_id"]); sc = _latest_script(db, pid)
+    db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = genre_for(db, p); sc = _latest_script(db, pid)
     ctx.drive.ensure_space(50 * 1024 * 1024, db.setting("storage")["min_free_gb"]); folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid); work = ctx.tmp(f"up_{pid}")
     chrow = db.get("characters", p["character_id"]) if p["character_id"] else None
     voice_credit = ((chrow["voice"] or {}).get("credit") if chrow else None) or (g.get("voice") or {}).get("credit", "")
     char_credits = [r["credit_text"] for r in db.q("select credit_text from character_rights where character_id=%s and credit_text is not null and credit_text <> ''", [p["character_id"]])] if chrow else []
     asset_rows = db.q("""select l.attribution_required, l.credit_text from asset_usages u join asset_licenses l on l.asset_id=u.asset_id where u.project_id=%s""", [pid])
     meta = md.build({"title": sc["title"], "caption": sc["captions"], "hook": sc["hook"], "hashtags": sc["hashtags"]}, g, sc["sources"], voice_credit, licensing.credit_lines(asset_rows) + char_credits, bool(p["contains_ai"]))
+    if is_long(p):                                          # 通常動画(横長): 概要欄に章(チャプター)の時刻。YouTubeだけに投稿
+        from .compile import ts
+        chs = ((sc.get("scenes") or [{}])[0] or {}).get("chapters") or []; nar = _file(db, pid, "narration"); durs = (nar or {}).get("meta", {}).get("scene_durs") or []
+        if len(chs) >= 3 and durs:
+            lines = [f"{ts(0 if i == 0 else sum(durs[:c['scene']]))} {c['title']}" for i, c in enumerate(chs)]
+            meta["youtube"]["description"] = (meta["youtube"]["description"].split("\n\n", 1)[0] + "\n\n【チャプター】\n" + "\n".join(lines) + "\n\n" + meta["youtube"]["credits"])[:5000]
+        meta = {k: v for k, v in meta.items() if k != "tiktok"}
     for plat, m in meta.items():
         db.q("""insert into metadata(project_id,platform,title,caption,description,hashtags,credits) values(%s,%s,%s,%s,%s,%s,%s)
                 on conflict (project_id,platform) do update set title=excluded.title,caption=excluded.caption,description=excluded.description,hashtags=excluded.hashtags,credits=excluded.credits""",
@@ -35,6 +42,7 @@ def h_drive_upload(ctx: Ctx, job: dict) -> dict:
     shutil.rmtree(work, ignore_errors=True)
     # 投稿先を決めて投稿待ちキューへ登録（媒体別）。実際の投稿は publish-scheduler が予約日時に行う（制作と投稿は別トリガー）
     auto = db.setting("automation"); chans = db.q("select * from channels where genre_id=%s and archived_at is null and status in ('connected','expiring')", [g["id"]]); made = []
+    if is_long(p): chans = [c for c in chans if c["platform"] == "youtube"]          # 横長の通常動画はYouTubeだけ
     targets = choose_targets(pid, {c["platform"] for c in chans}, float(auto.get("exclusive_ratio", 0.3)))
     for ch in chans:
         if ch["platform"] not in targets: continue
@@ -63,16 +71,24 @@ def ensure_publishing_job(db, pid: str, ch: dict, scheduled_at=None) -> dict:
     return db.insert("publishing_jobs", {"project_id": pid, "channel_id": ch["id"], "platform": ch["platform"], "status": "queued", "scheduled_at": scheduled_at, "idempotency_key": key})
 
 def assign_slots(ctx: Ctx) -> int:
-    """予約日時が未設定の投稿に、ジャンルの投稿時刻から空き枠を割り当てる（媒体ごとに1日の上限を守る）。"""
+    """予約日時が未設定の投稿に、ジャンルの投稿時刻から空き枠を割り当てる（媒体ごとに1日の上限を守る）。
+    横長(通常動画・総集編)はショートとは別枠: 通常動画用の投稿時刻(既定20:00)・1日1本まで。"""
+    from .stages import _has_col
     db = ctx.db; auto = db.setting("automation"); per_day = int(auto["publish_per_day"]); n = 0
-    rows = db.q("""select j.id, j.platform, g.post_times from publishing_jobs j join video_projects p on p.id=j.project_id join genres g on g.id=p.genre_id
-                   where j.status='queued' and j.scheduled_at is null order by j.created_at""")
-    taken: dict[str, set] = {}
+    lf = _has_col(db, "video_projects", "format")
+    rows = db.q(f"""select j.id, j.platform, g.post_times, {"p.format, g.long_settings" if lf else "'short' as format, '{{}}'::jsonb as long_settings"} from publishing_jobs j
+                   join video_projects p on p.id=j.project_id join genres g on g.id=p.genre_id where j.status='queued' and j.scheduled_at is null order by j.created_at""")
+    taken: dict[tuple, set] = {}
     for r in rows:
-        if r["platform"] not in taken: taken[r["platform"]] = {x["scheduled_at"] for x in db.q("select scheduled_at from publishing_jobs where platform=%s and scheduled_at is not null and status not in ('failed','unposted')", [r["platform"]])}
-        slots = md.schedule_times(r["post_times"] or ["18:00"], per_day, taken[r["platform"]], ctx.now().astimezone(JST))
+        wide = (r.get("format") or "short") != "short"; key = (r["platform"], wide)
+        if key not in taken:
+            q = "select j.scheduled_at from publishing_jobs j" + (" join video_projects p on p.id=j.project_id" if lf else "") + " where j.platform=%s and j.scheduled_at is not null and j.status not in ('failed','unposted')"
+            if lf: q += " and (p.format <> 'short') = %s"
+            taken[key] = {x["scheduled_at"] for x in db.q(q, [r["platform"], wide] if lf else [r["platform"]])}
+        times = ((r.get("long_settings") or {}).get("post_times") or ["20:00"]) if wide else (r["post_times"] or ["18:00"])
+        slots = md.schedule_times(times, 1 if wide else per_day, taken[key], ctx.now().astimezone(JST))
         if not slots: continue
-        db.update("publishing_jobs", r["id"], {"scheduled_at": slots[0]}); taken[r["platform"]].add(slots[0]); n += 1
+        db.update("publishing_jobs", r["id"], {"scheduled_at": slots[0]}); taken[key].add(slots[0]); n += 1
     return n
 
 def publish_due(ctx: Ctx) -> dict:
@@ -119,6 +135,7 @@ def h_publish_youtube(ctx: Ctx, job: dict) -> dict:
         vis, publish_at = "private", sched.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     from . import growth
     meta = {**meta, "description": growth.enrich_description(db, ch, p, meta["description"])}          # 関連動画・シリーズへの導線
+    if (ch.get("promo_text") or "").strip(): meta["description"] = (meta["description"] + "\n\n" + ch["promo_text"].strip())[:5000]   # 自分の別チャンネルの紹介
     try:
         res = yt.upload(video, meta, bool(p["contains_ai"]), vis, publish_at, on_progress=lambda f: progress(db, pj["id"], 10 + int(f * 85)))
     except AuthExpired: _mark_auth(ctx, ch, pj); raise

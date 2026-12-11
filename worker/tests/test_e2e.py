@@ -49,6 +49,8 @@ class FakeLLM:
             if self.fixable:
                 for x in sc: x["narration"] = x["narration"].replace("87パーセント", "多く")
             return {"scenes": sc}, {"provider": "fake"}
+        if "横長動画(約" in prompt and "構成を考えて" in prompt:     # 通常動画の章立て
+            return {"title": "富士山の高さ、実は誰も知らない話", "thread_title": "富士山の謎を語るスレ", "chapters": [{"title": f"第{i}章", "point": "測量の歴史"} for i in range(1, 5)]}, {"provider": "fake"}
         if "最初のコメントを1つ" in prompt: return {"comment": "あなたはどっち派？"}, {"provider": "fake"}
         if "視聴者コメントに返信" in prompt:
             ids = re.findall(r"'id': '([^']+)'", prompt.split("コメント: ", 1)[1])
@@ -260,3 +262,36 @@ def test_growth_publish_hooks_and_daily(ctx):
     assert db.one("select status from yt_comments where id='t1'")["status"] == "replied" and not db.one("select 1 x from yt_comments where id='t3own'")
     assert db.one("select count(*) n from video_stats")["n"] >= 1
     r2 = growth.daily(ctx); assert r2["youtube"]["comments"]["replied"] == 0                            # 同じコメントに二度返信しない
+
+
+def test_shorts_compilation_landscape(ctx):
+    from factory import compile as comp, render
+    db = ctx.db; ctx.drive.init_tree(["02_Genre_A"]); g = db.where("genres", slug="genre-a")[0]
+    db.update("genres", g["id"], {"monthly_target": 2, "long_settings": {"enabled": True, "compilation_min_sec": 10, "long_per_month": 0, "compilations_per_month": 0}})
+    stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx)
+    src = db.one("select * from video_projects where format='short' and status in ('ready','published')")      # 2本目は同じ完成動画を別企画として複製(企画の重複判定を避ける)
+    cp = db.insert("video_projects", {k: src[k] for k in ("genre_id", "month", "title", "topic", "status", "duration_target", "duration_sec", "final_drive_file_id", "thumbnail_drive_file_id")} | {"idempotency_key": "copy1"})
+    fin = db.one("select * from generated_files where project_id=%s and kind='final'", [src["id"]]); db.insert("generated_files", {"project_id": cp["id"], "kind": "final", "name": fin["name"], "drive_file_id": fin["drive_file_id"], "meta": fin["meta"]})
+    shorts = db.q("select id, duration_sec from video_projects where format='short' and status in ('ready','published')"); assert len(shorts) >= 2
+    db.enqueue("compile_request", None, {"genre_id": str(g["id"])}, idem="cr1"); drain(ctx)
+    p = db.one("select * from video_projects where format='compilation'"); assert p and p["status"] in ("ready", "published"), db.q("select kind,status,error from video_jobs where status='FAILED'")
+    v = ctx.drive.download(p["final_drive_file_id"], ctx.tmp("chk") / "c.mp4"); pr = render.probe(v); vs = next(x for x in pr["streams"] if x["codec_type"] == "video")
+    assert (vs["width"], vs["height"]) == (1920, 1080)
+    total = sum(float(s["duration_sec"]) - 3.0 for s in shorts[:len(p["source_ids"])])          # 各ショートの最後の登録画面(3秒)は外し、最後に1回だけ
+    assert abs(float(pr["format"]["duration"]) - (3.0 + total + 3.0)) < 1.5
+    md_ = db.one("select description from metadata where project_id=%s and platform='youtube'", [p["id"]]); assert "【チャプター】" in md_["description"] and "0:00 オープニング" in md_["description"]
+    assert {r["platform"] for r in db.q("select platform from publishing_jobs where project_id=%s", [p["id"]])} == {"youtube"}       # 横長はYouTubeだけ
+    assert comp.pick_shorts(db, g["id"], 10) == []                                                                                    # 同じショートを二度まとめない
+
+def test_long_video_landscape_with_chapters(ctx):
+    from factory import render
+    db = ctx.db; ctx.drive.init_tree(["02_Genre_A"]); g = db.where("genres", slug="genre-a")[0]
+    db.update("genres", g["id"], {"monthly_target": 0, "long_settings": {"enabled": True, "long_per_month": 1, "compilations_per_month": 0, "min_sec": 24, "max_sec": 26}})
+    stages.plan_daily(db, dt.datetime(2026, 12, 28, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx, rounds=16)
+    p = db.one("select * from video_projects where format='long'"); assert p, db.q("select kind,status,error from video_jobs")
+    assert p["status"] in ("ready", "published"), (p["status"], p["hold_reason"], db.q("select message, detail from error_logs"))
+    v = ctx.drive.download(p["final_drive_file_id"], ctx.tmp("chk") / "l.mp4"); vs = next(x for x in render.probe(v)["streams"] if x["codec_type"] == "video")
+    assert (vs["width"], vs["height"]) == (1920, 1080)
+    md_ = db.one("select description from metadata where project_id=%s and platform='youtube'", [p["id"]]); assert "【チャプター】" in md_["description"] and "第4章" in md_["description"]
+    assert not db.q("select 1 from metadata where project_id=%s and platform='tiktok'", [p["id"]])
+    assert {r["platform"] for r in db.q("select platform from publishing_jobs where project_id=%s", [p["id"]])} == {"youtube"}

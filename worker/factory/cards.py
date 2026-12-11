@@ -60,7 +60,8 @@ def fit_lines(d: ImageDraw.ImageDraw, text: str, size: int, max_w: int, kind: st
         if best or size <= min_size: return (best or wrap(d, text, f, max_w)), f
         size -= 6
 
-def gradient(c1: str, c2: str, size=(W, H)) -> Image.Image:
+def gradient(c1: str, c2: str, size=None) -> Image.Image:
+    size = size or (W, H)
     a, b = hex_rgb(c1), hex_rgb(c2); img = Image.new("RGB", size); px = img.load()
     for y in range(size[1]):
         t = y / (size[1] - 1); row = tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
@@ -91,7 +92,7 @@ def overlay_card(on_screen: dict, style: dict, dest: Path, hook: bool = False, y
     import re as _re
     if not any(on_screen.get(k) for k in ("headline", "number", "bullets", "sub")) or (not any(on_screen.get(k) for k in ("number", "bullets", "sub")) and _re.fullmatch(r"(ポイント|point|POINT)\s*\d*", (on_screen.get("headline") or "").strip())): return None
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0)); d = ImageDraw.Draw(img); acc = hex_rgb(style.get("accent", "#ffcc33")); txt = hex_rgb(style.get("text", "#ffffff"))
-    y = int(H * (y_frac if y_frac is not None else (0.14 if not hook else 0.24))); maxw = W - 2 * 90
+    y = int(H * (y_frac if y_frac is not None else (0.14 if not hook else 0.24))); maxw = W - 2 * 90 if W < H else 1000          # 横長: 中央の列だけ(左右はキャラの立ち位置)
     label = (on_screen.get("label") or "").strip()
     if label and not _re.fullmatch(r"(ポイント|point|POINT)\s*\d*", label):          # 「ポイント1」のような定型ラベルは出さない
         lf = font(46); w = d.textlength(label, font=lf); x0 = (W - w) / 2 - 28
@@ -115,10 +116,12 @@ def overlay_card(on_screen: dict, style: dict, dest: Path, hook: bool = False, y
         y += 74 * min(len(lines), 2) + 30
     for k, b in enumerate((on_screen.get("bullets") or [])[:4]):
         bf = font(58); lines = wrap(d, b, bf, maxw - 140); h = 74 * len(lines) + 36
-        d.rounded_rectangle([110, y + 6, W - 110, y + h + 6], radius=24, fill=(0, 0, 0, 90))
-        d.rounded_rectangle([110, y, W - 110, y + h], radius=24, fill=(255, 255, 255, 240))
-        d.ellipse([132, y + h / 2 - 34, 200, y + h / 2 + 34], fill=acc + (255,)); d.text((166, y + h / 2), str(k + 1), font=font(44, "impact"), fill=(20, 20, 24, 255), anchor="mm")
-        for i, l in enumerate(lines): d.text((228, y + 18 + i * 74), l, font=bf, fill=(24, 26, 34, 255))
+        bx = 110 if W < H else (W - maxw) // 2
+        d.rounded_rectangle([bx, y + 6, W - bx, y + h + 6], radius=24, fill=(0, 0, 0, 90))
+        d.rounded_rectangle([bx, y, W - bx, y + h], radius=24, fill=(255, 255, 255, 240))
+        ox = bx - 110                                     # 横長では箱の位置に合わせて番号と文字もずらす
+        d.ellipse([ox + 132, y + h / 2 - 34, ox + 200, y + h / 2 + 34], fill=acc + (255,)); d.text((ox + 166, y + h / 2), str(k + 1), font=font(44, "impact"), fill=(20, 20, 24, 255), anchor="mm")
+        for i, l in enumerate(lines): d.text((ox + 228, y + 18 + i * 74), l, font=bf, fill=(24, 26, 34, 255))
         y += h + 22
     dest.parent.mkdir(parents=True, exist_ok=True); img.save(dest); return dest
 
@@ -139,6 +142,11 @@ def thumbnail(frame: Path, title: str, style: dict, dest: Path) -> Path:
 
 # ---------------------------------------------------------------- 2chまとめ風(スレッド形式)
 THREAD_TOP, THREAD_BOTTOM = 300, 1480          # レスを並べる範囲(下はShorts/TikTokのUIを避ける)
+
+def thread_geo() -> dict:
+    """レスを並べる範囲。縦長: 画面幅いっぱい。横長: 中央の列(左右はキャラの立ち位置)。"""
+    if W > H: cw = 1240; return {"top": 170, "bottom": H - 24, "x": (W - cw) // 2, "w": cw, "title_y0": 0, "title_y1": 140, "title_c": 70, "title_size": 56}
+    return {"top": THREAD_TOP, "bottom": THREAD_BOTTOM, "x": 60, "w": W - 120, "title_y0": 110, "title_y1": 270, "title_c": 190, "title_size": 64}
 THREAD_BOTTOM_CHARS = 1100                      # キャラが画面下(thread_left/right: 高さ360・足元1480)に居る時
 _POST_STYLE = {"normal": ((30, 30, 36), 1.0), "big": ((30, 30, 36), 1.45), "red": ((214, 30, 40), 1.25), "blue": ((30, 90, 210), 1.15)}
 
@@ -164,12 +172,13 @@ def wrap_phrases(d: ImageDraw.ImageDraw, text: str, f, max_w: int) -> list[str]:
         else: parts = wrap(d, ph, f, max_w); out += parts[:-1]; cur = parts[-1] if parts else ""
     return out + ([cur] if cur else [])
 
-def thread_pages(posts: list[dict], bottom: int = THREAD_BOTTOM) -> list[int]:
+def thread_pages(posts: list[dict], bottom: int | None = None) -> list[int]:
     """各レスの画面に表示する最初のレス(インデックス)。最新のレスを一番下に置き、収まる範囲で直前のレスを上に並べる(タイムラインのように流れる)。"""
-    d = ImageDraw.Draw(Image.new("RGBA", (10, 10))); hs = [_post_layout(d, p, W - 220)[2] + 22 for p in posts]; starts = []
+    g = thread_geo(); bottom = g["bottom"] if bottom is None or W > H else bottom; top = g["top"]
+    d = ImageDraw.Draw(Image.new("RGBA", (10, 10))); hs = [_post_layout(d, p, g["w"] - 100)[2] + 22 for p in posts]; starts = []
     for i in range(len(posts)):
         j, used = i, hs[i]
-        while j > 0 and used + hs[j - 1] <= bottom - THREAD_TOP: j -= 1; used += hs[j]
+        while j > 0 and used + hs[j - 1] <= bottom - top: j -= 1; used += hs[j]
         starts.append(j)
     return starts
 
@@ -196,15 +205,15 @@ def thread_date0(seed: str, given: str | None = None, today=None):
 def thread_card(posts: list[dict], idx: int, start: int, thread_title: str, style: dict, dest: Path, date0=None, dim: bool = False, show_date: bool = True) -> Path:
     """スレタイ(上部)+ページ内のレスを上から順に。最新のレスは枠を強調、古いレスは少し薄く。"""
     import datetime as _dt
-    img = Image.new("RGBA", (W, H), (0, 0, 0, 0)); d = ImageDraw.Draw(img); acc = hex_rgb(style.get("accent", "#ffcc33"))
-    d.rectangle([0, 110, W, 270], fill=(18, 18, 24, 225)); d.rectangle([0, 266, W, 274], fill=acc + (255,))
-    tl, tf = fit_lines(d, thread_title, 64, W - 120, max_lines=2, min_size=40)
-    for i, l in enumerate(tl): d.text((W / 2, 190 - (len(tl) - 1) * tf.size * 0.6 + i * tf.size * 1.2), l, font=tf, fill=(255, 255, 255, 255), anchor="mm")
-    date0 = date0 or thread_date0(thread_title); wd = "月火水木金土日"; y = THREAD_TOP
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0)); d = ImageDraw.Draw(img); acc = hex_rgb(style.get("accent", "#ffcc33")); g = thread_geo()
+    d.rectangle([0, g["title_y0"], W, g["title_y1"]], fill=(18, 18, 24, 225)); d.rectangle([0, g["title_y1"] - 4, W, g["title_y1"] + 4], fill=acc + (255,))
+    tl, tf = fit_lines(d, thread_title, g["title_size"], W - 120, max_lines=2, min_size=40)
+    for i, l in enumerate(tl): d.text((W / 2, g["title_c"] - (len(tl) - 1) * tf.size * 0.6 + i * tf.size * 1.2), l, font=tf, fill=(255, 255, 255, 255), anchor="mm")
+    date0 = date0 or thread_date0(thread_title); wd = "月火水木金土日"; y = g["top"]
     for j in range(start, idx + 1):
-        p = posts[j]; lines, bf, h = _post_layout(d, p, W - 220); newest = j == idx and not dim
-        box = Image.new("RGBA", (W - 120, h), (0, 0, 0, 0)); bd = ImageDraw.Draw(box)
-        bd.rounded_rectangle([0, 0, W - 121, h - 1], radius=22, fill=(255, 255, 255, 246 if newest else 225), outline=acc + (255,) if newest else (210, 210, 215, 255), width=6 if newest else 2)
+        p = posts[j]; lines, bf, h = _post_layout(d, p, g["w"] - 100); newest = j == idx and not dim
+        box = Image.new("RGBA", (g["w"], h), (0, 0, 0, 0)); bd = ImageDraw.Draw(box)
+        bd.rounded_rectangle([0, 0, g["w"] - 1, h - 1], radius=22, fill=(255, 255, 255, 246 if newest else 225), outline=acc + (255,) if newest else (210, 210, 215, 255), width=6 if newest else 2)
         t = post_time(date0, int(p.get("no") or j + 1)); hf = _plain(30)
         head = (f"{p['no']} ： {p['name']} ： {t:%Y/%m/%d}({wd[t.weekday()]}) {t:%H:%M:%S}.{t.microsecond // 10000:02d}  ID:{p['id']}" if show_date
                 else f"{p['no']} ： {p['name']}  ID:{p['id']}")
@@ -213,7 +222,7 @@ def thread_card(posts: list[dict], idx: int, start: int, thread_title: str, styl
         for i, l in enumerate(lines):
             bd.text((40, 64 + i * int(bf.size * 1.32)), l, font=bf, fill=((30, 90, 210) if l.startswith(">>") else col) + (255,))
         if not newest: box.putalpha(box.getchannel("A").point(lambda v: int(v * (0.55 if dim else 0.9))))
-        img.alpha_composite(box, (60, y)); y += h + 22
+        img.alpha_composite(box, (g["x"], y)); y += h + 22
     dest.parent.mkdir(parents=True, exist_ok=True); img.save(dest); return dest
 
 def title_card(title: str, style: dict, dest: Path) -> Path:
@@ -229,18 +238,20 @@ def title_card(title: str, style: dict, dest: Path) -> Path:
 
 ENDCARD_SEC = 3.0
 ENDCARD_FILE = Path(__file__).resolve().parent.parent / "assets" / "endcard.png"
+ENDCARD_FILE_LAND = Path(__file__).resolve().parent.parent / "assets" / "endcard_landscape.png"      # 横長動画用(1920x1080)
 
 def endcard(dest: Path | None = None) -> Path:
     """動画の最後の「高評価・チャンネル登録」画面(読み上げなし・3秒)。全動画で同じ画像を使う(assets/endcard.png)。
     ファイルが無い時だけ、ここで1回作って保存する。差し替えたい時は assets/endcard.png を置き換える(1080x1920)。"""
-    p = dest or ENDCARD_FILE
+    land = W > H; p = dest or (ENDCARD_FILE_LAND if land else ENDCARD_FILE)
     if p.exists(): return p
+    Y = {"t1": 230, "t2": 330, "p1": 450, "p2": 630, "ft": 870, "px": 560} if land else {"t1": 560, "t2": 680, "p1": 860, "p2": 1060, "ft": 1300, "px": 170}
     img = gradient("#141a2e", "#05070d", (W, H)).convert("RGBA"); d = ImageDraw.Draw(img)
     f1 = font(84, "impact"); f2 = font(64); f3 = font(46)
-    d.text((W / 2, 560), "見てくれて", font=f1, fill=(255, 255, 255, 255), anchor="mm", stroke_width=6, stroke_fill=(255, 204, 51, 255))
-    d.text((W / 2, 680), "ありがとう！", font=f1, fill=(255, 255, 255, 255), anchor="mm", stroke_width=6, stroke_fill=(255, 204, 51, 255))
+    d.text((W / 2, Y["t1"]), "見てくれて", font=f1, fill=(255, 255, 255, 255), anchor="mm", stroke_width=6, stroke_fill=(255, 204, 51, 255))
+    d.text((W / 2, Y["t2"]), "ありがとう！", font=f1, fill=(255, 255, 255, 255), anchor="mm", stroke_width=6, stroke_fill=(255, 204, 51, 255))
     def pill(y, label, bg, fg, icon):                                     # YouTubeのボタン風(角丸)+手描きアイコン
-        x0, x1 = 170, W - 170; d.rounded_rectangle([x0, y, x1, y + 150], radius=75, fill=bg + (255,))
+        x0, x1 = Y["px"], W - Y["px"]; d.rounded_rectangle([x0, y, x1, y + 150], radius=75, fill=bg + (255,))
         cx, cy = x0 + 110, y + 75; icon(cx, cy, fg)
         d.text(((x0 + 190 + x1) / 2, cy), label, font=f2, fill=fg + (255,), anchor="mm")
     def thumb(cx, cy, c):                                                 # 高評価(親指)
@@ -249,7 +260,7 @@ def endcard(dest: Path | None = None) -> Path:
     def bell(cx, cy, c):                                                  # 通知(ベル)
         d.pieslice([cx - 36, cy - 44, cx + 36, cy + 28], 180, 360, fill=c + (255,)); d.rectangle([cx - 36, cy - 9, cx + 36, cy + 22], fill=c + (255,))
         d.rounded_rectangle([cx - 46, cy + 18, cx + 46, cy + 30], radius=6, fill=c + (255,)); d.ellipse([cx - 11, cy + 30, cx + 11, cy + 48], fill=c + (255,))
-    pill(860, "高評価", (255, 255, 255), (20, 20, 28), thumb)
-    pill(1060, "チャンネル登録", (230, 33, 23), (255, 255, 255), bell)
-    d.text((W / 2, 1300), "次の動画もお楽しみに", font=f3, fill=(200, 208, 230, 255), anchor="mm")
+    pill(Y["p1"], "高評価", (255, 255, 255), (20, 20, 28), thumb)
+    pill(Y["p2"], "チャンネル登録", (230, 33, 23), (255, 255, 255), bell)
+    d.text((W / 2, Y["ft"]), "次の動画もお楽しみに", font=f3, fill=(200, 208, 230, 255), anchor="mm")
     p.parent.mkdir(parents=True, exist_ok=True); img.convert("RGB").save(p); return p

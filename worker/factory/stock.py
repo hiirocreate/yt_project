@@ -14,11 +14,12 @@ class Pexels:
 
     def search(self, query: str, n: int = 5) -> list[dict]:
         if not self.key: return []
-        r = self.http.json("GET", PEXELS, headers={"Authorization": self.key}, params={"query": query, "orientation": "portrait", "size": "medium", "per_page": n}, service="pexels")
+        r = self.http.json("GET", PEXELS, headers={"Authorization": self.key}, params={"query": query, "orientation": getattr(self, "orientation", "portrait"), "size": "medium", "per_page": n}, service="pexels")
         out = []
         for v in r.get("videos", []):
-            files = sorted([f for f in v.get("video_files", []) if f.get("file_type") == "video/mp4" and (f.get("height") or 0) >= (f.get("width") or 0)],
-                           key=lambda f: abs((f.get("height") or 0) - 1920))
+            land = getattr(self, "orientation", "portrait") == "landscape"          # 横長の通常動画は横長の素材
+            files = sorted([f for f in v.get("video_files", []) if f.get("file_type") == "video/mp4" and ((f.get("width") or 0) >= (f.get("height") or 0) if land else (f.get("height") or 0) >= (f.get("width") or 0))],
+                           key=lambda f: abs(((f.get("width") if land else f.get("height")) or 0) - 1920))
             if files: out.append({"id": str(v["id"]), "desc": re.sub(r"[-/]+", " ", (v.get("url") or "").rstrip("/").rsplit("/", 1)[-1]), "url": files[0]["link"], "page": v.get("url"), "creator": (v.get("user") or {}).get("name", ""), "duration": v.get("duration"), "w": files[0].get("width"), "h": files[0].get("height")})
         return out
 

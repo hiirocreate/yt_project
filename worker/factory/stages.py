@@ -42,13 +42,47 @@ def plan_daily(db: Repo, now: dt.datetime | None = None) -> list[dict]:
     cfg = db.setting("automation")
     if cfg.get("paused"): return out
     days_left = (dt.date(now.year + (now.month == 12), now.month % 12 + 1, 1) - now.date()).days
+    lf = _has_col(db, "video_projects", "format"); only_short = " and format='short'" if lf else ""
     for g in db.q("select * from genres where enabled and archived_at is null"):
-        made = db.one("select count(*) c from video_projects where genre_id=%s and month=%s and status not in ('cancelled','failed')", [g["id"], m])["c"]
+        made = db.one("select count(*) c from video_projects where genre_id=%s and month=%s and status not in ('cancelled','failed')" + only_short, [g["id"], m])["c"]
         per_day = max(math.ceil(max(g["monthly_target"] - made, 0) / max(days_left, 1)), 0)
         for i in range(per_day):
             j = db.enqueue("plan", None, {"genre_id": str(g["id"])}, idem=f"plan:{g['id']}:{now.date()}:{i}")
             if j: out.append(j)
+        if lf: out += plan_long(db, g, now)
     return out
+
+def plan_long(db: Repo, g: dict, now: dt.datetime) -> list[dict]:
+    """横長の動画(ショートとは別の本数): 通常動画(8分以上)・ショートの総集編(月1〜2本)・通常動画のテーマ別総集編(月初に前月分)。"""
+    from .longform import settings
+    from . import compile as comp
+    ls = settings(g); out: list = []; m = now.strftime("%Y-%m")
+    if not ls.get("enabled"): return out
+    dim = (dt.date(now.year + (now.month == 12), now.month % 12 + 1, 1) - dt.timedelta(days=1)).day; frac = now.day / dim
+    cnt = lambda fmt, extra="": db.one(f"select count(*) c from video_projects where genre_id=%s and month=%s and format=%s and status not in ('cancelled','failed'){extra}", [g["id"], m, fmt])["c"]
+    want = math.ceil(int(ls.get("long_per_month") or 0) * frac)                     # 通常動画: 月の本数を日割りで(早めに)
+    if cnt("long") < want:
+        j = db.enqueue("plan", None, {"genre_id": str(g["id"]), "format": "long"}, idem=f"plan_long:{g['id']}:{now.date()}")
+        if j: out.append(j)
+    want_c = math.floor(int(ls.get("compilations_per_month") or 0) * frac)          # ショートの総集編: 月の後半に(ショートがたまってから)
+    if cnt("compilation", " and topic->>'compilation'='shorts'") < want_c:
+        srcs = comp.pick_shorts(db, g["id"], int(ls.get("compilation_min_sec") or comp.MIN_TOTAL))
+        if srcs: out.append(comp.create(db, g, "shorts", srcs, now=now))
+    if ls.get("long_compilation", True) and now.day <= 3:                            # 通常動画のテーマ別総集編: 月初に前月分
+        prev = (now.replace(day=1) - dt.timedelta(days=1)).strftime("%Y-%m")
+        for theme, srcs in comp.pick_long_themes(db, g["id"], prev).items():
+            if sum(float(s["duration_sec"] or 0) for s in srcs) >= comp.MIN_TOTAL: out.append(comp.create(db, g, "long", srcs, theme=theme, now=now))
+    return out
+
+def is_long(p: dict) -> bool: return (p.get("format") or "short") == "long"
+
+def genre_for(db: Repo, p: dict) -> dict:
+    """通常動画(横長)はジャンルの「通常動画用の設定」で上書きしたものを使う(ショートとは別の設定)。"""
+    g = db.get("genres", p["genre_id"])
+    if is_long(p):
+        from .longform import genre_view
+        return genre_view(g)
+    return g
 
 _COLS: dict[tuple, bool] = {}
 def _has_col(db: Repo, table: str, col: str) -> bool:
@@ -66,15 +100,21 @@ def cast_of(db: Repo, p: dict) -> list[dict]:
 
 def h_plan(ctx: Ctx, job: dict) -> dict:
     db = ctx.db; g = db.get("genres", job["payload"]["genre_id"]); cfg = db.setting("storage")
+    pre = db.get("video_projects", job["project_id"]) if job.get("project_id") else None
+    fmt = (job.get("payload") or {}).get("format") or (pre or {}).get("format") or "short"
+    if fmt == "long":
+        from .longform import genre_view, settings as lset
+        ls = lset(g); g = genre_view(g)
     if db.setting("automation").get("paused"): raise HoldForReview("自動処理が一時停止中です")
     budget.ensure_month(db); ctx.drive.ensure_space(300 * 1024 * 1024, cfg["min_free_gb"])    # 容量不足なら新規制作を停止
     try: topic = planner.plan_topic(db, ctx.llm, g)
     except ValueError: raise HoldForReview("重複しない企画を生成できませんでした。ジャンル設定(テーマ)を見直してください", {"genre": g["name"]})
-    target = random.Random(str(job["id"])).randint(db.setting("video")["min_sec"], db.setting("video")["max_sec"])
+    target = (random.Random(str(job["id"])).randint(int(ls["min_sec"]), int(max(ls["max_sec"], ls["min_sec"]))) if fmt == "long"         # 通常動画: 8分以上
+              else random.Random(str(job["id"])).randint(db.setting("video")["min_sec"], db.setting("video")["max_sec"]))
     st = g.get("style") or {}
-    cast = cs.pick_cast(db, g["id"], ["youtube", "tiktok"], int(st.get("cast_max", 2)), lead_id=st.get("cast_lead_id"))   # 承認済みキャラクターの現行版を固定(後の更新で過去動画が変わらない)
+    cast = cs.pick_cast(db, g["id"], ["youtube"] if fmt == "long" else ["youtube", "tiktok"], int(st.get("cast_max", 2)), lead_id=st.get("cast_lead_id"))   # 承認済みキャラクターの現行版を固定(後の更新で過去動画が変わらない)
     pick = cast[0] if cast else None
-    fields = {"title": topic["title"], "topic": topic, "status": "scripting", "stage": "scripting", "duration_target": target,
+    fields = {"title": topic["title"], "topic": topic, "status": "scripting", "stage": "scripting", "duration_target": target, **({"format": "long"} if fmt == "long" else {}),
               "character_id": pick[0]["id"] if pick else None, "character_version_id": pick[1]["id"] if pick else None}
     if _has_col(db, "video_projects", "cast_members"):
         fields["cast_members"] = [{"id": str(c["id"]), "version_id": str(v["id"]), "role": "AB"[i], "name": c["name"]} for i, (c, v) in enumerate(cast[:2])]
@@ -86,14 +126,18 @@ def h_plan(ctx: Ctx, job: dict) -> dict:
 
 # ---------------------------------------------------------------- script
 def h_script(ctx: Ctx, job: dict) -> dict:
-    db = ctx.db; p = db.get("video_projects", job["project_id"]); g = db.get("genres", p["genre_id"]); topic = p["topic"]
+    db = ctx.db; p = db.get("video_projects", job["project_id"]); g = genre_for(db, p); topic = p["topic"]
     got = sources.gather(topic, ctx.grounded, ctx.wiki, getattr(ctx, "web", None)); structure = scriptgen.choose_structure(db, g["id"], random.Random(str(p["id"])))
     chrow = db.get("characters", p["character_id"]) if p["character_id"] else None
     cast = cast_of(db, p); pl = job.get("payload") or {}; target = int(p["duration_target"]); feedback = (pl.get("feedback") or "").strip()
     prev = pl.get("prev_duration"); vcfg = db.setting("video")
     if prev and any("尺" in f for f in pl.get("failed") or []):              # 前回の尺の過不足を補正(文字数の目標を実測に合わせて増減)
-        target = int(min(max(target * target / float(prev), vcfg["min_sec"]), 180)) if float(prev) > 0 else target
-    script = scriptgen.generate(ctx.llm, db, topic, g, target, got["material"], got["sources"], structure, character=chrow, feedback=feedback,
+        lo, hi = (480, 1200) if is_long(p) else (vcfg["min_sec"], 180)
+        target = int(min(max(target * target / float(prev), lo), hi)) if float(prev) > 0 else target
+    gen = scriptgen.generate
+    if is_long(p):                                        # 通常動画(横長・8分以上): 章立てして章ごとに作る
+        from . import longform; gen = longform.generate
+    script = gen(ctx.llm, db, topic, g, target, got["material"], got["sources"], structure, character=chrow, feedback=feedback,
                                 cast=[{"role": m["role"], "name": m["name"], "personality": m["row"].get("personality")} for m in cast] if len(cast) >= 2 else None,
                                 relation={k: (g.get("style") or {}).get(k) for k in ("cast_relation", "cast_call_ab", "cast_call_ba")})
     fmode = factcheck.mode_of(g)
@@ -136,7 +180,7 @@ def _recently_used(db: Repo, genre_id: str, n: int = 3) -> set[str]:
                                                and p.id in (select id from video_projects where genre_id=%s order by created_at desc limit %s)""", [genre_id, genre_id, n])}
 
 def h_assets(ctx: Ctx, job: dict) -> dict:
-    db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = db.get("genres", p["genre_id"]); sc = _latest_script(db, pid)
+    db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = genre_for(db, p); sc = _latest_script(db, pid)
     ai = db.setting("ai_video"); work = ctx.tmp(f"assets_{pid}"); gd = genre_dir(db, g)
     folders = ctx.drive.project_folders(gd, p["month"], pid); set_project(db, pid, drive_folder_id=folders["base"])
     bg_folder = ctx.drive.ensure_path("01_CommonAssets/Backgrounds"); used_recent = _recently_used(db, str(g["id"]))
@@ -144,6 +188,8 @@ def h_assets(ctx: Ctx, job: dict) -> dict:
     db.q("delete from asset_usages where project_id=%s", [pid]); contains_ai = False; log = []
     thread = (g.get("style") or {}).get("format") == "thread" or any((x.get("on_screen") or {}).get("post") for x in scenes)
     if thread: ai_idx = []                           # まとめ風: 素材サイトの画像・動画やAI映像は使わず、シンプルな背景だけ
+    if is_long(p): ai_idx = []                       # 通常動画(横長): AI映像は縦長なので使わない。素材は横長のものを探す
+    if ctx.pexels is not None: ctx.pexels.orientation = "landscape" if is_long(p) else "portrait"
     for i, s in enumerate(scenes):
         vis = s.get("visual") or {}; kind, drive_id, asset_id, is_ai = "motion", None, None, False
         if thread: vis = {"type": "motion"}
@@ -206,7 +252,7 @@ def thread_voice_pool(st: dict, vset: dict, chara_voices: list) -> list[int]:
     return [v for v in THREAD_AUTO_VOICES if v not in used] or THREAD_AUTO_VOICES
 
 def h_voice(ctx: Ctx, job: dict) -> dict:
-    db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = db.get("genres", p["genre_id"]); q = db.setting("quality")
+    db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = genre_for(db, p); q = db.setting("quality")
     if not ctx.voicevox or not ctx.voicevox.alive(): raise PermanentError("VOICEVOX Engineに接続できません（voice-generation.ymlのserviceコンテナを確認）")
     scenes = sorted(db.where("video_scenes", project_id=pid), key=lambda r: r["idx"]); work = ctx.tmp(f"voice_{pid}"); folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid)
     dictionary = {**db.setting("reading_dict"), **(g.get("voice") or {}).get("dictionary", {})} if db.one("select 1 from system_settings where key='reading_dict'") else (g.get("voice") or {}).get("dictionary", {})
@@ -265,7 +311,7 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
     emphasis = [e for s in (_latest_script(db, pid)["scenes"]) for e in (s.get("emphasis") or [])]
     # まとめ風: レス本文はカードに出すので字幕は出さない。キャラの掛け合いだけ字幕(話者名つき)
     screens = subtitles.timeline([x for x in sents if str(x.get("speaker", "")).startswith("char_")]) if thread else subtitles.timeline(sents)
-    ass_text = subtitles.to_ass(screens, (g.get("subtitle") or {}).get("preset", "pop"), emphasis, highlight=(g.get("subtitle") or {}).get("highlight"), size=(g.get("subtitle") or {}).get("size"),
+    ass_text = subtitles.to_ass(screens, (g.get("subtitle") or {}).get("preset", "pop"), emphasis, **({"width": 1920, "height": 1080} if is_long(p) else {}), highlight=(g.get("subtitle") or {}).get("highlight"), size=(g.get("subtitle") or {}).get("size"),
                                 accent=(g.get("style") or {}).get("accent"), mode=(g.get("subtitle") or {}).get("mode", "mix"),
                                 speakers=({k: m["name"] for k, m in chars.items()} if thread else {m["role"]: m["name"] for m in cast} if dialogue else None),
                                 center_free=not p["character_id"])
@@ -404,7 +450,15 @@ def _character_overlay(ctx: Ctx, p: dict, scenes: list[dict], durs: list[float],
     raise HoldForReview("キャラクターの品質チェックに失敗しました（修正対象として記録）", {"notes": notes})
 
 def h_render(ctx: Ctx, job: dict) -> dict:
-    db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = db.get("genres", p["genre_id"]); work = ctx.tmp(f"render_{pid}"); sc = _latest_script(db, pid)
+    """通常動画(横長)は画面サイズ・配置を横長に切り替えて描画する。"""
+    p = ctx.db.get("video_projects", str(job["project_id"]))
+    if is_long(p):
+        from . import canvas
+        with canvas.use("landscape"): return _render(ctx, job)
+    return _render(ctx, job)
+
+def _render(ctx: Ctx, job: dict) -> dict:
+    db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = genre_for(db, p); work = ctx.tmp(f"render_{pid}"); sc = _latest_script(db, pid)
     scenes = sorted(db.where("video_scenes", project_id=pid), key=lambda r: r["idx"]); nar = _file(db, pid, "narration"); ass = _file(db, pid, "subtitles"); durs = nar["meta"]["scene_durs"]
     ctx.drive.download(nar["drive_file_id"], work / "narration.wav"); ctx.drive.download(ass["drive_file_id"], work / "subtitles.ass")
     style = {**(g.get("style") or {})}; xf = 0.3; clips = []; has_char = bool(p["character_id"])
@@ -446,16 +500,25 @@ def h_render(ctx: Ctx, job: dict) -> dict:
         clips.append(render.still_clip(cards.endcard(), cards.ENDCARD_SEC, work / "clip_end.mp4")); tr = list(tr) + ["fade"]; rdurs.append(cards.ENDCARD_SEC)
     ver = int(p["version"]); out = work / f"{pid}_v{ver}.mp4"
     title_png = cards.title_card(p["title"] or sc.get("title") or "", style, work / "title.png") if (p["title"] or sc.get("title")) and style.get("title_intro", True) else None   # 冒頭のタイトル(SEは冒頭のドン)
+    ill = None
+    if is_long(p) and title_png:                           # 通常動画: AIイラストのタイトル画面(サムネと同じ絵)
+        from . import longform
+        ill = longform.illustration(ctx, g, (p["topic"] or {}).get("theme") or p["title"] or "", work / "illustration.jpg")
+        if ill: title_png = longform.title_screen(ill, p["title"] or "", style, work / "title.png")
     render.assemble(clips, rdurs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, title_png=title_png, title_dur=float(nar["meta"].get("title_dur") or 1.8), bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx_events=sfx_events, fontsdir=ctx.fontsdir, overlay=overlay)
     folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid)
     t_title = float(nar["meta"].get("title_dur") or 0) if title_png else 0.0          # サムネはタイトル画面ではなく本編から
-    thumb = cards.thumbnail(render.extract_frame(out, min(t_title + 1.5, sum(durs) * 0.6), work / "frame.png"), p["title"] or "", style, work / "thumbnail.jpg")
+    thumb = None
+    if is_long(p):                                          # 通常動画: 専用サムネ(AIイラスト+タイトル)。作れなければ本編の一コマ
+        from . import longform
+        thumb = longform.thumbnail(ctx, g, p["title"] or "", (p["topic"] or {}).get("theme") or "", work / "thumbnail.jpg", ill=ill)
+    thumb = thumb or cards.thumbnail(render.extract_frame(out, min(t_title + 1.5, sum(durs) * 0.6), work / "frame.png"), p["title"] or "", style, work / "thumbnail.jpg")
     fu = ctx.drive.upload(out, folders["Final"], out.name, "video/mp4"); tu = ctx.drive.upload(thumb, folders["Final"], "thumbnail.jpg", "image/jpeg")
     probe = render.probe(out); dur = float(probe["format"]["duration"])
     olds = db.q("select id, drive_file_id from generated_files where project_id=%s and kind in ('final','thumbnail') and coalesce(version, 0) <> %s", [pid, ver])
     if olds and hasattr(ctx.drive, "trash"):                  # 再編集で古くなった完成動画・サムネイルはDriveからも削除(投稿済みの動画はYouTube側に残る)
         ctx.drive.trash([r["drive_file_id"] for r in olds]); db.q("delete from generated_files where id = any(%s)", [[r["id"] for r in olds]])
-    db.insert("generated_files", {"project_id": pid, "kind": "final", "name": out.name, "drive_file_id": fu["id"], "sha256": fu["sha256"], "size_bytes": fu["size"], "version": ver, "meta": {"duration": dur, "transitions": tr, "character": char_info}})
+    db.insert("generated_files", {"project_id": pid, "kind": "final", "name": out.name, "drive_file_id": fu["id"], "sha256": fu["sha256"], "size_bytes": fu["size"], "version": ver, "meta": {"endcard_sec": cards.ENDCARD_SEC if end_on else 0.0, "duration": dur, "transitions": tr, "character": char_info}})
     db.insert("generated_files", {"project_id": pid, "kind": "thumbnail", "name": "thumbnail.jpg", "drive_file_id": tu["id"], "sha256": tu["sha256"], "size_bytes": tu["size"], "version": ver})
     shutil.rmtree(work, ignore_errors=True)
     set_project(db, pid, final_drive_file_id=fu["id"], thumbnail_drive_file_id=tu["id"], duration_sec=round(dur, 2), status="qc", stage="qc"); enqueue_next(db, "qc", pid, tag=f":{job['id']}")
@@ -463,14 +526,14 @@ def h_render(ctx: Ctx, job: dict) -> dict:
 
 # ---------------------------------------------------------------- qc
 def h_qc(ctx: Ctx, job: dict) -> dict:
-    db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); work = ctx.tmp(f"qc_{pid}"); nar = _file(db, pid, "narration"); ass = _file(db, pid, "subtitles")
+    db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = genre_for(db, p); work = ctx.tmp(f"qc_{pid}"); nar = _file(db, pid, "narration"); ass = _file(db, pid, "subtitles")
     video = ctx.drive.download(p["final_drive_file_id"], work / "final.mp4"); ctx.drive.download(ass["drive_file_id"], work / "s.ass"); vc = db.setting("video")
     probs = []
     for r in db.q("""select a.name, l.* from asset_usages u join assets a on a.id=u.asset_id join asset_licenses l on l.asset_id=a.id where u.project_id=%s""", [pid]):
         ok, why = licensing.usable(r, ctx.now())
         if not ok: probs.append(f"{r['name']}: {why}")
     for r in db.q("select a.name from asset_usages u join assets a on a.id=u.asset_id left join asset_licenses l on l.asset_id=a.id where u.project_id=%s and l.id is null", [pid]): probs.append(f"{r['name']}: ライセンス未登録")
-    rep = qcmod.run_checks(video, db.setting("quality"), {"min_sec": vc["min_sec"], "max_sec": vc["max_sec"], "narration_sec": nar["meta"]["duration"], "extra_sec": cards.ENDCARD_SEC if ((db.get("genres", p["genre_id"]) or {}).get("style") or {}).get("endcard", True) else 0.0, "ass_path": str(work / "s.ass"), "no_subtitles": bool(nar["meta"].get("thread")), "license_problems": probs, "asr": nar["meta"].get("asr")})
+    rep = qcmod.run_checks(video, db.setting("quality"), {**({"min_sec": vc["min_sec"], "max_sec": vc["max_sec"]} if not is_long(p) else {"min_sec": int(g["long"]["min_sec"]), "max_sec": int(g["long"]["max_sec"]) + 240, "size": (1920, 1080)}), "narration_sec": nar["meta"]["duration"], "extra_sec": cards.ENDCARD_SEC if (g.get("style") or {}).get("endcard", True) else 0.0, "ass_path": str(work / "s.ass"), "no_subtitles": bool(nar["meta"].get("thread")), "license_problems": probs, "asr": nar["meta"].get("asr")})
     fin = _file(db, pid, "final"); ci = (fin["meta"] or {}).get("character") or {}
     for c in (ci.get("report") or {}).get("checks", []): rep["checks"].append({**c, "name": f"キャラ: {c['name']}"})
     if ci.get("level") == "static" and (ci.get("notes") or []): rep["checks"].append({"name": "キャラ: 静止画に縮退", "passed": True, "severity": "warning", "detail": "; ".join(ci["notes"])})
