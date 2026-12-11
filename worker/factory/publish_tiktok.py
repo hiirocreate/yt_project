@@ -57,7 +57,8 @@ class TikTok:
         if privacy not in creator_options: raise HoldForReview("選択した公開範囲は現在のアカウントでは利用できません", {"options": creator_options})
         size = path.stat().st_size
         d = self.http.json("POST", f"{BASE}/post/publish/video/init/", headers=self._h(), service="tiktok", json={
-            "post_info": {"title": title[:2200], "privacy_level": privacy, "disable_duet": False, "disable_comment": False, "disable_stitch": False, "is_aigc": is_aigc},
+            "post_info": {"title": title[:2200], "privacy_level": privacy, "disable_duet": False, "disable_comment": False, "disable_stitch": False, "is_aigc": is_aigc,
+                          "video_cover_timestamp_ms": 1000},          # カバー(サムネ)は冒頭のタイトル画面
             "source_info": {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": size, "total_chunk_count": 1}})["data"]
         self._put(d["upload_url"], path); return d["publish_id"]
 

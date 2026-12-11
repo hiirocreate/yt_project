@@ -16,9 +16,9 @@ def _compile(ctx, job):
     return h_compile(ctx, job)
 
 HANDLERS = {"plan": stages.h_plan, "script": stages.h_script, "assets": stages.h_assets, "voice": stages.h_voice, "render": stages.h_render, "qc": stages.h_qc,
-            "drive_upload": publishing.h_drive_upload, "publish_youtube": publishing.h_publish_youtube, "tiktok_upload": publishing.h_tiktok_upload, "tiktok_status": publishing.h_tiktok_status, "report": publishing.h_report, "character_model": h_character_model, "character_preview": h_character_preview, "compile": _compile, "compile_request": _compile_request}
+            "drive_upload": publishing.h_drive_upload, "publish_youtube": publishing.h_publish_youtube, "tiktok_upload": publishing.h_tiktok_upload, "tiktok_status": publishing.h_tiktok_status, "report": publishing.h_report, "yt_thumbnail": publishing.h_yt_thumbnail, "character_model": h_character_model, "character_preview": h_character_preview, "compile": _compile, "compile_request": _compile_request}
 WORKFLOWS = {"daily-planning.yml": ["plan"], "script-generation.yml": ["script"], "video-generation.yml": ["assets"], "voice-generation.yml": ["voice"], "video-rendering.yml": ["render", "compile_request", "compile"],
-             "quality-check.yml": ["qc"], "drive-upload.yml": ["drive_upload"], "publish-scheduler.yml": ["publish_youtube", "tiktok_upload", "tiktok_status"], "daily-report.yml": ["report"], "character-model.yml": ["character_model", "character_preview"]}
+             "quality-check.yml": ["qc"], "drive-upload.yml": ["drive_upload"], "publish-scheduler.yml": ["publish_youtube", "tiktok_upload", "tiktok_status", "yt_thumbnail"], "daily-report.yml": ["report"], "character-model.yml": ["character_model", "character_preview"]}
 
 def run(ctx: Ctx, kinds: list[str], max_jobs: int = 10, max_seconds: int = 3000, worker: str | None = None) -> dict:
     db = ctx.db; worker = worker or f"gha-{os.environ.get('GITHUB_RUN_ID', 'local')}"; t0 = time.time(); done = {"ok": 0, "failed": 0, "hold": 0}

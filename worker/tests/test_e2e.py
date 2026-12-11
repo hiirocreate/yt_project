@@ -89,7 +89,11 @@ class FakeYT:
     def upload(self, path, meta, ai, vis, publish_at, on_progress=None):
         if on_progress: on_progress(0.5)
         FakeYT.uploads.append((meta["title"], ai, vis)); return {"id": "yt123", "url": "https://www.youtube.com/shorts/yt123"}
-    def set_thumbnail(self, vid, p): FakeYT.calls.append(("thumb", vid)); return True
+    thumb_fail = 0
+    def set_thumbnail(self, vid, p):
+        FakeYT.calls.append(("thumb", vid)); assert p.stat().st_size <= 2 * 1024 * 1024
+        if FakeYT.thumb_fail > 0: FakeYT.thumb_fail -= 1; self.thumb_error = "youtube 403: forbidden"; return False
+        return True
     calls = []; views = 0; title = "orig"
     def ensure_playlist(self, title, existing=None): FakeYT.calls.append(("playlist", title)); return existing or "PL1"
     def add_to_playlist(self, pl, vid): FakeYT.calls.append(("pl_add", pl, vid))
@@ -117,7 +121,7 @@ def ctx(db, tmp_path):
     db.set_setting("automation", {**db.setting("automation"), "exclusive_ratio": 0})      # 既定テストは両媒体へ投稿
     for plat in ("youtube", "tiktok"):
         db.insert("channels", {"genre_id": g["id"], "platform": plat, "display_name": plat, "status": "connected", "auto_publish": True, "token_enc": encrypt_json({"refresh_token": "r"}, KEY)})
-    FakeYT.uploads = []; FakeYT.calls = []; FakeYT.views = 0; FakeYT.title = "orig"; FakeTT.states = ["tiktok_confirm_wait", "published"]; FakeTT.transfers = []
+    FakeYT.uploads = []; FakeYT.thumb_fail = 0; FakeYT.calls = []; FakeYT.views = 0; FakeYT.title = "orig"; FakeTT.states = ["tiktok_confirm_wait", "published"]; FakeTT.transfers = []
     env = Env(token_key=KEY, work_dir=str(tmp_path / "work"))
     c = Ctx(db=db, env=env, drive=LocalDrive(tmp_path / "drive"), llm=FakeLLM(), grounded=FakeGrounded(), omni=Omni("k", db, FakeHttp(tmp_path / "clip.mp4")), pexels=FakePexels(tmp_path), voicevox=FakeVoicevox(),
             youtube_factory=FakeYT, tiktok_factory=FakeTT, work=tmp_path / "work", fontsdir="/usr/share/fonts/opentype/noto")
@@ -295,3 +299,14 @@ def test_long_video_landscape_with_chapters(ctx):
     md_ = db.one("select description from metadata where project_id=%s and platform='youtube'", [p["id"]]); assert "【チャプター】" in md_["description"] and "第4章" in md_["description"]
     assert not db.q("select 1 from metadata where project_id=%s and platform='tiktok'", [p["id"]])
     assert {r["platform"] for r in db.q("select platform from publishing_jobs where project_id=%s", [p["id"]])} == {"youtube"}
+
+
+def test_thumbnail_always_set_with_retry_and_backfill(ctx):
+    db = ctx.db; ctx.drive.init_tree(["02_Genre_A"]); FakeYT.thumb_fail = 1                     # 初回のサムネ設定は失敗させる
+    stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx)
+    pj = db.one("select * from publishing_jobs where platform='youtube' and status='published'")
+    ev = [r["event"] for r in db.q("select event from publishing_logs where publishing_job_id=%s order by created_at", [pj["id"]])]
+    assert "thumbnail_failed" in ev and ev[-1] == "thumbnail"                                        # 時間をおいて再試行し、付いた
+    db.q("delete from publishing_logs where publishing_job_id=%s and event='thumbnail'", [pj["id"]]); db.q("delete from video_jobs where kind='yt_thumbnail'")
+    assert publishing.backfill_thumbnails(ctx) == 1; drain(ctx)                                     # 投稿済みでサムネが無い動画にも、あとから付ける
+    assert db.one("select 1 x from publishing_logs where publishing_job_id=%s and event='thumbnail'", [pj["id"]])

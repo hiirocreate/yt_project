@@ -52,7 +52,7 @@ def h_drive_upload(ctx: Ctx, job: dict) -> dict:
     return {"publishing_jobs": made, "targets": sorted(targets), "note": "" if chans else "接続済みの投稿先アカウントがありません（管理画面から接続してください）"}
 
 # ---------------------------------------------------------------- 投稿予約（スケジューラ）
-PUBLISH_KINDS = ["publish_youtube", "tiktok_upload", "tiktok_status"]
+PUBLISH_KINDS = ["publish_youtube", "tiktok_upload", "tiktok_status", "yt_thumbnail"]
 DUE_WINDOW = dt.timedelta(minutes=60)          # 1時間ごとのスケジューラで取りこぼさないよう、予約の60分前から処理対象にする
 
 def choose_targets(pid: str, platforms: set[str], exclusive_ratio: float) -> set[str]:
@@ -99,7 +99,19 @@ def publish_due(ctx: Ctx) -> dict:
         if db.one("select 1 from video_jobs where payload->>'publishing_job_id'=%s and status in ('PENDING','RUNNING','RETRYING') limit 1", [str(pj["id"])]): continue
         kind = "publish_youtube" if pj["platform"] == "youtube" else "tiktok_upload"
         if db.enqueue(kind, str(pj["project_id"]), {"publishing_job_id": str(pj["id"])}, idem=f"publish:{pj['id']}:{pj['scheduled_at'].isoformat()}"): queued.append(str(pj["id"]))
-    return {"queued": queued}
+    return {"queued": queued, "thumbnails": backfill_thumbnails(ctx)}
+
+def backfill_thumbnails(ctx: Ctx, limit: int = 10) -> int:
+    """投稿済みなのにサムネを付けられていないYouTube動画に、あとからサムネを付ける(1回の実行で最大limit本・API枠を使いすぎない)。"""
+    db = ctx.db
+    rows = db.q("""select j.id, j.project_id, j.external_id from publishing_jobs j where j.platform='youtube' and j.status='published' and j.external_id is not null
+                   and not exists (select 1 from publishing_logs l where l.publishing_job_id=j.id and l.event='thumbnail')
+                   and not exists (select 1 from video_jobs v where v.kind='yt_thumbnail' and v.payload->>'publishing_job_id'=j.id::text and v.status in ('PENDING','RUNNING','RETRYING','FAILED'))
+                   order by j.published_at desc limit %s""", [limit])
+    n = 0
+    for r in rows:
+        if db.enqueue("yt_thumbnail", str(r["project_id"]), {"publishing_job_id": str(r["id"]), "video_id": r["external_id"]}, idem=f"yt_thumbnail:{r['id']}", max_attempts=6): n += 1
+    return n
 
 _HAS_PROGRESS: dict[int, bool] = {}
 def progress(db, pj_id, pct: int):
@@ -141,12 +153,58 @@ def h_publish_youtube(ctx: Ctx, job: dict) -> dict:
     except AuthExpired: _mark_auth(ctx, ch, pj); raise
     db.update("publishing_jobs", pj["id"], {"status": "published", "external_id": res["id"], "external_url": res["url"], "published_at": sched if publish_at else ctx.now(), "error": None}); progress(db, pj["id"], 100)
     log(db, pj["id"], "published", **res, visibility=vis, publish_at=publish_at)
-    if p["thumbnail_drive_file_id"]:
-        try: ctx.drive.download(p["thumbnail_drive_file_id"], work / "t.jpg"); yt.set_thumbnail(res["id"], work / "t.jpg")
-        except Exception: pass
+    apply_thumbnail(ctx, pj, p, yt, res["id"], work, video)                  # サムネは必ず付ける(失敗したら時間をおいて再試行)
     try: log(db, pj["id"], "growth", **growth.on_published(ctx, ch, p, yt, res["id"], _latest_script(db, p["id"])))   # 再生リスト追加・最初のコメント
     except Exception as e: log(db, pj["id"], "growth_failed", error=str(e)[:200])
     set_project(db, p["id"], status="published"); shutil.rmtree(work, ignore_errors=True); return {"video_id": res["id"], "visibility": vis}
+
+THUMB_MAX = 2 * 1024 * 1024        # YouTubeのサムネの上限(2MB)
+
+def thumb_file(ctx: Ctx, p: dict, work: Path, video: Path | None = None) -> Path:
+    """投稿に使うサムネ(JPEG・2MB以下)。動画にサムネが無ければ、その場で本編から作る(必ず何か付ける)。"""
+    from PIL import Image
+    t = work / "thumb.jpg"
+    if p.get("thumbnail_drive_file_id"):
+        try: ctx.drive.download(p["thumbnail_drive_file_id"], t)
+        except Exception: t = None
+    else: t = None
+    if t is None or not t.exists():
+        from . import render, thumbstyle as TS
+        v = video or ctx.drive.download(p["final_drive_file_id"], work / "v_thumb.mp4"); fr = render.extract_frame(v, 2.5, work / "thumb_frame.png")
+        g = ctx.db.get("genres", p["genre_id"]); land = (p.get("format") or "short") != "short"
+        t = work / "thumb.jpg"; TS.compose((1280, 720) if land else (1080, 1920), p.get("title") or "", TS.mood_of(g, p.get("title") or "", p.get("topic")), bg=Image.open(fr), seed=str(p["id"])).save(t, quality=90)
+    im = Image.open(t).convert("RGB"); q = 92
+    if im.width > 1920 or im.height > 1920: im.thumbnail((1920, 1920))
+    while True:                                                            # 2MBを超えないよう画質を下げる
+        im.save(t, "JPEG", quality=q, optimize=True)
+        if t.stat().st_size <= THUMB_MAX or q <= 50: return t
+        q -= 8
+
+def apply_thumbnail(ctx: Ctx, pj: dict, p: dict, yt, video_id: str, work: Path, video: Path | None = None) -> bool:
+    try: ok = yt.set_thumbnail(video_id, thumb_file(ctx, p, work, video)); err = getattr(yt, "thumb_error", "")
+    except Exception as e: ok, err = False, str(e)[:300]
+    log(ctx.db, pj["id"], "thumbnail" if ok else "thumbnail_failed", video_id=video_id, error=err)
+    if not ok:
+        ctx.db.enqueue("yt_thumbnail", str(p["id"]), {"publishing_job_id": str(pj["id"]), "video_id": video_id}, idem=f"yt_thumbnail:{pj['id']}",
+                       run_after=ctx.now() + dt.timedelta(minutes=30), max_attempts=6)
+    return ok
+
+def h_yt_thumbnail(ctx: Ctx, job: dict) -> dict:
+    """サムネの設定をやり直す(初回に失敗した時)。電話番号確認が無いチャンネルは何度やっても失敗するので、その旨を管理画面に出す。"""
+    from .errors import RateLimited
+    db = ctx.db; pj = db.get("publishing_jobs", job["payload"]["publishing_job_id"]); p = db.get("video_projects", pj["project_id"]); ch = db.get("channels", pj["channel_id"])
+    yt = ctx.youtube_factory(_channel_creds(ctx, ch)["refresh_token"]); work = ctx.tmp(f"thumb_{pj['id']}")
+    try: ok = yt.set_thumbnail(job["payload"]["video_id"], thumb_file(ctx, p, work)); err = getattr(yt, "thumb_error", "")
+    except Exception as e: ok, err = False, str(e)[:300]
+    shutil.rmtree(work, ignore_errors=True)
+    if ok: log(db, pj["id"], "thumbnail", video_id=job["payload"]["video_id"]); return {"thumbnail": "set"}
+    hint = "（YouTubeでチャンネルの電話番号確認をすると、カスタムサムネが使えるようになります）" if "forbidden" in err.lower() or "403" in err else ""
+    if _has_growth_note(db): db.update("channels", ch["id"], {"growth_note": "サムネイルを設定できませんでした" + hint})
+    raise RateLimited(f"サムネイル設定に失敗: {err}")
+
+def _has_growth_note(db) -> bool:
+    from .stages import _has_col
+    return _has_col(db, "channels", "growth_note")
 
 # ---------------------------------------------------------------- TikTok
 def h_tiktok_upload(ctx: Ctx, job: dict) -> dict:

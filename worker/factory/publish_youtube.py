@@ -40,11 +40,12 @@ class YouTube:
                 if on_progress and size: on_progress(min(offset / size, 0.99))
 
     def set_thumbnail(self, video_id: str, thumb: Path) -> bool:
-        """thumbnails.set(50 units)。チャンネルの電話認証が必要。失敗しても投稿自体は成功扱い。"""
+        """thumbnails.set(50 units)。カスタムサムネはチャンネルの電話番号確認が必要。失敗理由は self.thumb_error に残す(投稿自体は成功扱い)。"""
+        self.thumb_error = ""
         try:
-            self.http.request("POST", "https://www.googleapis.com/upload/youtube/v3/thumbnails/set", params={"videoId": video_id}, data=thumb.read_bytes(),
-                              headers={"Authorization": f"Bearer {self._token()}", "Content-Type": "image/jpeg"}, service="youtube", retries=0); return True
-        except Exception: return False
+            self.http.request("POST", "https://www.googleapis.com/upload/youtube/v3/thumbnails/set", params={"videoId": video_id, "uploadType": "media"}, data=thumb.read_bytes(),
+                              headers={"Authorization": f"Bearer {self._token()}", "Content-Type": "image/jpeg"}, service="youtube-growth", retries=1); return True
+        except Exception as e: self.thumb_error = str(e)[:300]; return False
 
     # ------------------------------------------------------------ 伸ばす機能(youtube.force-ssl / yt-analytics.readonly が必要)
     API = "https://www.googleapis.com/youtube/v3"
