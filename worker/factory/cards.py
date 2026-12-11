@@ -226,3 +226,30 @@ def title_card(title: str, style: dict, dest: Path) -> Path:
     for i, l in enumerate(lines):
         d.text((W / 2, y0 + 60 + lh * i + lh / 2), l, font=f, fill=(255, 255, 255, 255), anchor="mm", stroke_width=8, stroke_fill=acc + (255,))
     dest.parent.mkdir(parents=True, exist_ok=True); img.save(dest); return dest
+
+ENDCARD_SEC = 3.0
+ENDCARD_FILE = Path(__file__).resolve().parent.parent / "assets" / "endcard.png"
+
+def endcard(dest: Path | None = None) -> Path:
+    """動画の最後の「高評価・チャンネル登録」画面(読み上げなし・3秒)。全動画で同じ画像を使う(assets/endcard.png)。
+    ファイルが無い時だけ、ここで1回作って保存する。差し替えたい時は assets/endcard.png を置き換える(1080x1920)。"""
+    p = dest or ENDCARD_FILE
+    if p.exists(): return p
+    img = gradient("#141a2e", "#05070d", (W, H)).convert("RGBA"); d = ImageDraw.Draw(img)
+    f1 = font(84, "impact"); f2 = font(64); f3 = font(46)
+    d.text((W / 2, 560), "見てくれて", font=f1, fill=(255, 255, 255, 255), anchor="mm", stroke_width=6, stroke_fill=(255, 204, 51, 255))
+    d.text((W / 2, 680), "ありがとう！", font=f1, fill=(255, 255, 255, 255), anchor="mm", stroke_width=6, stroke_fill=(255, 204, 51, 255))
+    def pill(y, label, bg, fg, icon):                                     # YouTubeのボタン風(角丸)+手描きアイコン
+        x0, x1 = 170, W - 170; d.rounded_rectangle([x0, y, x1, y + 150], radius=75, fill=bg + (255,))
+        cx, cy = x0 + 110, y + 75; icon(cx, cy, fg)
+        d.text(((x0 + 190 + x1) / 2, cy), label, font=f2, fill=fg + (255,), anchor="mm")
+    def thumb(cx, cy, c):                                                 # 高評価(親指)
+        d.rounded_rectangle([cx - 38, cy - 8, cx - 18, cy + 40], radius=5, fill=c + (255,))
+        d.polygon([(cx - 12, cy - 6), (cx + 2, cy - 44), (cx + 16, cy - 44), (cx + 12, cy - 10), (cx + 40, cy - 10), (cx + 44, cy - 2), (cx + 34, cy + 40), (cx - 12, cy + 40)], fill=c + (255,))
+    def bell(cx, cy, c):                                                  # 通知(ベル)
+        d.pieslice([cx - 36, cy - 44, cx + 36, cy + 28], 180, 360, fill=c + (255,)); d.rectangle([cx - 36, cy - 9, cx + 36, cy + 22], fill=c + (255,))
+        d.rounded_rectangle([cx - 46, cy + 18, cx + 46, cy + 30], radius=6, fill=c + (255,)); d.ellipse([cx - 11, cy + 30, cx + 11, cy + 48], fill=c + (255,))
+    pill(860, "高評価", (255, 255, 255), (20, 20, 28), thumb)
+    pill(1060, "チャンネル登録", (230, 33, 23), (255, 255, 255), bell)
+    d.text((W / 2, 1300), "次の動画もお楽しみに", font=f3, fill=(200, 208, 230, 255), anchor="mm")
+    p.parent.mkdir(parents=True, exist_ok=True); img.convert("RGB").save(p); return p

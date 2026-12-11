@@ -181,3 +181,10 @@ def test_thread_dates_labels_and_title_card(tmp_path):
     assert cards.post_time(d, 1) < cards.post_time(d, 2) < cards.post_time(d, 10)
     assert strip_labels("【小オチ】それな") == "それな" and strip_labels("大オチ：草") == "草" and strip_labels("オチがないやんけ") == "オチがないやんけ"
     assert cards.title_card("【悲報】ワイ、富士山の高さを3000mだと思っていたｗｗｗ", {}, tmp_path / "t.png").exists()
+
+def test_nanj_prompt_and_polite_lint():
+    from factory.scriptgen import build_thread_prompt, tempo_issues
+    p = build_thread_prompt({"title": "富士山"}, {"name": "g"}, 60, "", [])
+    assert "なんJ" in p and ("ふざけるレス" in p)
+    posts = [{"narration": t, "on_screen": {"post": {"text": t, "ochi": "none"}}} for t in ["富士山は高いです", "そうですね", "知ってました", "ワイは知ってたで"]]
+    assert any("丁寧語" in x for x in tempo_issues({"format": "thread", "scenes": posts}))

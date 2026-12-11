@@ -99,7 +99,7 @@ def assemble(clips: list[Path], durs: list[float], transitions: list[str], xf: f
     else:
         f.append(f"[{src}]ass='{str(ass).replace(chr(92), '/').replace(':', chr(92) + ':')}'{fd}[va]")
         f.append(f"[{ti}:v]format=rgba,fade=t=out:st={max(title_dur - 0.3, 0):.2f}:d=0.3:alpha=1[tt]; [va][tt]overlay=0:0:eof_action=pass:format=auto[vout]")
-    total = sum(durs); mix = [f"[{ai}:a]aresample=44100,aformat=channel_layouts=stereo,asplit=2[nar][narsc]"]
+    total = sum(durs); mix = [f"[{ai}:a]aresample=44100,aformat=channel_layouts=stereo,apad,asplit=2[nar][narsc]"]       # apad: 読み上げの後(エンドカード)もBGMを流す
     labels = ["[nar]"]; idx = ai + 1
     if bgm:
         mix.append(f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume={bgm_volume}[bg0]; [bg0][narsc]sidechaincompress=threshold=0.04:ratio=10:attack=15:release=400[bgd]"); labels.append("[bgd]"); idx += 1
@@ -118,6 +118,11 @@ def assemble(clips: list[Path], durs: list[float], transitions: list[str], xf: f
         pump(args, overlay.frames())
     else: run(args, "assemble")
     return out
+
+def still_clip(png: Path, sec: float, out: Path, fps: int = FPS, w: int = W, h: int = H) -> Path:
+    """静止画を sec 秒のクリップに(エンドカード用)。他のクリップと同じ形式(xfadeでつなげるように)。"""
+    run(["ffmpeg", "-y", "-v", "error", "-loop", "1", "-framerate", str(fps), "-t", f"{sec:.3f}", "-i", str(png), "-vf", f"scale={w}:{h},format=yuv420p,setsar=1",
+         "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-an", str(out)], "still"); return out
 
 def extract_frame(video: Path, t: float, dest: Path) -> Path:
     run(["ffmpeg", "-y", "-v", "error", "-ss", f"{t:.2f}", "-i", str(video), "-frames:v", "1", str(dest)], "frame"); return dest

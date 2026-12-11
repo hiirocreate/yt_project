@@ -423,10 +423,11 @@ def h_render(ctx: Ctx, job: dict) -> dict:
             else:                                    # キャラの掛け合い中: そのビューのレスを薄く残す
                 st = cards.thread_pages(vposts, bottom)[-1] if vposts else 0
                 cards.thread_card(vposts, len(vposts) - 1, st, title, style, work / f"card{s_['idx']}.png", dim=True, **tc_kw) if vposts else None
+    end_on = style.get("endcard", True)                    # 最後に「高評価・チャンネル登録」(読み上げなし・3秒・全動画共通の画像)
     for s, d in zip(scenes, durs):
         kind, path = ("video", ctx.drive.download(s["drive_file_id"], work / f"in_{s['idx']}.mp4")) if s["drive_file_id"] else ("motion", None)
         clips.append(render.scene_clip({"idx": s["idx"], "dur": d, "kind": kind, "path": path, "on_screen": s["on_screen"],
-                                        **({"card_path": work / f"card{s['idx']}.png", "card_anim": "none", "bg_seed": 0, "simple": True, "kind": "motion"} if thread else {})}, work / f"clip_{s['idx']}.mp4", work, style, xf if s["idx"] < len(scenes) - 1 else 0, hook=(s["idx"] == 0),
+                                        **({"card_path": work / f"card{s['idx']}.png", "card_anim": "none", "bg_seed": 0, "simple": True, "kind": "motion"} if thread else {})}, work / f"clip_{s['idx']}.mp4", work, style, xf if (s["idx"] < len(scenes) - 1 or end_on) else 0, hook=(s["idx"] == 0),
                                        card_y=(0.07 if has_char else None)))      # キャラがいる動画は図解を上部に寄せる
     if thread and nar["meta"].get("thread_chars"):          # まとめ風+キャラ: 常に表示(レス中は両端の一番下から顔だけ、喋る時にぴょんと出てくる)
         tc = _thread_cast(ctx, p); overlay, char_info = _dialogue_overlay(ctx, p, tc, [dict(s) for s in scenes], durs, nar["meta"], work / "narration.wav", [None] * len(scenes), prefix="char_") if tc else (None, {})
@@ -440,11 +441,15 @@ def h_render(ctx: Ctx, job: dict) -> dict:
     sfx_scenes = [{"on_screen": s["on_screen"], "sfx": (script_scenes[i] if i < len(script_scenes) else {}).get("sfx") if (i or not thread) else None} for i, s in enumerate(scenes)]
     sfx_events = _sfx_events(db.setting("video").get("sfx_level", "normal"), durs, sfx_scenes, nar["meta"].get("sfx_cues") or {}, sfx_path, work,
                              library=_usable_assets(db, ["sfx"], g["slug"], ctx.now()), fetch=lambda a, dest: ctx.drive.download(a["drive_file_id"], dest))
+    rdurs = list(durs)
+    if end_on:
+        clips.append(render.still_clip(cards.endcard(), cards.ENDCARD_SEC, work / "clip_end.mp4")); tr = list(tr) + ["fade"]; rdurs.append(cards.ENDCARD_SEC)
     ver = int(p["version"]); out = work / f"{pid}_v{ver}.mp4"
     title_png = cards.title_card(p["title"] or sc.get("title") or "", style, work / "title.png") if (p["title"] or sc.get("title")) and style.get("title_intro", True) else None   # 冒頭のタイトル(SEは冒頭のドン)
-    render.assemble(clips, durs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, title_png=title_png, title_dur=float(nar["meta"].get("title_dur") or 1.8), bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx_events=sfx_events, fontsdir=ctx.fontsdir, overlay=overlay)
+    render.assemble(clips, rdurs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, title_png=title_png, title_dur=float(nar["meta"].get("title_dur") or 1.8), bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx_events=sfx_events, fontsdir=ctx.fontsdir, overlay=overlay)
     folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid)
-    thumb = cards.thumbnail(render.extract_frame(out, min(1.5, sum(durs) / 3), work / "frame.png"), p["title"] or "", style, work / "thumbnail.jpg")
+    t_title = float(nar["meta"].get("title_dur") or 0) if title_png else 0.0          # サムネはタイトル画面ではなく本編から
+    thumb = cards.thumbnail(render.extract_frame(out, min(t_title + 1.5, sum(durs) * 0.6), work / "frame.png"), p["title"] or "", style, work / "thumbnail.jpg")
     fu = ctx.drive.upload(out, folders["Final"], out.name, "video/mp4"); tu = ctx.drive.upload(thumb, folders["Final"], "thumbnail.jpg", "image/jpeg")
     probe = render.probe(out); dur = float(probe["format"]["duration"])
     olds = db.q("select id, drive_file_id from generated_files where project_id=%s and kind in ('final','thumbnail') and coalesce(version, 0) <> %s", [pid, ver])
@@ -465,7 +470,7 @@ def h_qc(ctx: Ctx, job: dict) -> dict:
         ok, why = licensing.usable(r, ctx.now())
         if not ok: probs.append(f"{r['name']}: {why}")
     for r in db.q("select a.name from asset_usages u join assets a on a.id=u.asset_id left join asset_licenses l on l.asset_id=a.id where u.project_id=%s and l.id is null", [pid]): probs.append(f"{r['name']}: ライセンス未登録")
-    rep = qcmod.run_checks(video, db.setting("quality"), {"min_sec": vc["min_sec"], "max_sec": vc["max_sec"], "narration_sec": nar["meta"]["duration"], "ass_path": str(work / "s.ass"), "no_subtitles": bool(nar["meta"].get("thread")), "license_problems": probs, "asr": nar["meta"].get("asr")})
+    rep = qcmod.run_checks(video, db.setting("quality"), {"min_sec": vc["min_sec"], "max_sec": vc["max_sec"], "narration_sec": nar["meta"]["duration"], "extra_sec": cards.ENDCARD_SEC if ((db.get("genres", p["genre_id"]) or {}).get("style") or {}).get("endcard", True) else 0.0, "ass_path": str(work / "s.ass"), "no_subtitles": bool(nar["meta"].get("thread")), "license_problems": probs, "asr": nar["meta"].get("asr")})
     fin = _file(db, pid, "final"); ci = (fin["meta"] or {}).get("character") or {}
     for c in (ci.get("report") or {}).get("checks", []): rep["checks"].append({**c, "name": f"キャラ: {c['name']}"})
     if ci.get("level") == "static" and (ci.get("notes") or []): rep["checks"].append({"name": "キャラ: 静止画に縮退", "passed": True, "severity": "warning", "detail": "; ".join(ci["notes"])})
