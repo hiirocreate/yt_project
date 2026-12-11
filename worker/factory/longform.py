@@ -102,7 +102,7 @@ def compose_thumb(ill: Path, title: str, style: dict, dest: Path, size=(1280, 72
     lines, f = cards.fit_lines(d, title, int(H * 0.14), int(W * 0.58), kind="impact", max_lines=3, min_size=int(H * 0.07))
     y = (H - len(lines) * f.size * 1.2) / 2
     for i, l in enumerate(lines):
-        d.text((int(W * 0.04), y + i * f.size * 1.2), l, font=f, fill=(255, 255, 255, 255), stroke_width=max(f.size // 9, 4), stroke_fill=acc + (255,) if i % 2 == 0 else (230, 40, 40, 255))
+        cards.headline(d, (int(W * 0.04), y + i * f.size * 1.2), l, f, anchor="la", fill=(255, 255, 255, 255) if i % 2 == 0 else acc + (255,))
     dest.parent.mkdir(parents=True, exist_ok=True); img.convert("RGB").save(dest, quality=90); return dest
 
 def thumbnail(ctx, genre: dict, title: str, theme: str, dest: Path, ill: Path | None = None) -> Path | None:

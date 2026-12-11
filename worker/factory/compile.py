@@ -99,7 +99,7 @@ def collage_thumb(thumbs: list[Path], title: str, style: dict, dest: Path) -> Pa
     ov = Image.new("RGBA", (W, H), (0, 0, 0, 0)); d = ImageDraw.Draw(ov); acc = cards.hex_rgb(style.get("accent", "#ffcc33"))
     d.rectangle([0, int(H * 0.52), W, H], fill=(0, 0, 0, 175)); d.rectangle([0, int(H * 0.52), W, int(H * 0.52) + 8], fill=acc + (255,))
     lines, f = cards.fit_lines(d, title, 88, W - 80, kind="impact", max_lines=2, min_size=52)
-    for i, l in enumerate(lines): d.text((W / 2, int(H * 0.52) + 40 + i * int(f.size * 1.2)), l, font=f, fill=(255, 255, 255, 255), anchor="ma", stroke_width=7, stroke_fill=acc + (255,))
+    for i, l in enumerate(lines): cards.headline(d, (W / 2, int(H * 0.52) + 40 + i * int(f.size * 1.2)), l, f, anchor="ma")
     img = Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB"); dest.parent.mkdir(parents=True, exist_ok=True); img.save(dest, quality=90); return dest
 
 # ------------------------------------------------------------------ ジョブ

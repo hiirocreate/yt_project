@@ -225,6 +225,12 @@ def thread_card(posts: list[dict], idx: int, start: int, thread_title: str, styl
         img.alpha_composite(box, (g["x"], y)); y += h + 22
     dest.parent.mkdir(parents=True, exist_ok=True); img.save(dest); return dest
 
+def headline(d: ImageDraw.ImageDraw, xy, text: str, f, anchor: str = "mm", fill=(255, 255, 255, 255)):
+    """見出し文字(タイトル画面・サムネ・終わりの画面): 白い文字 + 黒い縁取り + 下に落ちる影。強調色は文字ではなく帯や線に使う(読みやすさ優先)。"""
+    sw = max(f.size // 11, 3); x, y = xy
+    d.text((x + sw * 0.6, y + sw * 0.9), text, font=f, fill=(0, 0, 0, 150), anchor=anchor, stroke_width=sw, stroke_fill=(0, 0, 0, 150))
+    d.text((x, y), text, font=f, fill=fill, anchor=anchor, stroke_width=sw, stroke_fill=(16, 16, 22, 255))
+
 def title_card(title: str, style: dict, dest: Path) -> Path:
     """動画冒頭のタイトル画面。背景ごと不透明(動画の中身は見せない)。中央の帯に太い文字+強調色の縁取り。最初の約1.8秒だけ表示し、フェードで本編へ。"""
     acc = hex_rgb(style.get("accent", "#ffcc33")); pal = style.get("palette") or ["#141a2e", "#05070d"]
@@ -233,7 +239,7 @@ def title_card(title: str, style: dict, dest: Path) -> Path:
     lh = int(f.size * 1.25); bh = lh * len(lines) + 120; y0 = int(H * 0.40) - bh // 2
     d.rectangle([0, y0, W, y0 + bh], fill=(10, 10, 16, 255)); d.rectangle([0, y0, W, y0 + 10], fill=acc + (255,)); d.rectangle([0, y0 + bh - 10, W, y0 + bh], fill=acc + (255,))
     for i, l in enumerate(lines):
-        d.text((W / 2, y0 + 60 + lh * i + lh / 2), l, font=f, fill=(255, 255, 255, 255), anchor="mm", stroke_width=8, stroke_fill=acc + (255,))
+        headline(d, (W / 2, y0 + 60 + lh * i + lh / 2), l, f)
     dest.parent.mkdir(parents=True, exist_ok=True); img.save(dest); return dest
 
 ENDCARD_SEC = 3.0
@@ -248,8 +254,8 @@ def endcard(dest: Path | None = None) -> Path:
     Y = {"t1": 230, "t2": 330, "p1": 450, "p2": 630, "ft": 870, "px": 560} if land else {"t1": 560, "t2": 680, "p1": 860, "p2": 1060, "ft": 1300, "px": 170}
     img = gradient("#141a2e", "#05070d", (W, H)).convert("RGBA"); d = ImageDraw.Draw(img)
     f1 = font(84, "impact"); f2 = font(64); f3 = font(46)
-    d.text((W / 2, Y["t1"]), "見てくれて", font=f1, fill=(255, 255, 255, 255), anchor="mm", stroke_width=6, stroke_fill=(255, 204, 51, 255))
-    d.text((W / 2, Y["t2"]), "ありがとう！", font=f1, fill=(255, 255, 255, 255), anchor="mm", stroke_width=6, stroke_fill=(255, 204, 51, 255))
+    headline(d, (W / 2, Y["t1"]), "見てくれて", f1)
+    headline(d, (W / 2, Y["t2"]), "ありがとう！", f1)
     def pill(y, label, bg, fg, icon):                                     # YouTubeのボタン風(角丸)+手描きアイコン
         x0, x1 = Y["px"], W - Y["px"]; d.rounded_rectangle([x0, y, x1, y + 150], radius=75, fill=bg + (255,))
         cx, cy = x0 + 110, y + 75; icon(cx, cy, fg)
