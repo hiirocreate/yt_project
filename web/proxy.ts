@@ -2,7 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 // 未ログインはログイン画面へ。/api/pull(署名付きURL)・/api/cron は独自認証のため除外。
-const PUBLIC = ["/login", "/api/pull/", "/sw.js", "/manifest.webmanifest", "/icons/", "/offline.html", "/api/oauth/", "/privacy", "/terms", "/about"];
+const PUBLIC = ["/login", "/api/pull/", "/sw.js", "/manifest.webmanifest", "/icons/", "/offline.html", "/api/oauth/", "/privacy", "/terms", "/about", "/tiktokr1rGSQtPwYAswn3pa5ceatLEeU8jyOsr.txt"];   // 最後: TikTokのURL所有確認ファイル(このファイルだけ公開)
 export async function proxy(req: NextRequest) {
   const p = req.nextUrl.pathname;
   if (PUBLIC.some((x) => p.startsWith(x))) return NextResponse.next();
