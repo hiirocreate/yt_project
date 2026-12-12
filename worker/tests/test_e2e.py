@@ -323,3 +323,18 @@ def test_thumbnail_retried_next_day_after_phone_verification(ctx):
     assert publishing.backfill_thumbnails(ctx) == 1; drain(ctx)
     assert db.one("select 1 x from publishing_logs where publishing_job_id=%s and event='thumbnail'", [pj["id"]])
     assert not db.get("channels", ch["id"])["growth_note"]                                        # 付いたら案内は消える
+
+
+def test_cross_promo_between_youtube_and_tiktok(ctx):
+    db = ctx.db; ctx.drive.init_tree(["02_Genre_A"])
+    for c in db.where("channels"):
+        db.update("channels", c["id"], {"handle": "@yt_ch" if c["platform"] == "youtube" else "@tt_user", "profile_url": "https://www.youtube.com/@yt_ch" if c["platform"] == "youtube" else "https://www.tiktok.com/@tt_user"})
+    stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx)
+    p = db.one("select id from video_projects")
+    yt = db.one("select description from metadata where project_id=%s and platform='youtube'", [p["id"]])["description"]
+    tt = db.one("select caption, description from metadata where project_id=%s and platform='tiktok'", [p["id"]])
+    assert "https://www.tiktok.com/@tt_user" in yt and "TikTokでも" in yt                     # YouTube → TikTok
+    assert "@yt_ch" in tt["caption"] and "YouTube" in tt["description"]                          # TikTok → YouTube
+    db.set_setting("growth", {**db.setting("growth"), "cross_promo": False})
+    from factory import crosspromo
+    assert crosspromo.youtube_block(db, db.where("genres", slug="genre-a")[0]["id"]) == ""        # 設定で止められる

@@ -47,6 +47,6 @@ DEFAULT_SETTINGS = {
     "storage": {"min_free_gb": 2},
     "ai_image": {"model": "gemini-3.1-flash-lite-image", "usd_per_image": 0.034, "auto_variants": True, "vision_model": ""},     # キャラ差分の自動生成(画像編集AI)
     "growth": {"comment_reply": True, "reply_max_per_day": 40, "reply_days": 30, "first_comment": True, "playlists": True, "desc_links": True,
-               "ab_titles": True, "ab_thumbnail": True, "ab_after_days": 3, "ab_eval_days": 3, "ab_threshold": 0.6, "use_insights": True},
+               "ab_titles": True, "ab_thumbnail": True, "ab_after_days": 3, "ab_eval_days": 3, "ab_threshold": 0.6, "use_insights": True, "cross_promo": True},
     "automation": {"paused": False, "auto_publish_youtube": True, "youtube_visibility": "private", "publish_per_day": 2, "exclusive_ratio": 0.3},
 }

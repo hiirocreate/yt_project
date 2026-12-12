@@ -26,7 +26,7 @@ def test_oauth_tokens_not_readable_even_by_admin(db):
     db.insert("channels", {"platform": "youtube", "display_name": "c", "token_enc": "SECRET-BLOB"})
     with _as(db, str(admin)) as c:
         assert c.execute("select display_name from channels").fetchone()[0] == "c"
-        assert c.execute("select growth_note, promo_text, playlists from channels").fetchone() is not None      # 後から追加した列は読める
+        assert c.execute("select growth_note, promo_text, playlists, handle, profile_url from channels").fetchone() is not None      # 後から追加した列は読める
         with pytest.raises(psycopg.errors.InsufficientPrivilege): c.execute("select token_enc from channels")
     with _as(db, str(admin)) as c:
         with pytest.raises(psycopg.errors.InsufficientPrivilege): c.execute("select * from channels")

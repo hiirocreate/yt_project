@@ -146,7 +146,9 @@ def h_compile(ctx, job: dict) -> dict:
         for line in ((m or {}).get("credits") or "").splitlines():
             if line.strip() and line not in credits: credits.append(line)
     chap = "\n".join(f"{ts(a)} {b}" for a, b in chapters)
-    desc = (f"{p['title']}\n\n【チャプター】\n{chap}\n\n" + "\n".join(credits))[:5000]
+    from .crosspromo import youtube_block
+    yb = youtube_block(db, g["id"])
+    desc = (f"{p['title']}\n\n【チャプター】\n{chap}\n\n" + (yb + "\n\n" if yb else "") + "\n".join(credits))[:5000]
     tags = [f"#{g['name']}", "#総集編", "#まとめ"]
     db.q("""insert into metadata(project_id,platform,title,caption,description,hashtags,credits) values(%s,'youtube',%s,%s,%s,%s,%s)
             on conflict (project_id,platform) do update set title=excluded.title,caption=excluded.caption,description=excluded.description,hashtags=excluded.hashtags,credits=excluded.credits""",

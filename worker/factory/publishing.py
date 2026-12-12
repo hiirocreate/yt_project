@@ -21,6 +21,8 @@ def h_drive_upload(ctx: Ctx, job: dict) -> dict:
     char_credits = [r["credit_text"] for r in db.q("select credit_text from character_rights where character_id=%s and credit_text is not null and credit_text <> ''", [p["character_id"]])] if chrow else []
     asset_rows = db.q("""select l.attribution_required, l.credit_text from asset_usages u join asset_licenses l on l.asset_id=u.asset_id where u.project_id=%s""", [pid])
     meta = md.build({"title": sc["title"], "caption": sc["captions"], "hook": sc["hook"], "hashtags": sc["hashtags"]}, g, sc["sources"], voice_credit, licensing.credit_lines(asset_rows) + char_credits, bool(p["contains_ai"]))
+    from . import crosspromo
+    meta = crosspromo.apply(db, g, meta)                     # YouTubeとTikTokの相互紹介
     if is_long(p):                                          # 通常動画(横長): 概要欄に章(チャプター)の時刻。YouTubeだけに投稿
         from .compile import ts
         chs = ((sc.get("scenes") or [{}])[0] or {}).get("chapters") or []; nar = _file(db, pid, "narration"); durs = (nar or {}).get("meta", {}).get("scene_durs") or []

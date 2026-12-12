@@ -31,6 +31,7 @@ export function ChannelRow({ c }: { c: Record<string, any> }) {
     <SaveStatus st={st} />
     <div className="pt-1"><ActionButton danger url={`/api/channels/${c.id}/disconnect`} label="🔌 接続を解除" done="解除しました" confirm={`${c.platform === "youtube" ? "YouTube" : "TikTok"}「${c.display_name}」の接続を解除します。\n・${c.platform === "youtube" ? "Google" : "TikTok"}側の許可も取り消します\n・予約中の投稿は「未投稿」に戻ります（投稿履歴は残ります）\nよろしいですか？`} /></div>
     {c.growth_note && <p className="text-xs text-amber-300">{c.growth_note}</p>}
+    {"handle" in c && <HandleField c={c} />}
     {c.platform === "youtube" && "promo_text" in c && <PromoField c={c} />}
     {!c.api_audited && <p className="text-xs text-amber-300">{c.platform === "youtube" ? "未審査のAPIでは動画が非公開になる場合があります。" : "未審査のため、公開投稿(Direct Post)は使わず受信箱へ転送します。"}</p>}</div>;
 }
@@ -65,7 +66,7 @@ export function SettingsForm({ init }: { init: Record<string, any> }) {
     <div className="card p-3 space-y-3"><h3 className="font-bold">伸ばす機能（YouTube・1日1回まとめて実行）</h3>
       {([["comment_reply", "コメントにAIが短く返信（荒らし・スパム・誹謗中傷には返信しない）"], ["first_comment", "投稿直後に問いかけのコメントを投稿（固定はAPIでは不可）"], ["playlists", "ジャンルごとの再生リストに自動で追加"],
         ["desc_links", "説明欄に関連動画・シリーズへのリンクを追加"], ["ab_titles", "伸びていない動画のタイトルを別案に差し替え、悪ければ戻す（A/B）"], ["ab_thumbnail", "A/Bのときサムネも作り直す（チャンネルの電話認証が必要）"],
-        ["use_insights", "再生データの傾向を企画・台本・構成の選び方に反映"]] as const).map(([k, l]) =>
+        ["use_insights", "再生データの傾向を企画・台本・構成の選び方に反映"], ["cross_promo", "YouTubeとTikTokで相互に紹介（YouTubeの概要欄にTikTokのリンク、TikTokの投稿文にYouTubeの案内）"]] as const).map(([k, l]) =>
         <label key={k} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={s.growth?.[k] !== false} onChange={(e) => set("growth", k, e.target.checked)} /> {l}</label>)}
       <div className="grid grid-cols-2 gap-3">{n("growth", "reply_max_per_day", "1日の返信の上限（件）")}{n("growth", "reply_days", "返信する動画（公開から何日まで）")}
         {n("growth", "ab_after_days", "A/Bを始める（公開から何日後）")}{n("growth", "ab_eval_days", "A/Bの判定（何日後）")}{n("growth", "ab_threshold", "伸びていない基準（ジャンルの中央値の何倍未満）", 0.1)}</div>
@@ -84,4 +85,15 @@ function PromoField({ c }: { c: Record<string, any> }) {
       <button type="button" className="btn inline-flex items-center gap-1.5 disabled:opacity-50" disabled={st.busy} onClick={async () => { setSt({ busy: true });
         try { const { error } = await supabaseBrowser().from("channels").update({ promo_text: v.trim() || null }).eq("id", c.id); setSt(error ? { ok: false, msg: `保存できませんでした（${errText(error)}）` } : { ok: true, msg: "保存しました（次の投稿から概要欄の最後に載ります）" }); }
         catch (e) { setSt({ ok: false, msg: `保存できませんでした（${errText(e as Error)}）` }); } }}>{st.busy && <Spinner />}保存</button><SaveStatus st={st} /></div></details>;
+}
+
+/** 相互紹介用のアカウント名(@から)。YouTubeは連携時に自動で入る。TikTokは一度だけ入力。 */
+function HandleField({ c }: { c: Record<string, any> }) {
+  const [v, setV] = useState<string>(c.handle ?? ""); const [st, setSt] = useState<St>({}); const tt = c.platform === "tiktok";
+  const url = (h: string) => tt ? `https://www.tiktok.com/${h}` : `https://www.youtube.com/${h}`;
+  return <div className="flex flex-wrap items-center gap-2 text-xs"><span className="text-slate-300">{tt ? "TikTokのユーザー名" : "YouTubeのハンドル"}</span>
+    <input className="inp !min-h-9 !py-1 text-sm max-w-[220px]" value={v} onChange={(e) => setV(e.target.value)} placeholder="@username" />
+    <button type="button" className="btn !min-h-9 !py-1 inline-flex items-center gap-1.5 disabled:opacity-50" disabled={st.busy} onClick={async () => { const h = v.trim() ? "@" + v.trim().replace(/^@+/, "") : "";
+      setSt({ busy: true }); try { const { error } = await supabaseBrowser().from("channels").update({ handle: h || null, profile_url: h ? url(h) : null }).eq("id", c.id); setSt(error ? { ok: false, msg: `保存できませんでした（${errText(error)}）` } : { ok: true, msg: "保存しました（相互紹介に使います）" }); if (!error) setV(h); }
+      catch (e) { setSt({ ok: false, msg: `保存できませんでした（${errText(e as Error)}）` }); } }}>{st.busy && <Spinner />}保存</button><SaveStatus st={st} /></div>;
 }
