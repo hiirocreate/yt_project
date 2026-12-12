@@ -102,15 +102,19 @@ def publish_due(ctx: Ctx) -> dict:
     return {"queued": queued, "thumbnails": backfill_thumbnails(ctx)}
 
 def backfill_thumbnails(ctx: Ctx, limit: int = 10) -> int:
-    """投稿済みなのにサムネを付けられていないYouTube動画に、あとからサムネを付ける(1回の実行で最大limit本・API枠を使いすぎない)。"""
+    """投稿済みなのにサムネを付けられていないYouTube動画に、あとからサムネを付ける(1回の実行で最大limit本・API枠を使いすぎない)。
+    失敗し切ったもの(電話番号確認がまだ等)も1日おきに試し直すので、確認を済ませれば自然に付く。"""
     db = ctx.db
     rows = db.q("""select j.id, j.project_id, j.external_id from publishing_jobs j where j.platform='youtube' and j.status='published' and j.external_id is not null
                    and not exists (select 1 from publishing_logs l where l.publishing_job_id=j.id and l.event='thumbnail')
-                   and not exists (select 1 from video_jobs v where v.kind='yt_thumbnail' and v.payload->>'publishing_job_id'=j.id::text and v.status in ('PENDING','RUNNING','RETRYING','FAILED'))
+                   and not exists (select 1 from video_jobs v where v.kind='yt_thumbnail' and v.payload->>'publishing_job_id'=j.id::text
+                                   and (v.status in ('PENDING','RUNNING','RETRYING') or (v.status='FAILED' and v.created_at > now() - interval '1 day')))
                    order by j.published_at desc limit %s""", [limit])
     n = 0
     for r in rows:
-        if db.enqueue("yt_thumbnail", str(r["project_id"]), {"publishing_job_id": str(r["id"]), "video_id": r["external_id"]}, idem=f"yt_thumbnail:{r['id']}", max_attempts=6): n += 1
+        day = ctx.now().astimezone(JST).date().isoformat()                       # 日付つき: 失敗し切っても翌日また試せる
+        j = db.enqueue("yt_thumbnail", str(r["project_id"]), {"publishing_job_id": str(r["id"]), "video_id": r["external_id"]}, idem=f"yt_thumbnail:{r['id']}:{day}", max_attempts=3)
+        if j and j.get("status") == "PENDING": n += 1
     return n
 
 _HAS_PROGRESS: dict[int, bool] = {}
@@ -197,7 +201,10 @@ def h_yt_thumbnail(ctx: Ctx, job: dict) -> dict:
     try: ok = yt.set_thumbnail(job["payload"]["video_id"], thumb_file(ctx, p, work)); err = getattr(yt, "thumb_error", "")
     except Exception as e: ok, err = False, str(e)[:300]
     shutil.rmtree(work, ignore_errors=True)
-    if ok: log(db, pj["id"], "thumbnail", video_id=job["payload"]["video_id"]); return {"thumbnail": "set"}
+    if ok:
+        log(db, pj["id"], "thumbnail", video_id=job["payload"]["video_id"])
+        if _has_growth_note(db) and (ch.get("growth_note") or "").startswith("サムネイル"): db.update("channels", ch["id"], {"growth_note": None})     # 付けられたら案内を消す
+        return {"thumbnail": "set"}
     hint = "（YouTubeでチャンネルの電話番号確認をすると、カスタムサムネが使えるようになります）" if "forbidden" in err.lower() or "403" in err else ""
     if _has_growth_note(db): db.update("channels", ch["id"], {"growth_note": "サムネイルを設定できませんでした" + hint})
     raise RateLimited(f"サムネイル設定に失敗: {err}")

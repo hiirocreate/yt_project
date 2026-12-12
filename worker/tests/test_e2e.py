@@ -310,3 +310,16 @@ def test_thumbnail_always_set_with_retry_and_backfill(ctx):
     db.q("delete from publishing_logs where publishing_job_id=%s and event='thumbnail'", [pj["id"]]); db.q("delete from video_jobs where kind='yt_thumbnail'")
     assert publishing.backfill_thumbnails(ctx) == 1; drain(ctx)                                     # 投稿済みでサムネが無い動画にも、あとから付ける
     assert db.one("select 1 x from publishing_logs where publishing_job_id=%s and event='thumbnail'", [pj["id"]])
+
+
+def test_thumbnail_retried_next_day_after_phone_verification(ctx):
+    db = ctx.db; ctx.drive.init_tree(["02_Genre_A"]); FakeYT.thumb_fail = 99                    # 電話番号確認がまだ: 何度やっても失敗
+    stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx, rounds=10)
+    pj = db.one("select * from publishing_jobs where platform='youtube' and status='published'"); ch = db.get("channels", pj["channel_id"])
+    assert "電話番号" in (ch["growth_note"] or "")
+    FakeYT.thumb_fail = 0                                                                        # 確認を済ませた
+    db.q("update video_jobs set status='FAILED', created_at=now() - interval '2 days' where kind='yt_thumbnail'")
+    real = ctx.now; ctx.now = lambda: real() + dt.timedelta(days=2)                              # 翌々日
+    assert publishing.backfill_thumbnails(ctx) == 1; drain(ctx)
+    assert db.one("select 1 x from publishing_logs where publishing_job_id=%s and event='thumbnail'", [pj["id"]])
+    assert not db.get("channels", ch["id"])["growth_note"]                                        # 付いたら案内は消える
