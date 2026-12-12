@@ -143,7 +143,7 @@ def thread_to_scenes(s: dict, roles: list[str] | None = None) -> list[str]:
     if not views and s.get("posts"):                                   # 旧形式(ビュー分け無し)は4レスずつに分ける
         ps = s["posts"]; views = [{"posts": ps[i:i + 4]} for i in range(0, len(ps), 4)]
     posts_total = sum(len([p for p in v["posts"] if isinstance(p, dict) and (p.get("text") or "").strip()]) for v in views)
-    if not 8 <= posts_total <= 32: return [f"レス数が不正({posts_total})"]
+    if not 8 <= posts_total <= 40: return [f"レス数が不正({posts_total})"]
     if not 2 <= len(views) <= 8: return [f"ビュー数が不正({len(views)})"]
     def pid(poster: str) -> str: return hashlib.md5(f"{s.get('thread_title')}:{poster}".encode()).hexdigest()[:8]
     scenes, no, errs = [], 0, []
@@ -177,7 +177,8 @@ def thread_to_scenes(s: dict, roles: list[str] | None = None) -> list[str]:
 def validate(s: dict, target_sec: int) -> list[str]:
     errs = []; sc = s.get("scenes") or []
     thread = s.get("format") == "thread"
-    if not (8 <= len(sc) <= 32 if thread else 5 <= len(sc) <= 12): errs.append(f"scenes数が不正({len(sc)})")
+    posts = [x for x in sc if (x.get("on_screen") or {}).get("post")] if thread else sc          # まとめ風: キャラの掛け合いのセリフは数えない(レスの数で判定)
+    if not (8 <= len(posts) <= 40 and len(sc) <= 70 if thread else 5 <= len(sc) <= 16): errs.append(f"scenes数が不正({len(posts) if thread else len(sc)}{'レス' if thread else ''})")
     text = "".join(x.get("narration", "") for x in sc if not thread or (x.get("on_screen") or {}).get("post")); n = len(text)       # まとめ風はレス本文だけで数える
     want = target_sec * (THREAD_CHARS_PER_SEC if thread else CHARS_PER_SEC)
     lo, hi = (0.75, 1.3) if thread else (0.8, 1.2)

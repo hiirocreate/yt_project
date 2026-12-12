@@ -188,3 +188,10 @@ def test_nanj_prompt_and_polite_lint():
     assert "なんJ" in p and ("ふざけるレス" in p)
     posts = [{"narration": t, "on_screen": {"post": {"text": t, "ochi": "none"}}} for t in ["富士山は高いです", "そうですね", "知ってました", "ワイは知ってたで"]]
     assert any("丁寧語" in x for x in tempo_issues({"format": "thread", "scenes": posts}))
+
+def test_thread_scene_count_ignores_chara_lines():
+    from factory.scriptgen import validate
+    post = lambda i: {"narration": "富士山ってマジで高いんやな", "on_screen": {"post": {"text": "x", "no": i}}}
+    chara = {"narration": "ほんまかいな", "on_screen": {"chara_view": 0}}
+    s = {"format": "thread", "title": "t", "scenes": [post(i) for i in range(24)] + [chara] * 15}     # レス24 + キャラのセリフ15 = 39
+    assert not any("scenes数" in e for e in validate(s, 60))
