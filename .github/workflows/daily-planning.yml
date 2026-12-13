@@ -13,7 +13,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 90      # 横長(8分以上)の動画も時間切れにならないように
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,4 +43,4 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ "${{ github.event_name }}" = "schedule" ]; then python -m factory.cli plan-daily; fi
-          python -m factory.cli run --kinds plan,script,assets --max-jobs 30
+          python -m factory.cli run --kinds plan,script,assets --max-jobs 30 --max-seconds 3000

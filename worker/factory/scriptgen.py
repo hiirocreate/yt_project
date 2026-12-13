@@ -237,7 +237,7 @@ def normalize_dialogue(s: dict, roles: list[str]) -> list[str]:
     return errs
 
 def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material: str, sources: list[dict], structure: str, tries: int = 3, character: dict | None = None, cast: list[dict] | None = None,
-             feedback: str = "", relation: dict | None = None) -> dict:
+             feedback: str = "", relation: dict | None = None, polish: bool = True) -> dict:
     """feedback: やり直しの原因(前回の確認待ち理由・品質検査の不合格項目)。同じ問題を繰り返さないよう最初から修正指示として渡す。"""
     base_fix = f"前回の制作で次の問題がありました。原因を踏まえて、同じ問題が起きないように書き直してください: {feedback}" if feedback else ""
     try:
@@ -245,7 +245,7 @@ def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material:
         hint = prompt_hint(db, genre["id"]) if genre.get("id") else ""
     except Exception: hint = ""
     if hint: material = (material or "") + "\n" + hint.replace("企画", "台本")
-    revise = base_fix; best = None; polished = False
+    revise = base_fix; best = None; polished = not polish          # polish=False: テンポの書き直しをしない(長編の章ごとの生成を速く)
     for _ in range(tries):
         thread = ((genre.get("style") or {}).get("format") == "thread")
         prompt = build_thread_prompt(topic, genre, target_sec, material, sources, revise, cast or ([{"role": "A", "name": character["name"], "personality": character.get("personality")}] if character else None), relation) if thread else build_prompt(topic, genre, structure, target_sec, material, sources, revise, character, cast, relation)

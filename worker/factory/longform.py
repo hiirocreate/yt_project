@@ -7,6 +7,7 @@ import base64, io, random
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter
 from . import cards, scriptgen
+from .errors import HoldForReview
 
 DEFAULT = {"enabled": False, "long_per_month": 2, "compilations_per_month": 1, "long_compilation": True, "min_sec": 480, "max_sec": 660, "ai_thumbnail": True, "post_times": ["20:00"]}
 
@@ -29,15 +30,19 @@ def generate(llm, db, topic: dict, genre: dict, target_sec: int, material: str, 
 タイトルは YouTube の横長動画で実際にクリックされる言い方(40字以内、結論は伏せる。誇張・嘘は禁止){'。【悲報】【朗報】などで始める' if thread else ''}。
 出力JSON: {{"title":"","title_emphasis":"タイトルの中で一番目立たせたい語(タイトルに含まれる文字列そのまま)","thread_title":"","chapters":[{{"title":"章の見出し(15字以内)","point":"この章で扱う内容"}}]}}""", temperature=0.8)
     chs = [c for c in (o.get("chapters") or []) if isinstance(c, dict) and c.get("title")][:n] or [{"title": topic["title"], "point": topic.get("angle", "")}]
-    parts, chapters, prev = [], [], ""
+    parts, chapters, prev, skipped = [], [], "", []
     for i, c in enumerate(chs):
         t = {**topic, "title": f"{topic['title']}({c['title']})", "angle": c.get("point") or topic.get("angle", "")}
         fb = (f"これは全{len(chs)}章の動画の第{i + 1}章「{c['title']}」です。この章の内容だけを書く。前の章の続きとして自然につなげ、前の章と同じ話はしない。"
               + (f"前の章の最後: {prev}" if prev else "最初の章なので、話題の提示から始める。") + ("この章が最後なので、動画全体の締めにする。" if i == len(chs) - 1 else "この章では動画全体を締めない。")
               + (f" {feedback}" if feedback else ""))
-        s = scriptgen.generate(llm, db, t, genre, per, material, sources, structure, character=character, cast=cast, feedback=fb, relation=relation)
+        try:
+            s = scriptgen.generate(llm, db, t, genre, per, material, sources, structure, tries=2, character=character, cast=cast, feedback=fb, relation=relation, polish=False)   # 章ごと: やり直しは最小限(時間切れ防止)
+        except HoldForReview as e:                                   # 1章だけ品質条件を満たせない時は、その章を飛ばして続ける
+            skipped.append(f"{c['title']}: {e.reason}"); continue
         chapters.append({"title": c["title"], "scene": sum(len(p["scenes"]) for p in parts)}); parts.append(s)
         prev = "".join(x.get("narration", "") for x in s["scenes"][-2:])[-120:]
+    if len(parts) < min(3, len(chs)): raise HoldForReview("通常動画の章を十分に作れませんでした", {"skipped": skipped})
     scenes = [sc for p in parts for sc in p["scenes"]]
     if thread:                                                      # まとめ風: レス番号を通しに、スレタイを1つに、ビュー番号も通しに
         tt = o.get("thread_title") or parts[0].get("thread_title") or topic["title"]; no = 0; vo = 0

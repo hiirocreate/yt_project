@@ -11,7 +11,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60      # 横長(8分以上)の動画も時間切れにならないように
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

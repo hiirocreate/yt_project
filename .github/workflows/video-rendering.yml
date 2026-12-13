@@ -11,7 +11,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 180      # 横長(8分以上)の動画も時間切れにならないように
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -41,4 +41,4 @@ jobs:
           TIKTOK_PULL_BASE_URL: ${{ secrets.TIKTOK_PULL_BASE_URL }}
           PULL_URL_SECRET: ${{ secrets.PULL_URL_SECRET }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python -m factory.cli run --kinds render,compile_request,compile --max-jobs 3
+        run: python -m factory.cli run --kinds render,compile_request,compile --max-jobs 3 --max-seconds 5400

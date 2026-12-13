@@ -28,12 +28,13 @@ def run(ctx: Ctx, kinds: list[str], max_jobs: int = 10, max_seconds: int = 3000,
         try:
             res = HANDLERS[job["kind"]](ctx, job); db.finish_job(job["id"], res if isinstance(res, dict) else {}); done["ok"] += 1
         except HoldForReview as e:                              # 人間確認: 停止理由を記録し、解決後に該当工程から再開
-            db.hold_job(job, e.reason); done["hold"] += 1
+            db.hold_job(job, e.reason); done["hold"] += 1; print(f"[HOLD] {job['kind']} {job.get('project_id')}: {redact(e.reason)[:300]}", flush=True)
             if job["project_id"] and job["kind"] in stages.STAGE_KIND.values():
                 p = db.get("video_projects", job["project_id"]); db.update("video_projects", job["project_id"], {"stage": p["stage"] or p["status"], "status": "hold", "hold_reason": e.reason, "hold_detail": e.detail})
             db.log_error(job["kind"], e.reason, job["project_id"], job["id"], e.detail)
         except Exception as e:
             msg = redact(f"{type(e).__name__}: {e}"); db.fail_job(job, msg, getattr(e, "retryable", True)); done["failed"] += 1
+            print(f"[FAILED] {job['kind']} {job.get('project_id')} (attempt {job.get('attempts')}): {msg[:400]}", flush=True)             # Actionsのログで原因が分かるように
             db.log_error(job["kind"], msg, job["project_id"], job["id"], {"trace": redact(traceback.format_exc()[-1500:])})
             if job["kind"] in ("character_model", "character_preview") and db.get("video_jobs", job["id"])["status"] == "FAILED":      # モデル化の失敗は無制限に再試行せず、管理画面に通知
                 vid = job["payload"].get("version_id")

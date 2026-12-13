@@ -82,8 +82,8 @@ class Repo:
                    [kind, project_id, Jsonb(payload or {}), idem, run_after, max_attempts])
         return r[0] if r else self.one("select * from video_jobs where idempotency_key=%s", [idem])
 
-    def claim(self, kinds: list[str], worker: str, stale_min: int = 45) -> dict | None:
-        """FOR UPDATE SKIP LOCKED で1件だけ確保。放置された RUNNING は RETRYING に戻す。"""
+    def claim(self, kinds: list[str], worker: str, stale_min: int = 200) -> dict | None:
+        """FOR UPDATE SKIP LOCKED で1件だけ確保。放置された RUNNING は RETRYING に戻す(長いジョブ=最大3時間を誤って取り直さないよう200分)。"""
         self.q("update video_jobs set status='RETRYING', locked_by=null where status='RUNNING' and locked_at < now() - make_interval(mins => %s)", [stale_min])
         return self.one("""update video_jobs set status='RUNNING', locked_by=%s, locked_at=now(), attempts=attempts+1
             where id = (select id from video_jobs where status in ('PENDING','RETRYING') and kind = any(%s) and run_after <= now()
