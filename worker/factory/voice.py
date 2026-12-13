@@ -41,9 +41,12 @@ def build_narration(engine: Voicevox, narration: str, voice: dict, dest: Path, d
     sents = split_sentences(narration); pause = float(voice.get("pause", 0.35)); timings = []; pcm = b""; rate = 24000; width = 2; t = lead
     events: list[dict] = []
     for s in sents:
-        if hasattr(engine, "synth_ex"): wav, q = engine.synth_ex(normalize(s, dictionary), voice)
-        else: wav, q = engine.synth(normalize(s, dictionary), voice), None
-        rate, width, frames = _wav_info(wav)
+        spoken = normalize(s, dictionary)
+        if not re.sub(r"[\s。、！？!?…ー・「」]", "", spoken): frames, q = b"\x00" * int(rate * 0.45) * width, None      # 読む文字が無い文
+        else:
+            if hasattr(engine, "synth_ex"): wav, q = engine.synth_ex(spoken, voice)
+            else: wav, q = engine.synth(spoken, voice), None
+            rate, width, frames = _wav_info(wav)
         dur = len(frames) / (rate * width); tm = {"text": s, "start": round(t, 3), "dur": round(dur, 3)}
         if q: tm["spans"] = _spans(q, dur, t)
         timings.append(tm)
@@ -58,10 +61,13 @@ def build_dialogue(engine: Voicevox, items: list[dict], dest: Path, dictionary: 
     """掛け合い: items=[{text, voice, speaker}] をセリフごとに話者の声で合成して連結。口パクは話者ごとに分けて返す。"""
     timings, pcm, rate, width, t = [], b"", 24000, 2, lead; by: dict[str, list] = {}; allev: list = []
     for it in items:
-        v = it["voice"]
-        if hasattr(engine, "synth_ex"): wav, q = engine.synth_ex(normalize(it["text"], dictionary), v)
-        else: wav, q = engine.synth(normalize(it["text"], dictionary), v), None
-        rate, width, frames = _wav_info(wav); dur = len(frames) / (rate * width)
+        v = it["voice"]; spoken = normalize(it["text"], dictionary)
+        if not re.sub(r"[\s。、！？!?…ー・「」]", "", spoken):          # 「ｗｗｗ」だけのレスなど、読む文字が無い → 短い間だけ
+            frames, q = b"\x00" * int(rate * 0.45) * width, None; dur = 0.45
+        else:
+            if hasattr(engine, "synth_ex"): wav, q = engine.synth_ex(spoken, v)
+            else: wav, q = engine.synth(spoken, v), None
+            rate, width, frames = _wav_info(wav); dur = len(frames) / (rate * width)
         tm = {"text": it["text"], "start": round(t, 3), "dur": round(dur, 3), "speaker": it["speaker"]}
         if q: tm["spans"] = _spans(q, dur, t); ev = _mora_events(q, float(v.get("speed", 1.0)), t); by.setdefault(it["speaker"], []).extend(ev); allev += ev
         timings.append(tm); gap = float(v.get("pause", pause)); pcm += frames + b"\x00" * int(rate * gap) * width; t += dur + gap
@@ -122,3 +128,31 @@ def prepend_title(engine: Voicevox, res: dict, title: str, voice: dict, dictiona
     res["mouth_events"] = [sh(e) for e in res.get("mouth_events") or []]
     if res.get("mouth_events_by"): res["mouth_events_by"] = {k: [sh(e) for e in v] for k, v in res["mouth_events_by"].items()}
     res["duration"] = round(res["duration"] + shift, 3); res["title_dur"] = round(shift - gap * 0.4, 3); return res
+
+# ------------------------------------------------------------------ 感情に合わせた読み方(キャラのセリフ)
+# 抑揚(intonation)・高さ(pitch)・速さ(speed)を少しずつ変えて、機械的な一本調子を避ける
+EMO_PROSODY = {"neutral": (1.25, 0.0, 1.0), "smile": (1.38, 0.02, 1.03), "surprise": (1.5, 0.05, 1.07), "angry": (1.4, -0.01, 1.07), "panic": (1.45, 0.03, 1.12),
+               "sad": (0.95, -0.03, 0.93), "cry": (1.0, -0.02, 0.91), "depressed": (0.9, -0.04, 0.9), "confused": (1.28, 0.01, 0.97), "serious": (1.08, -0.01, 0.97),
+               "smug": (1.32, -0.01, 0.98), "mock": (1.38, 0.0, 1.0)}
+# VOICEVOXの声のスタイル名から感情に合うものを選ぶ(その声にあれば)
+STYLE_WORDS = {"smile": ["喜び", "あまあま", "楽々", "たのしい", "わーい", "ハイテンション"], "angry": ["ツンギレ", "おこ", "怒り", "ツンツン"], "sad": ["悲しみ", "かなしい", "泣き"],
+               "cry": ["びえーん", "泣き", "悲しみ"], "panic": ["びくびく", "恐怖", "焦り"], "depressed": ["悲しみ", "かなしい"], "smug": ["ツンツン", "セクシー"], "mock": ["ツンツン"]}
+
+def emotional_voice(v: dict, emotion: str | None, text: str, speakers: list | None = None) -> dict:
+    """セリフの感情と文末(！・？)から読み方を調整した声の設定を返す。"""
+    e = emotion if emotion in EMO_PROSODY else "neutral"; it, pi, sp = EMO_PROSODY[e]
+    t = text.strip()
+    if re.search(r"[？?]$", t): it += 0.12; pi += 0.02                       # 問いかけは語尾を上げぎみに
+    elif re.search(r"[！!]$", t): it += 0.1; sp *= 1.03
+    if len(t) <= 6: sp *= 1.05                                              # 短い相づちは軽く速く
+    out = {**v, "intonation": round(float(v.get("intonation", 1.0)) * it, 3), "pitch": round(float(v.get("pitch", 0.0)) + pi, 3), "speed": round(float(v.get("speed", 1.0)) * sp, 3)}
+    words = STYLE_WORDS.get(e)
+    if words and speakers:
+        sid = int(v.get("speaker", -1))
+        for spk in speakers:
+            styles = spk.get("styles") or []
+            if any(int(s.get("id", -2)) == sid for s in styles):
+                hit = next((s for w in words for s in styles if w in (s.get("name") or "")), None)
+                if hit: out["speaker"] = int(hit["id"])
+                break
+    return out

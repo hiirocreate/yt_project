@@ -75,12 +75,18 @@ def _counter(m: re.Match) -> str:
     return num_kana(n) + base
 
 # ネットスラング・記号（そのままだと英字読みになるもの）
-SLANG = [(r"[wｗ]{2,}(?![A-Za-zＡ-Ｚａ-ｚ])", "わら"), (r"(?<=[ぁ-んァ-ヶ一-龠ー！!？?。、])[wｗ](?![A-Za-zＡ-Ｚａ-ｚ])", "わら"), (r"草生える", "くさはえる"),
-         (r"orz", "がっくり"), (r"(?<![A-Za-z])lol(?![A-Za-z])", "わら"), (r"〜", "から"), (r"＆", "アンド"), (r"&", "アンド")]
+SLANG = [(r"[wｗ]{2,}(?![A-Za-zＡ-Ｚａ-ｚ])", ""), (r"(?<=[ぁ-んァ-ヶ一-龠ー！!？?。、])[wｗ](?![A-Za-zＡ-Ｚａ-ｚ])", ""), (r"草生える", "くさはえる"),   # ｗは読まない(画面の文字だけ)
+         (r"orz", "がっくり"), (r"(?<![A-Za-z])lol(?![A-Za-z])", ""), (r"〜", "から"), (r"＆", "アンド"), (r"&", "アンド")]
+# VOICEVOXがよく読み間違える語(文脈で読みが変わらないものだけ)。登録辞書・LLMの読みより弱い
+COMMON = {"前振り": "まえふり", "前ふり": "まえふり", "一言": "ひとこと", "何気なく": "なにげなく", "何気ない": "なにげない", "生憎": "あいにく", "寒気": "さむけ",
+          "他人事": "ひとごと", "一段落": "いちだんらく", "早急": "さっきゅう", "重複": "ちょうふく", "大人気": "だいにんき", "寝落ち": "ねおち", "神回": "かみかい",
+          "大草原": "だいそうげん", "定期": "ていき", "有能": "ゆうのう", "無能": "むのう", "ニキ": "にき", "ネキ": "ねき", "ワイ": "わい", "ンゴ": "んご",
+          "一人": "ひとり", "二人": "ふたり", "一日中": "いちにちじゅう", "最中": "さなか", "身体": "からだ", "素人": "しろうと", "玄人": "くろうと",
+          "風情": "ふぜい", "気配": "けはい", "相殺": "そうさい", "所以": "ゆえん", "凡例": "はんれい", "代替": "だいたい", "続柄": "つづきがら", "出汁": "だし"}
 
 def normalize(text: str, dictionary: dict[str, str] | None = None) -> str:
-    t = text
-    for k in sorted((dictionary or {}), key=len, reverse=True): t = t.replace(k, dictionary[k])
+    t = text; dic = {**COMMON, **(dictionary or {})}
+    for k in sorted(dic, key=len, reverse=True): t = t.replace(k, dic[k])
     for pat, rep in SLANG: t = re.sub(pat, rep, t)
     t = re.sub(r"(\d{1,3}(?:,\d{3})+|\d+)(" + "|".join(map(re.escape, _CNT)) + ")", _counter, t)
     t = re.sub(r"(\d+(?:\.\d+)?)\s*(km|kg|cm|mm|GB|MB|℃|%|m|g)(?![A-Za-z])", lambda m: _num(m.group(1)) + UNITS[m.group(2)], t)
@@ -96,13 +102,15 @@ def llm_readings(llm, text: str) -> dict[str, str]:
     prompt = ("次のナレーション原稿を音声合成(VOICEVOX)で読み上げます。誤読しやすい語だけを抜き出し、文脈に合った正しい読みをひらがなで答えてください。\n"
               "対象: 難読語・熟字訓・同じ漢字で読みが複数ある語(例: 洒落→しゃれ、一人→ひとり、今日→きょう、上手→じょうず)、固有名詞、英字略語・ネットスラング(例: www→わらわら)。\n"
               "誤読の心配がない語は含めない。原稿の表記をそのまま surface に入れる。\n"
-              'JSONのみで返答: {"readings":[{"surface":"洒落","reading":"しゃれ"}]}\n\n原稿:\n' + text[:4000])
-    try:
-        r, _ = llm.json(prompt, temperature=0.1)
-        items = r.get("readings", []) if isinstance(r, dict) else []
-    except Exception: return {}
+              'JSONのみで返答: {"readings":[{"surface":"洒落","reading":"しゃれ"}]}\n\n原稿:\n')
+    items: list = []
+    for i in range(0, min(len(text), 16000), 4000):          # 長い原稿(通常動画)は分けて全部見る
+        try:
+            r, _ = llm.json(prompt + text[i:i + 4000], temperature=0.1)
+            items += r.get("readings", []) if isinstance(r, dict) else []
+        except Exception: continue
     out: dict[str, str] = {}
-    for it in items[:60]:
+    for it in items[:200]:
         if not isinstance(it, dict): continue
         s, rd = str(it.get("surface", "")).strip(), str(it.get("reading", "")).strip()
         if 1 <= len(s) <= 20 and s in text and rd and re.fullmatch(r"[ぁ-ゖァ-ヺー・　 ]+", rd) and s != rd: out[s] = rd

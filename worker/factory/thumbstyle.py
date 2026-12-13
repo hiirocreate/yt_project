@@ -15,11 +15,11 @@ FONTS = {"brush": "YujiBoku-Regular.ttf", "mincho": "ShipporiMinchoB1-ExtraBold.
          "impact": "DelaGothicOne-Regular.ttf", "round": "MPLUSRounded1c-ExtraBold.ttf"}
 
 MOODS = {
-    "horror":    {"base": "brush",  "em": "mincho", "fill": (236, 232, 228), "line": (8, 0, 0),    "em_fill": (215, 20, 30),  "em_line": (0, 0, 0),     "glow": (190, 0, 0),     "em_k": 1.3,
+    "horror":    {"base": "mincho", "em": "mincho", "fill": (236, 232, 228), "line": (8, 0, 0),    "em_fill": (215, 20, 30),  "em_line": (0, 0, 0),     "glow": (190, 0, 0),     "em_k": 1.45,
                   "tag": (150, 0, 0), "expr": "panic", "pose": "surprise"},
     "funny":     {"base": "impact", "em": "pop",    "fill": (255, 255, 255), "line": (20, 20, 30), "em_fill": (255, 222, 40), "em_line": (210, 30, 30), "glow": None,            "em_k": 1.3,
                   "tag": (220, 30, 40), "expr": "smug", "pose": "joy"},
-    "thread":    {"base": "reggae", "em": "pop",    "fill": (255, 255, 255), "line": (20, 20, 30), "em_fill": (255, 222, 40), "em_line": (200, 20, 30), "glow": None,            "em_k": 1.28,
+    "thread":    {"base": "impact", "em": "pop",    "fill": (255, 255, 255), "line": (20, 20, 30), "em_fill": (255, 222, 40), "em_line": (200, 20, 30), "glow": None,            "em_k": 1.28,
                   "tag": (220, 30, 40), "expr": "surprise", "pose": "surprise"},
     "info":      {"base": "impact", "em": "mincho", "fill": (255, 255, 255), "line": (12, 16, 30), "em_fill": (255, 205, 60), "em_line": (12, 16, 30), "glow": None,            "em_k": 1.3,
                   "tag": (30, 90, 210), "expr": "surprise", "pose": "point"},
@@ -69,6 +69,9 @@ def pick_emphasis(body: str, given: str | None = None) -> str:
     return max(ps[-2:] or [body], key=len).strip("、。！？!? ") if ps else body
 
 # ------------------------------------------------------------------ 文字組み
+OPEN = "「『（(【〔［[“‘"                                                   # 行末に来てはいけない
+CLOSE = "」』）)】〕］]”’、。，．,.！？!?…‥ー～〜ｗwっゃゅょぁぃぅぇぉッャュョァィゥェォ"       # 行頭に来てはいけない
+
 def _tokens(body: str, em: str) -> list[tuple[str, bool]]:
     from .subtitles import phrases
     out: list[tuple[str, bool]] = []; i = body.find(em) if em else -1
@@ -79,17 +82,38 @@ def _tokens(body: str, em: str) -> list[tuple[str, bool]]:
         out += [(p, e) for p in (phrases(t) or [t])]
     return out
 
-def layout(tokens: list[tuple[str, bool]], mood: dict, box_w: int, box_h: int, max_lines: int = 3, start: int = 160):
-    """語句単位で折り返し、枠に収まる最大の文字サイズを探す。戻り値: (行=[(text,is_em,font)], 行の高さ)"""
-    d = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
-    for size in range(start, 30, -6):
+def units(tokens: list[tuple[str, bool]]) -> list[list[tuple[str, bool]]]:
+    """改行できない並びをまとめる(禁則): 「の直後・」や句読点の直前では改行しない。「」の中が短ければ丸ごと1かたまり。"""
+    us: list[list[tuple[str, bool]]] = []
+    for t, e in tokens:
+        # 先頭の閉じ記号・句読点は前のかたまりに付ける(1文字ずつ見て、残りは新しいかたまりへ)
+        while t and t[0] in CLOSE and us: us[-1].append((t[0], e)); t = t[1:]
+        if not t: continue
+        if us and (us[-1][-1][0][-1:] in OPEN): us[-1].append((t, e)); continue          # 前が「で終わる → つなげる
+        if us and re.fullmatch(r"(を|は|が|に|で|と|の|も|へ|や|から|まで|より|って|など)[、。！？!?ｗw]*", t): us[-1].append((t, e)); continue   # 助詞だけで行を始めない
+        us.append([(t, e)])
+    out: list[list[tuple[str, bool]]] = []; i = 0                                    # 「…」が短い(12字以内)なら1かたまりに
+    while i < len(us):
+        u = list(us[i]); txt = "".join(x for x, _ in u)
+        if "「" in txt and "」" not in txt.split("「")[-1]:
+            j = i + 1
+            while j < len(us) and "」" not in "".join(x for x, _ in us[j]) and len(txt) <= 12: u += us[j]; txt += "".join(x for x, _ in us[j]); j += 1
+            if j < len(us) and len(txt + "".join(x for x, _ in us[j])) <= 14: u += us[j]; j += 1
+            out.append(u); i = j; continue
+        out.append(u); i += 1
+    return out
+
+def layout(tokens: list[tuple[str, bool]], mood: dict, box_w: int, box_h: int, max_lines: int = 3, start: int = 220):
+    """かたまり単位で折り返し、枠に収まる最大の文字サイズを探す(大きく・余白を少なく)。戻り値: (行=[(text,is_em,font)], 行の高さ)"""
+    d = ImageDraw.Draw(Image.new("RGBA", (8, 8))); us = units(tokens)
+    for size in range(start, 30, -4):
         fb, fe = font(mood["base"], size), font(mood["em"], int(size * mood["em_k"]))
         lines: list[list] = [[]]; w = 0
-        for t, e in tokens:
-            f = fe if e else fb; tw = d.textlength(t, font=f)
-            if w + tw > box_w and lines[-1]: lines.append([]); w = 0
-            lines[-1].append((t, e, f)); w += tw
-        lh = [max(f.size for _, _, f in ln) * 1.18 for ln in lines]
+        for u in us:
+            seg = [(t, e, fe if e else fb) for t, e in u]; uw = sum(d.textlength(t, font=f) for t, _, f in seg)
+            if w + uw > box_w and lines[-1]: lines.append([]); w = 0
+            lines[-1] += seg; w += uw
+        lh = [max(f.size for _, _, f in ln) * 1.14 for ln in lines]
         if len(lines) <= max_lines and sum(lh) <= box_h and all(sum(d.textlength(t, font=f) for t, _, f in ln) <= box_w * 1.02 for ln in lines): return lines, lh
     return lines, lh
 
@@ -104,6 +128,7 @@ def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, 
         d.rounded_rectangle([tx, y, tx + tw + pad * 2, y + tf.size * 1.45], radius=int(tf.size * 0.2), fill=col + (255,), outline=(255, 255, 255, 255), width=max(tf.size // 12, 3))
         d.text((tx + pad, y + tf.size * 0.72), tg, font=tf, fill=(255, 255, 255, 255), anchor="lm"); y += tf.size * 1.75
     lines, lh = layout(_tokens(body, em), mood, bw, int(y1 - y))
+    y += max((y1 - y) - sum(lh), 0) / 2                                         # 上下の真ん中に(余白を偏らせない)
     for ln, h in zip(lines, lh):
         lw = sum(d.textlength(t, font=f) for t, _, f in ln); x = x0 if align == "left" else (x0 + x1 - lw) / 2
         for t, e, f in ln:
