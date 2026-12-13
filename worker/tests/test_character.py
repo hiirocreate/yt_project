@@ -208,10 +208,21 @@ def test_matte_enclosed_background_inside_white_hair():
     from PIL import ImageDraw
     im = Image.new("RGB", (1000, 1000), (254, 254, 254)); d = ImageDraw.Draw(im)
     d.ellipse([200, 100, 800, 700], fill=(250, 247, 248), outline=(70, 60, 60), width=2)        # 白っぽい髪(細い線)
-    d.ellipse([300, 300, 420, 460], fill=(254, 254, 254), outline=(70, 60, 60), width=2)        # 髪に囲まれた背景(縁とつながらない)
+    d.ellipse([235, 300, 335, 460], fill=(254, 254, 254), outline=(70, 60, 60), width=2)        # 髪に囲まれた背景(縁とつながらない・輪郭の近く)
+    d.ellipse([440, 380, 560, 470], fill=(254, 254, 254), outline=(70, 60, 60), width=2)        # 白目のような白(顔の奥)は残す
     d.ellipse([480, 250, 495, 265], fill=(254, 254, 254))                                         # 髪のハイライト(小さい白)は残す
     d.rectangle([380, 650, 620, 950], fill=(247, 241, 238), outline=(70, 60, 60), width=2)       # 白い服
     out, rep = imaging.matte(im.convert("RGBA")); a = np.asarray(out.getchannel("A"))
-    assert a[380, 360] == 0 and rep["enclosed_bg"] == 1                                            # 囲まれた背景も透明
+    assert a[380, 285] == 0 and rep["enclosed_bg"] == 1 and a[425, 500] == 255                    # 囲まれた背景は透明、顔の奥の白は残る
     assert a[200, 500] == 255 and a[257, 487] == 255 and a[800, 500] == 255 and a[5, 5] == 0       # 髪・ハイライト・服は残る
     assert np.asarray(out)[150, 500, :3].tolist() == [250, 247, 248]                               # 髪の色は変わらない
+
+
+def test_existing_alpha_png_clears_white_gaps_in_hair():
+    from PIL import ImageDraw
+    im = Image.new("RGBA", (1000, 1000), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.ellipse([200, 100, 800, 700], fill=(120, 90, 80, 255), outline=(40, 30, 30, 255), width=3)  # 髪(透過PNG)
+    d.ellipse([235, 300, 335, 460], fill=(255, 255, 255, 255), outline=(40, 30, 30, 255), width=3) # 髪のすき間が白く塗られている
+    d.ellipse([440, 380, 560, 470], fill=(255, 255, 255, 255))                                     # 白目は残す
+    out, rep = imaging.matte(im); a = np.asarray(out.getchannel("A"))
+    assert rep["method"] == "existing_alpha" and rep["enclosed_bg"] == 1 and a[380, 285] == 0 and a[425, 500] == 255 and a[200, 500] == 255
