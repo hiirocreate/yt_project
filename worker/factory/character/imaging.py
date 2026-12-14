@@ -33,7 +33,21 @@ def _border_bg(arr: np.ndarray) -> np.ndarray:
     edge = np.concatenate([arr[:8].reshape(-1, 3), arr[-8:].reshape(-1, 3), arr[:, :8].reshape(-1, 3), arr[:, -8:].reshape(-1, 3)])
     return np.median(edge, axis=0)
 
-def _pocket_cells(cand: np.ndarray, outside: np.ndarray, s: int, h: int, w: int) -> tuple[np.ndarray, int]:
+def _ringed_by_line(ys, xs, lum: np.ndarray, s: int) -> bool:
+    """本物のすき間は髪の輪郭線(周りの髪より濃い線)に囲まれている。ハイライトは周りが髪の色だけで線が無い。周囲16方向のうち8割以上で線が見つかるか。"""
+    h, w = lum.shape; d = max(3, int(max(h, w) / 200))
+    y0, y1 = max(min(ys) * s - d, 0), min((max(ys) + 1) * s + d, h); x0, x1 = max(min(xs) * s - d, 0), min((max(xs) + 1) * s + d, w)
+    m = np.zeros((y1 - y0, x1 - x0), bool)
+    for y, x in zip(ys, xs): m[y * s - y0:(y + 1) * s - y0, x * s - x0:(x + 1) * s - x0] = True
+    ring = (np.asarray(Image.fromarray((m * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(2 * d + 1))) > 0) & ~m
+    if not ring.any(): return False
+    sub = lum[y0:y1, x0:x1]; ry, rx = np.where(ring & (sub <= min(175.0, float(np.median(sub[ring])) - 40)))
+    if not len(ry): return False
+    cy, cx = np.mean(ys) * s + s / 2 - y0, np.mean(xs) * s + s / 2 - x0
+    sec = ((np.arctan2(ry - cy, rx - cx) + np.pi) / (2 * np.pi) * 16).astype(int) % 16
+    return len(set(sec.tolist())) >= 13
+
+def _pocket_cells(cand: np.ndarray, outside: np.ndarray, s: int, h: int, w: int, lum: np.ndarray | None = None) -> tuple[np.ndarray, int]:
     """囲まれた背景(縮小グリッド上の候補)を選ぶ: ある程度の広さがあり(小さな白=ハイライトは残す)、大きすぎず(白い服の全面は残す)、
     外側の背景の近くにあるもの(髪の毛の束のすき間は輪郭の近く。白目のように顔の奥にある白は残す)。"""
     sh, sw = cand.shape; lab = np.zeros_like(cand); out = np.zeros_like(cand); n = 0; dq: deque = deque()
@@ -47,7 +61,7 @@ def _pocket_cells(cand: np.ndarray, outside: np.ndarray, s: int, h: int, w: int)
             for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
                 if 0 <= ny < sh and 0 <= nx < sw and cand[ny, nx] and not lab[ny, nx]: lab[ny, nx] = True; dq.append((ny, nx)); comp.append((ny, nx))
         area = len(comp) * s * s; ys, xs = zip(*comp)
-        if h * w * 0.0003 <= area <= h * w * 0.03 and near[list(ys), list(xs)].any():
+        if h * w * 0.0003 <= area <= h * w * 0.03 and near[list(ys), list(xs)].any() and (lum is None or _ringed_by_line(ys, xs, lum, s)):
             out[list(ys), list(xs)] = True; n += 1
     return out, n
 
@@ -57,7 +71,7 @@ def clear_enclosed_white(im: Image.Image) -> tuple[Image.Image, int]:
     white = (a > 200) & (rgb.min(axis=2) >= 245) & ((rgb.max(axis=2) - rgb.min(axis=2)) <= 8)
     ph, pw = -h % s, -w % s
     blk = lambda m, f: getattr(np.pad(m, ((0, ph), (0, pw)), constant_values=False).reshape((h + ph) // s, s, (w + pw) // s, s), f)(axis=(1, 3))
-    pockets, n = _pocket_cells(blk(white, "all"), blk(a < 40, "any"), s, h, w)
+    pockets, n = _pocket_cells(blk(white, "all"), blk(a < 40, "any"), s, h, w, np.where(a > 200, rgb.mean(axis=2), 255.0))
     if not n: return im, 0
     m = np.kron(pockets, np.ones((s, s), bool))[:h, :w]
     m = (np.asarray(Image.fromarray((m * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(3))) > 0) & white      # 白い所だけ縁まで広げる
@@ -92,7 +106,7 @@ def matte(im: Image.Image, tol: float = 34.0, soft: float = 18.0) -> tuple[Image
     # 髪の毛の内側などに閉じ込められた背景(縁とつながらない背景)も拾う: 背景色とほぼ完全に同じ色で、ある程度の広さがある領域。
     # キャラ自身の白(髪・服・ハイライト)は背景色ぴったりにはならないか、ごく小さいので残る。大きすぎる領域(白い服の全面など)は念のため残す。
     exact = ~wp.reshape(wp.shape[0] // s, s, wp.shape[1] // s, s).any(axis=(1, 3)) & np.pad(dist < 4.0, ((0, ph), (0, pw)), constant_values=False).reshape(sh, s, sw, s).all(axis=(1, 3))
-    pockets, n_pockets = _pocket_cells(exact & ~seen, seen, s, h, w)
+    pockets, n_pockets = _pocket_cells(exact & ~seen, seen, s, h, w, rgb.mean(axis=2))
     bgmask |= np.kron(pockets, np.ones((s, s), bool))[:h, :w]
     # 線の所まで背景を戻す: 太らせる前の本当の線(raw)を越えないように1画素ずつ広げる(白っぽい髪の中まで食い込まない)
     raw = dist >= tol * 0.6
