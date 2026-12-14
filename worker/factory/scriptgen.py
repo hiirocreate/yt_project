@@ -242,6 +242,8 @@ def normalize_dialogue(s: dict, roles: list[str]) -> list[str]:
     errs = []; used = set()
     for i, sc in enumerate(s.get("scenes") or []):
         lines = [l for l in (sc.get("lines") or []) if isinstance(l, dict) and (l.get("text") or "").strip()]
+        if not lines and (sc.get("narration") or "").strip():              # linesを付け忘れた時: ナレーションを文ごとに交互のセリフにして救う
+            lines = [{"speaker": roles[(i + k) % len(roles)], "text": t, "emotion": sc.get("emotion") or "neutral"} for k, t in enumerate(_sentences(sc["narration"])) if t.strip()]
         for l in lines:
             l["speaker"] = l.get("speaker") if l.get("speaker") in roles else roles[0]; l["text"] = l["text"].strip(); used.add(l["speaker"])
         if not lines: errs.append(f"scene{i}にlinesが無い"); continue
@@ -258,11 +260,15 @@ def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material:
         hint = prompt_hint(db, genre["id"]) if genre.get("id") else ""
     except Exception: hint = ""
     if hint: material = (material or "") + "\n" + hint.replace("企画", "台本")
-    revise = base_fix; best = None; polished = not polish          # polish=False: テンポの書き直しをしない(長編の章ごとの生成を速く)
+    revise = base_fix; best = None; polished = not polish; errs_seen: list = []          # polish=False: テンポの書き直しをしない(長編の章ごとの生成を速く)
     for _ in range(tries):
         thread = ((genre.get("style") or {}).get("format") == "thread")
         prompt = build_thread_prompt(topic, genre, target_sec, material, sources, revise, cast or ([{"role": "A", "name": character["name"], "personality": character.get("personality")}] if character else None), relation) if thread else build_prompt(topic, genre, structure, target_sec, material, sources, revise, character, cast, relation)
-        s, meta = llm.json(prompt, temperature=0.9 if thread else 0.85)
+        s, meta = llm.json(prompt, temperature=(0.9 if thread else 0.85) if best is None and not errs_seen else 0.6)
+        if isinstance(s, dict) and not s.get("scenes"):                     # 別のキーに入れてくることがある({"script":{"scenes":[...]}} など)
+            inner = next((v for v in s.values() if isinstance(v, dict) and v.get("scenes")), None)
+            if inner: s = {**s, **inner}
+        if not isinstance(s, dict): s = {"scenes": []}
         roles = [m["role"] for m in cast] if cast else (["A"] if character else None)
         errs = thread_to_scenes(s, roles) if thread else (normalize_dialogue(s, [m["role"] for m in cast]) if cast else [])
         errs += validate(s, target_sec)
@@ -273,9 +279,10 @@ def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material:
             if not tem or polished: return best                     # テンポの問題が無い/1回直した後は、良い方を採用(テンポだけで保留はしない)
             polished = True; revise = (base_fix + " / " if base_fix else "") + "内容はそのままで、テンポを良くして書き直してください: " + " / ".join(tem); continue
         if best: return best
-        revise = (base_fix + " / " if base_fix else "") + "前回の問題を直してください: " + " / ".join(errs)
+        errs_seen.append({"errors": errs, "provider": meta.get("provider"), "scenes": len(s.get("scenes") or []), "keys": sorted(s)[:12]})
+        revise = (base_fix + " / " if base_fix else "") + "前回の問題を直してください: " + " / ".join(errs) + f"。出力JSONの形式を厳守し、scenesは{'8〜40レス' if thread else '6〜12個'}・合計およそ{int(target_sec * (THREAD_CHARS_PER_SEC if thread else CHARS_PER_SEC))}文字にする。"
     if best: return best
-    raise HoldForReview("台本の品質条件を満たせませんでした", {"errors": errs})
+    raise HoldForReview("台本の品質条件を満たせませんでした", {"errors": errs, "tries": errs_seen})
 
 def check_similarity(db: Repo, genre_id: str, script: dict, topic: dict, project_id: str, limit: float) -> dict:
     from .planner import _past

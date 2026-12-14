@@ -42,11 +42,19 @@ class GeminiText:
 GROQ_FALLBACK = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "llama-3.1-8b-instant"]   # 2026-12 GroqCloudの提供モデル
 
 def shrink_prompt(prompt: str, remove: int) -> str:
-    """長すぎるプロンプトを、指示文は残したまま一番長い段落(=資料)の後ろ側から削って短くする。"""
-    paras = prompt.split("\n\n")
+    """長すぎるプロンプトを短くする。削るのは資料(【調査資料】〜【情報源】の間)だけ。指示文・出力JSONの形式は絶対に削らない
+    (指示を削ると、AIが形式を無視した短い台本を返す)。資料の目印が無ければ、指示を含まない一番長い段落から削る。"""
+    import re as _re
+    m = _re.search(r"(【調査資料[^】]*】\n)(.*?)(\n【情報源】)", prompt, _re.S)
+    if m and len(m.group(2)) > 300:
+        body = m.group(2); cut = min(remove, len(body) - 300)
+        return prompt[:m.start(2)] + body[:len(body) - cut] + "…（以下略）" + prompt[m.end(2):]
+    paras = prompt.split("\n\n"); keep = ("出力JSON", "【テンポ", "【冒頭フック", "【口調", "【タイトル")
     for _ in range(len(paras)):
         if remove <= 0: break
-        i = max(range(len(paras)), key=lambda k: len(paras[k]))
+        cand = [k for k in range(len(paras)) if not any(w in paras[k] for w in keep)]
+        if not cand: break
+        i = max(cand, key=lambda k: len(paras[k]))
         if len(paras[i]) < 400: break
         cut = min(remove, len(paras[i]) - 300); paras[i] = paras[i][:len(paras[i]) - cut] + "…（以下略）"; remove -= cut
     return "\n\n".join(paras)

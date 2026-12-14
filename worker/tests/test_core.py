@@ -239,3 +239,13 @@ def test_lipsync_is_held_not_fluent():
         if a == b: r += 1
         else: runs.append(r); r = 1
     assert min(runs) >= 3 and sum(a != b for a, b in zip(s, s[1:])) / t <= 7       # 0.1秒以上保持・1秒7回以下
+
+
+def test_shrink_prompt_keeps_instructions_and_dialogue_salvage():
+    from factory.llm import shrink_prompt
+    from factory.scriptgen import normalize_dialogue
+    p = "台本を作って\n【調査資料(これ以外の事実を足さない)】\n" + "資料" * 3000 + "\n【情報源】\n- x\n【テンポ(最重要)】短く\n出力JSON: {\"scenes\":[]}"
+    r = shrink_prompt(p, 4000); assert len(r) < len(p) - 3000 and "出力JSON" in r and "【テンポ" in r
+    q = "前置き\n\n" + "指示" * 800 + "\n出力JSON: {}"; assert shrink_prompt(q, 500) == q                    # 指示しか無ければ削らない
+    s = {"scenes": [{"narration": "富士山は動いてる。えっ本当？"}, {"lines": [{"speaker": "B", "text": "うそ"}]}]}
+    assert normalize_dialogue(s, ["A", "B"]) == [] and [l["speaker"] for l in s["scenes"][0]["lines"]] == ["A", "B"]   # lines忘れはナレーションから救う
