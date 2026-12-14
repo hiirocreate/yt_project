@@ -32,3 +32,8 @@ export function Field({ label, children, hint }: { label: string; children: Reac
 export function Bar({ value, max, warn = 0.8 }: { value: number; max: number; warn?: number }) {
   const p = max > 0 ? Math.min(value / max, 1) : 0; return <div className="h-2.5 rounded-full bg-slate-800 overflow-hidden" role="progressbar" aria-valuenow={Math.round(p * 100)} aria-valuemin={0} aria-valuemax={100}><div className={`h-full ${p >= 1 ? "bg-rose-500" : p >= warn ? "bg-amber-400" : "bg-emerald-400"}`} style={{ width: `${p * 100}%` }} /></div>;
 }
+
+/** 長い設定画面の保存バー: 画面の下に固定し、どこまでスクロールしてもすぐ保存できる。スマホでは右下のメニューボタンを避ける。 */
+export function StickySave({ children }: { children: ReactNode }) {
+  return <div className="sticky bottom-0 z-20 -mx-4 md:mx-0 mt-4 px-4 pr-24 md:pr-4 pt-2.5 bg-[var(--bg)]/90 backdrop-blur border-t border-[var(--line)] flex flex-wrap items-center gap-x-3 gap-y-1.5" style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + .625rem)" }}>{children}</div>;
+}

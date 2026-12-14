@@ -3,6 +3,7 @@ import { supabaseServer } from "@/lib/supabase/server";
 import { Badge, Section } from "@/components/ui";
 import { SettingsForm, ChannelRow } from "@/components/SettingsForm";
 import { fmtDate } from "@/lib/labels";
+import { Icon } from "@/components/Icon";
 
 export default async function Settings({ searchParams }: { searchParams: Promise<{ connected?: string; error?: string; detail?: string }> }) {
   const q = await searchParams; const sb = await supabaseServer();
@@ -15,7 +16,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   s.growth = { comment_reply: true, reply_max_per_day: 40, reply_days: 30, first_comment: true, playlists: true, desc_links: true, ab_titles: true, ab_thumbnail: true, ab_after_days: 3, ab_eval_days: 3, ab_threshold: 0.6, use_insights: true, cross_promo: true, ...(s.growth ?? {}) };   /* worker の既定値と同じ */ const err: Record<string, string> = { state: "認証の確認に失敗しました。もう一度お試しください。", denied: "接続がキャンセルされました。", exchange: "接続に失敗しました。", norefresh: "更新用トークンが取得できませんでした。Googleアカウントの「アクセス権」でこのアプリを削除してから再接続してください。", nochannel: "YouTubeチャンネルが見つかりませんでした。", tiktok_nokey: "VercelにTIKTOK_CLIENT_KEY / TIKTOK_CLIENT_SECRETが設定されていません（設定後にRedeployが必要です）。", login: "ログインし直してください。" };
   return <div><h1 className="text-xl font-bold mb-4">設定</h1>
     <section className="mb-6"><h2 className="font-bold mb-2">公開ページ（審査・申請用）</h2><div className="card p-3 space-y-2 text-sm"><p className="text-xs text-slate-400">ログインなしで誰でも見られるページです。YouTube／TikTokの審査やOAuth同意画面に、このURLを登録します。</p>
-      {LEGAL.map(([h, l]) => <div key={h} className="flex flex-wrap items-center justify-between gap-2"><span>{l}</span><a className="btn !min-h-9 !py-1" href={h} target="_blank" rel="noreferrer">開く ↗</a></div>)}</div></section>
+      {LEGAL.map(([h, l]) => <div key={h} className="flex flex-wrap items-center justify-between gap-2"><span>{l}</span><a className="btn !min-h-9 !py-1" href={h} target="_blank" rel="noreferrer"><span className="inline-flex items-center gap-1">開く<Icon name="external" className="w-3.5 h-3.5" /></span></a></div>)}</div></section>
     {q.connected && <p role="status" className="card p-3 mb-4 text-emerald-300 text-sm">接続しました（{q.connected}）。</p>}{q.error && <p role="alert" className="card p-3 mb-4 text-amber-300 text-sm">{err[q.error] ?? "接続できませんでした。"}{q.detail && <span className="block text-xs text-slate-300 mt-1 break-all">TikTok/Googleからの理由: {q.detail}</span>}</p>}
     <Section title="外部サービスの接続"><div className="space-y-2">
       {needSql && <p className="card p-3 text-sm text-amber-300">一部の設定（別チャンネルの紹介など）が読み込めません。Supabaseで 0005〜0008 のSQL（supabase/migrations）を実行し、実行済みなら SQL Editor で <code>NOTIFY pgrst, 'reload schema';</code> を実行してください。<span className="block text-xs text-slate-400 mt-1">詳細: {chErr?.message}</span></p>}

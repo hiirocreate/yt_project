@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { LEGAL } from "@/components/LegalLinks";
+import { Logo } from "@/components/Icon";
 export const metadata: Metadata = { title: "利用規約" };
 export default function Page() {
   return (
     <main style={{ maxWidth: 760, margin: "0 auto", padding: "24px 16px", lineHeight: 1.8, color: "#e5e7eb" }}>
-      <nav aria-label="PublicNav" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm mb-6 pb-3 border-b border-[var(--line)]"><Link href="/" className="font-bold mr-auto">🎬 Short Video Factory</Link>{LEGAL.map(([h, l]) => <Link key={h} href={h} className="underline text-slate-300 hover:text-white">{l}</Link>)}</nav>
+      <nav aria-label="PublicNav" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm mb-6 pb-3 border-b border-[var(--line)]"><Link href="/" className="font-bold mr-auto inline-flex items-center gap-2"><Logo className="w-6 h-6" />Short Video Factory</Link>{LEGAL.map(([h, l]) => <Link key={h} href={h} className="underline text-slate-300 hover:text-white">{l}</Link>)}</nav>
       <h1 style={{ fontSize: 24, fontWeight: 700 }}>利用規約</h1>
       <p>本サービス（Short Video Factory）は運営者が自身のチャンネル運用のために使用する個人用ツールです。運営者が許可した利用者のみが使用できます。</p>
       <ol style={{ listStyle: "decimal", paddingLeft: 20 }}>

@@ -2,6 +2,7 @@
 import { LegalLinks } from "@/components/LegalLinks";
 import { useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase/client";
+import { Logo } from "@/components/Icon";
 
 export default function Login() {
   const [email, setEmail] = useState(""); const [pw, setPw] = useState(""); const [mode, setMode] = useState<"in" | "up">("in"); const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false);
@@ -16,7 +17,7 @@ export default function Login() {
   return (
     <main className="min-h-screen grid place-items-center p-4">
       <form onSubmit={go} className="card p-6 w-full max-w-sm space-y-4">
-        <h1 className="text-xl font-bold">🎬 Short Video Factory</h1>
+        <h1 className="text-xl font-bold flex items-center gap-2"><Logo className="w-9 h-9" />Short Video Factory</h1>
         <div><label className="lbl" htmlFor="e">メールアドレス</label><input id="e" className="inp" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></div>
         <div><label className="lbl" htmlFor="p">パスワード</label><input id="p" className="inp" type="password" autoComplete={mode === "in" ? "current-password" : "new-password"} minLength={8} required value={pw} onChange={(e) => setPw(e.target.value)} /></div>
         <button className="btn btn-acc w-full" disabled={busy}>{mode === "in" ? "ログイン" : "管理者として登録"}</button>

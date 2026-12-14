@@ -5,6 +5,7 @@ import { supabaseBrowser } from "@/lib/supabase/client";
 import { ActionButton, api, Busy, Field } from "./ui";
 import { Uploader, uploadToDrive } from "./Uploader";
 import { VoicePicker } from "./VoicePicker";
+import { Icon } from "@/components/Icon";
 
 const GenrePicker = ({ genres, sel, setSel }: { genres: { id: string; name: string }[]; sel: string[]; setSel: (v: string[]) => void }) =>
   <div className="flex flex-wrap gap-2">{genres.map((g) => <button type="button" key={g.id} aria-pressed={sel.includes(g.id)} className={`btn ${sel.includes(g.id) ? "btn-acc" : ""}`} onClick={() => setSel(sel.includes(g.id) ? sel.filter((x) => x !== g.id) : [...sel, g.id])}>{g.name}</button>)}</div>;
@@ -54,7 +55,7 @@ export function CharacterEdit({ c, genres }: { c: { id: string; name: string; de
   return <div className="card p-3 space-y-3"><div className="grid sm:grid-cols-2 gap-3"><Field label="名前"><input className="inp" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} /></Field><Field label="名前の読み（ひらがな）" hint="読み上げで使います"><input className="inp" value={yomi} onChange={(e) => setYomi(e.target.value)} maxLength={60} placeholder="例: しおん" /></Field><Field label="説明（任意）"><input className="inp" value={desc} onChange={(e) => setDesc(e.target.value)} maxLength={500} /></Field></div>
     <div><span className="lbl">使うチャンネル（ジャンル）</span><GenrePicker genres={genres} sel={sel} setSel={setSel} /></div>
     <div className="flex flex-wrap items-center gap-2"><button disabled={busy || !name.trim()} className="btn btn-acc disabled:opacity-60" onClick={async () => { setBusy(true); const x = await api(`/api/characters/${c.id}`, "PATCH", { name: name.trim(), reading: yomi.trim(), description: desc, genre_ids: sel }); setBusy(false); setMsg(x.ok ? "保存しました" : x.data?.message ?? "保存できませんでした"); if (x.ok) r.refresh(); }}><Busy on={busy}>変更を保存</Busy></button>
-      <ActionButton danger method="DELETE" url={`/api/characters/${c.id}`} to="/characters" label="🗑 削除" confirm="このキャラクターを完全に削除します（元に戻せません。Drive上の画像は残ります）。動画で使用済みの場合は削除できません。よろしいですか？" />{msg && <span role="status" className="text-sm text-emerald-300">{msg}</span>}</div></div>;
+      <ActionButton danger method="DELETE" url={`/api/characters/${c.id}`} to="/characters" label={<span className="inline-flex items-center gap-1.5"><Icon name="trash" />削除</span>} confirm="このキャラクターを完全に削除します（元に戻せません。Drive上の画像は残ります）。動画で使用済みの場合は削除できません。よろしいですか？" />{msg && <span role="status" className="text-sm text-emerald-300">{msg}</span>}</div></div>;
 }
 
 export const LABELS: [string, string][] = [["base", "基本イラスト（通常・口を閉じた状態）"],
@@ -112,9 +113,9 @@ export function OriginalsPanel({ characterId, rows }: { characterId: string; row
       <input type="file" accept="image/png,image/webp,image/jpeg" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f, v); e.target.value = ""; }} />
       <div className="h-24 rounded grid place-items-center overflow-hidden bg-[repeating-conic-gradient(#222_0_25%,#2c2c2c_0_50%)_50%/16px_16px]">
         {x ? <img src={`/api/media/${x.drive_file_id}`} alt={l} className="h-full w-full object-contain" loading="lazy" /> : <span className="text-slate-500 text-center px-1">ドロップ<br />またはタップ</span>}</div>
-      <span className="truncate font-medium">{l.replace(/^(口|表情|ポーズ)：/, "")}{v === "base" && " ★"}</span>
+      <span className="truncate font-medium">{l.replace(/^(口|表情|ポーズ)：/, "")}{v === "base" && <Icon name="star" className="w-3 h-3 ml-1 text-amber-300 align-[-1px]" />}</span>
       <span className={`text-[10px] ${st ? "text-amber-300" : x ? (x.source === "inpainted" ? "text-sky-300" : "text-emerald-300") : "text-slate-500"}`}>{st || (x ? (x.source === "inpainted" ? "AI生成" : "登録済み") : "未登録")}</span>
-      {x && !st && <button type="button" aria-label="外す" className="absolute top-1 right-1 rounded-full bg-black/60 w-6 h-6 text-[11px]" onClick={(e) => { e.preventDefault(); remove(x); }}>✕</button>}
+      {x && !st && <button type="button" aria-label="外す" className="absolute top-1 right-1 rounded-full bg-black/60 w-6 h-6 grid place-items-center" onClick={(e) => { e.preventDefault(); remove(x); }}><Icon name="x" className="w-3.5 h-3.5" /></button>}
     </label>;
   };
   const groups: [string, string][] = [["base", "基本"], ["mouth_", "口（口パク）"], ["eyes_", "目"], ["expr_", "表情"], ["pose_", "ポーズ"]];
@@ -130,7 +131,7 @@ export function OriginalsPanel({ characterId, rows }: { characterId: string; row
       <button type="button" className="btn" disabled={!p.label} onClick={() => { upload(p.f, p.label); setPending((ps) => ps.filter((_, j) => j !== i)); }}>登録</button>
       <button type="button" className="btn" onClick={() => setPending((ps) => ps.filter((_, j) => j !== i))}>取消</button></div>)}</div>}
     {groups.map(([pre, title]) => <div key={pre}><h4 className="text-xs text-slate-400 mb-1">{title}</h4><div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 gap-2">{LABELS.filter(([v]) => (pre === "base" ? v === "base" : v.startsWith(pre))).map(([v, l]) => slot(v, l))}</div></div>)}
-    <p className="text-xs text-slate-500">★基本イラストは必須。差分は基本イラストと同じ構図で作ってください（無い差分はモデル化の時にAIが自動生成、または自動合成）。✕で外した画像は次のモデル化から使われません。</p>
+    <p className="text-xs text-slate-500">星印の基本イラストは必須。差分は基本イラストと同じ構図で作ってください（無い差分はモデル化の時にAIが自動生成、または自動合成）。右上の×で外した画像は次のモデル化から使われません。</p>
     <details className="card p-3 text-sm"><summary className="cursor-pointer">ChatGPTに依頼する文章の例（コピーして使えます）</summary>
       {(["base", "variant"] as const).map((k) => <div key={k} className="mt-2"><div className="text-xs text-slate-400">{k === "base" ? "基本イラスト" : "差分（口・表情・ポーズなど）"}</div><p className="text-xs bg-slate-900 rounded p-2 mt-1">{PROMPTS[k]}</p>
         <button className="btn mt-1 text-xs" onClick={async () => { await navigator.clipboard.writeText(PROMPTS[k]); setCopy(k); }}>{copy === k ? "コピーしました" : "コピー"}</button></div>)}</details></div>;

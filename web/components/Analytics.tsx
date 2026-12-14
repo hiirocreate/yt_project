@@ -57,7 +57,7 @@ export function Analytics({ videos, genres, now }: { videos: VideoRow[]; genres:
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
       <Kpi label="期間の再生数" value={n(total)} sub={`累計 ${n(allViews)}`} spark={days.map(([, x]) => x)} />
       <Kpi label="平均視聴率" value={ret != null ? `${ret.toFixed(1)}%` : "—"} sub={ret != null ? (ret >= 70 ? "良好" : ret >= 50 ? "ふつう" : "冒頭の引きを強化") : "データ待ち"} />
-      <Kpi label="高評価率" value={allViews ? `${((likes / allViews) * 100).toFixed(1)}%` : "—"} sub={`👍 ${n(likes)}`} />
+      <Kpi label="高評価率" value={allViews ? `${((likes / allViews) * 100).toFixed(1)}%` : "—"} sub={`高評価 ${n(likes)}`} />
       <Kpi label="登録者の増加" value={`+${n(subs)}`} sub={`${vs.length}本の動画`} />
     </div>
 

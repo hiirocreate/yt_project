@@ -2,6 +2,7 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { api, Spinner } from "./ui";
+import { Icon } from "@/components/Icon";
 
 type Ctx = { on: boolean; sel: Set<string>; toggle: (id: string) => void };
 const C = createContext<Ctx>({ on: false, sel: new Set(), toggle: () => {} });
@@ -19,9 +20,9 @@ export function BulkSelect({ ids, deletable, children }: { ids: string[]; deleta
   }
   return <C.Provider value={{ on, sel, toggle }}>
     <div className="flex flex-wrap items-center gap-2 mb-2 min-h-11">
-      <button className={`btn ${on ? "btn-acc" : ""}`} onClick={() => { setOn(!on); setSel(new Set()); setMsg(null); }}>{on ? "選択をやめる" : "☑ 選択"}</button>
+      <button className={`btn ${on ? "btn-acc" : ""}`} onClick={() => { setOn(!on); setSel(new Set()); setMsg(null); }}>{on ? "選択をやめる" : <span className="inline-flex items-center gap-1.5"><Icon name="checksq" />選択</span>}</button>
       {on && <><button className="btn" onClick={() => setSel(all ? new Set() : new Set(ids))}>{all ? "選択を解除" : `すべて選択（${ids.length}）`}</button>
-        <button className="btn btn-danger inline-flex items-center gap-1.5 disabled:opacity-50" disabled={!sel.size || busy} onClick={del}>{busy && <Spinner />}🗑 削除（{sel.size}）</button></>}
+        <button className="btn btn-danger inline-flex items-center gap-1.5 disabled:opacity-50" disabled={!sel.size || busy} onClick={del}>{busy && <Spinner />}<Icon name="trash" />削除（{sel.size}）</button></>}
     </div>
     {msg && <p role="status" className={`text-sm mb-2 ${msg.ok ? "text-emerald-300" : "text-rose-300"}`}>{msg.t}</p>}
     {children}</C.Provider>;

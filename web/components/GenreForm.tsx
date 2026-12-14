@@ -2,7 +2,8 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase/client";
-import { Field } from "./ui";
+import { Field, StickySave, Spinner } from "./ui";
+import { Icon } from "@/components/Icon";
 import { VoicePicker } from "./VoicePicker";
 
 export function NewGenre() {
@@ -21,10 +22,11 @@ function ListInput({ value, sep, onList }: { value: string[]; sep: string; onLis
 
 type G = Record<string, any>;
 export function GenreForm({ g, characters }: { g: G; characters: { id: string; name: string; genre_ids: string[] }[] }) {
-  const r = useRouter(); const [f, setF] = useState<G>(g); const [msg, setMsg] = useState(""); const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
+  const r = useRouter(); const [f, setF] = useState<G>(g); const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false); const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
   const sub = (k: string, kk: string, v: unknown) => setF((x) => ({ ...x, [k]: { ...x[k], [kk]: v } }));
   const list = (s: string) => s.split(/[,\n、]/).map((x) => x.trim()).filter(Boolean);
-  async function save() {
+  async function save() { setBusy(true); setMsg(""); try { await save1(); } catch { setMsg("保存できませんでした（通信エラー）"); } setBusy(false); }
+  async function save1() {
     const sb = supabaseBrowser(); const { id, created_at, updated_at, ...patch } = f; void created_at; void updated_at;
     if (!/^(\d{2}:\d{2})$/.test((patch.post_times as string[]).join("") ? (patch.post_times as string[])[0] : "00:00")) return setMsg("投稿時刻は 12:00 の形式で入力してください");
     const { error } = await sb.from("genres").update(patch).eq("id", id); setMsg(error ? (/long_settings/.test(error.message) ? "保存できませんでした（Supabaseで 0006_long_videos.sql を実行してください）" : "保存できませんでした。入力内容を確認してください。") : "保存しました"); if (!error) r.refresh();
@@ -74,11 +76,12 @@ export function GenreForm({ g, characters }: { g: G; characters: { id: string; n
           <Field label={`${other?.name ?? "B"} → ${lead?.name ?? "A"} の呼び方`}><input className="inp" placeholder="例: めたん先輩、先生" value={st.cast_call_ba ?? ""} onChange={(e) => sub("style", "cast_call_ba", e.target.value)} /></Field></div>
         <Field label="関係性・やり取りの雰囲気" hint="台本を書くAIに伝えます。例: 幼なじみ。Aは物知りで冷静、Bはおっちょこちょいで素直に驚く。Bがボケて、Aがやさしくツッコむ"><textarea className="inp" rows={3} value={st.cast_relation ?? ""} onChange={(e) => sub("style", "cast_relation", e.target.value)} /></Field></>}
       </div>; })()}
-    <div className="flex flex-wrap gap-2 items-center"><button className="btn btn-acc">保存</button>
+    <div className="flex flex-wrap gap-2 items-center">
       <label className="flex items-center gap-2"><input type="checkbox" checked={!!f.enabled} onChange={(e) => set("enabled", e.target.checked)} /> 稼働させる</label>
       <button type="button" className="btn btn-danger ml-auto" onClick={async () => { if (!archived && !confirm("このジャンルをアーカイブしますか？過去の動画やデータは残ります。")) return;
         const { error } = await supabaseBrowser().from("genres").update({ archived_at: archived ? null : new Date().toISOString(), enabled: archived }).eq("id", g.id); if (!error) r.push("/genres"); }}>{archived ? "復元する" : "アーカイブ（削除せず停止）"}</button></div>
-    {msg && <p role="status" className="text-sm text-emerald-300">{msg}</p>}</form>;
+    <StickySave><button className="btn btn-acc inline-flex items-center gap-1.5 disabled:opacity-60" disabled={busy}>{busy ? <Spinner /> : <Icon name="save" />}保存</button>
+      {msg && <p role="status" className={`flex items-center gap-1.5 text-sm ${msg === "保存しました" ? "text-emerald-300" : "text-rose-300"}`}><Icon name={msg === "保存しました" ? "check" : "x"} />{msg}</p>}</StickySave></form>;
 }
 
 const AUTO_DEFAULT = [3, 2, 8, 10];

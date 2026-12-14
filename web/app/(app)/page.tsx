@@ -2,6 +2,7 @@ import Link from "next/link";
 import { supabaseServer } from "@/lib/supabase/server";
 import { ActionButton, Badge, Bar, Section } from "@/components/ui";
 import { fmtDate, JOB_KIND, PROJECT_STATUS, PUB_STATUS, yen } from "@/lib/labels";
+import { Icon } from "@/components/Icon";
 
 export default async function Dashboard() {
   const sb = await supabaseServer(); const month = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 7);
@@ -19,7 +20,7 @@ export default async function Dashboard() {
   const total = (projects ?? []).filter((p) => ["ready", "published"].includes(p.status)).length; const attention = (holds?.length ?? 0) + (chans?.length ?? 0) + (pubs ?? []).filter((p) => p.status === "needs_human" || p.status === "tiktok_confirm_wait").length;
   return <div>
     <div className="flex items-center justify-between mb-4 gap-3"><h1 className="text-xl font-bold">ダッシュボード</h1><Link href="/create" className="btn btn-acc hidden sm:inline-flex items-center">＋ 動画を作る</Link></div>
-    {attention > 0 && <div role="alert" className="card p-4 mb-5 border-amber-600/60"><div className="font-bold mb-2">⚠ 確認が必要なものが {attention} 件あります</div><ul className="space-y-2 text-sm">
+    {attention > 0 && <div role="alert" className="card p-4 mb-5 border-amber-600/60"><div className="font-bold mb-2 flex items-center gap-1.5"><Icon name="warn" className="w-4 h-4 text-amber-300" />確認が必要なものが {attention} 件あります</div><ul className="space-y-2 text-sm">
       {holds?.map((h) => <li key={h.id} className="flex flex-wrap items-center gap-2 justify-between"><span><Link className="underline" href={`/videos/${h.id}`}>{h.title ?? "（無題）"}</Link>: {h.hold_reason}</span><ActionButton url={`/api/projects/${h.id}/resume`} label="解決したので再開" /></li>)}
       {chans?.map((c) => <li key={c.id}>{c.display_name}（{c.platform}）の接続が切れています → <Link className="underline" href="/settings">再接続</Link></li>)}
       {pubs?.filter((p) => ["needs_human", "tiktok_confirm_wait"].includes(p.status)).map((p) => <li key={p.id}>{PUB_STATUS[p.status]}: <Link className="underline" href="/publish">{(p as any).video_projects?.title ?? p.platform}</Link></li>)}</ul></div>}
