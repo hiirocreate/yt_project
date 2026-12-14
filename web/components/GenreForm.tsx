@@ -2,7 +2,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase/client";
-import { Field, StickySave, Spinner } from "./ui";
+import { Field, SectionNav, StickySave, Spinner } from "./ui";
 import { Icon } from "@/components/Icon";
 import { VoicePicker } from "./VoicePicker";
 
@@ -21,7 +21,7 @@ function ListInput({ value, sep, onList }: { value: string[]; sep: string; onLis
 }
 
 type G = Record<string, any>;
-export function GenreForm({ g, characters }: { g: G; characters: { id: string; name: string; genre_ids: string[] }[] }) {
+export function GenreForm({ g, characters, genres = [], channels = [] }: { g: G; characters: { id: string; name: string; genre_ids: string[] }[]; genres?: { id: string; name: string; shared: boolean }[]; channels?: { genre_id: string | null; platform: string; display_name: string }[] }) {
   const r = useRouter(); const [f, setF] = useState<G>(g); const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false); const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
   const sub = (k: string, kk: string, v: unknown) => setF((x) => ({ ...x, [k]: { ...x[k], [kk]: v } }));
   const list = (s: string) => s.split(/[,\n、]/).map((x) => x.trim()).filter(Boolean);
@@ -32,17 +32,31 @@ export function GenreForm({ g, characters }: { g: G; characters: { id: string; n
     const { error } = await sb.from("genres").update(patch).eq("id", id); setMsg(error ? (/long_settings/.test(error.message) ? "保存できませんでした（Supabaseで 0006_long_videos.sql を実行してください）" : "保存できませんでした。入力内容を確認してください。") : "保存しました"); if (!error) r.refresh();
   }
   const archived = !!f.archived_at;
-  return <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save(); }}>
-    <div className="card p-4 grid sm:grid-cols-2 gap-3"><Field label="ジャンル名"><input className="inp" value={f.name} onChange={(e) => set("name", e.target.value)} required /></Field><Field label="チャンネル名"><input className="inp" value={f.channel_name ?? ""} onChange={(e) => set("channel_name", e.target.value)} /></Field>
+  const owner = f.publish_genre_id ?? g.id; const used = channels.filter((c) => c.genre_id === owner);
+  return <form id="genre-form" className="space-y-4" onSubmit={(e) => { e.preventDefault(); save(); }}>
+    <SectionNav root="#genre-form" />
+    <div className="card p-4 grid sm:grid-cols-2 gap-3"><h3 className="sm:col-span-2 font-bold">基本・企画</h3><Field label="ジャンル名"><input className="inp" value={f.name} onChange={(e) => set("name", e.target.value)} required /></Field><Field label="チャンネル名"><input className="inp" value={f.channel_name ?? ""} onChange={(e) => set("channel_name", e.target.value)} /></Field>
       <div className="sm:col-span-2"><Field label="コンセプト"><textarea className="inp" rows={2} value={f.concept ?? ""} onChange={(e) => set("concept", e.target.value)} /></Field></div>
       <Field label="想定視聴者"><input className="inp" value={f.audience ?? ""} onChange={(e) => set("audience", e.target.value)} /></Field><Field label="台本の文体"><input className="inp" placeholder="例: 親しみやすく、ですます調" value={f.tone ?? ""} onChange={(e) => set("tone", e.target.value)} /></Field>
       <div className="sm:col-span-2"><Field label="扱うテーマ（カンマ区切り）"><ListInput value={f.themes ?? []} sep="、" onList={(v) => set("themes", v)} /></Field></div>
       <div className="sm:col-span-2"><Field label="禁止テーマ（カンマ区切り）"><ListInput value={f.banned_topics ?? []} sep="、" onList={(v) => set("banned_topics", v)} /></Field></div></div>
-    <div className="card p-4 grid grid-cols-2 gap-3"><Field label="月間の制作本数"><input className="inp" type="number" min={0} value={f.monthly_target} onChange={(e) => set("monthly_target", +e.target.value)} /></Field>
+    <div id="sec-news" className="card p-4 space-y-3 scroll-mt-4"><h3 className="font-bold">時事ネタ</h3>
+      <p className="text-xs text-slate-400">制作のたびに、直近7日のニュースをGoogle検索つきのAIで確認して使います（事件・事故・訃報・個人を揶揄できる話題などは使いません）。</p>
+      <Field label={`時事ネタをテーマにする回の割合: ${Math.round((Number(f.style?.news_ratio) || 0) * 100)}%`} hint="ショートのうち、この割合の回はニュースを題材にした企画にします。0%で使いません"><input type="range" min={0} max={0.5} step={0.05} className="w-full accent-[var(--acc)]" value={Number(f.style?.news_ratio) || 0} onChange={(e) => sub("style", "news_ratio", +e.target.value)} /></Field>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={!!f.style?.news_weave} onChange={(e) => sub("style", "news_weave", e.target.checked)} /> それ以外の回も、関係する最近のニュースがあれば冒頭か締めで一言触れる</label></div>
+    <div className="card p-4 grid grid-cols-2 gap-3"><h3 className="col-span-2 font-bold">本数・投稿時刻・事実確認</h3><Field label="月間の制作本数"><input className="inp" type="number" min={0} value={f.monthly_target} onChange={(e) => set("monthly_target", +e.target.value)} /></Field>
       <Field label="投稿時刻（カンマ区切り・日本時間）"><ListInput value={f.post_times ?? []} sep="," onList={(v) => set("post_times", v)} /></Field>
       <label className="flex items-center gap-2 col-span-2"><input type="checkbox" checked={!!f.source_policy?.requires_sources} onChange={(e) => sub("source_policy", "requires_sources", e.target.checked)} /> 情報源が確認できない台本は保留する</label>
       <div className="col-span-2"><Field label="事実確認" hint="自動修正: 出典の無い数値や食い違う主張を自動で直し、直らない時だけ確認待ちにします。創作: 都市伝説・もしも話・まとめ風など作り話の動画向け(事実確認をしない)"><select className="inp" value={f.source_policy?.factcheck ?? (f.style?.format === "thread" ? "fiction" : "auto")} onChange={(e) => sub("source_policy", "factcheck", e.target.value)}>
         <option value="auto">自動修正(おすすめ)</option><option value="strict">厳しく(疑いがあれば確認待ち)</option><option value="fiction">創作・エンタメ(確認しない)</option></select></Field></div></div>
+    <div className="card p-4 space-y-3"><h3 className="font-bold">投稿先チャンネル・再生リスト</h3>
+      {!("publish_genre_id" in f) ? <p className="text-sm text-amber-300">この設定を使うには、Supabaseで 0009_shared_channel.sql を実行してください。</p> : <>
+      <Field label="投稿先" hint="他のジャンルのチャンネルに投稿しても、企画・台本・キャラ・月の本数・分析・コメント返信はこのジャンルで別に管理します。投稿時刻は同じ媒体の他の投稿と重ならないように振り分けます"><select className="inp" value={f.publish_genre_id ?? ""} onChange={(e) => set("publish_genre_id", e.target.value || null)}>
+        <option value="">このジャンルに連携したチャンネル</option>{genres.filter((o) => !o.shared || o.id === f.publish_genre_id).map((o) => <option key={o.id} value={o.id}>「{o.name}」のチャンネルを使う</option>)}</select></Field>
+      <p className="text-xs text-slate-400">投稿先: {used.length ? used.map((c) => `${c.platform === "youtube" ? "YouTube" : "TikTok"}「${c.display_name}」`).join("・") : "接続済みのチャンネルがありません（設定 → チャンネル連携）"}</p>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={f.playlist !== false} onChange={(e) => set("playlist", e.target.checked)} /> このジャンルの動画を再生リストにまとめる（YouTube。「ジャンル名｜ショート」「｜ショート総集編」「｜横長」「｜横長総集編」の4つに分けて追加）</label>
+      <p className="text-xs text-slate-500">設定 →「伸ばす機能」の「ジャンルごとの再生リストに自動で追加」がオフのときは、ここをオンにしても追加されません。</p></>}
+    </div>
     <div className="card p-4 grid grid-cols-2 gap-3"><h3 className="col-span-2 font-bold">ナレーション（VOICEVOX）</h3>
       <Field label="話者ID" hint="VOICEVOXの話者(スタイル)ID"><input className="inp" type="number" value={f.voice?.speaker ?? 3} onChange={(e) => sub("voice", "speaker", +e.target.value)} /></Field><Field label="クレジット表記"><input className="inp" placeholder="VOICEVOX:ずんだもん" value={f.voice?.credit ?? ""} onChange={(e) => sub("voice", "credit", e.target.value)} /></Field>
       {([["speed", "話速"], ["pitch", "音高"], ["intonation", "抑揚"], ["volume", "音量"], ["pause", "文の間(秒)"]] as const).map(([k, l]) => <Field key={k} label={l}><input className="inp" type="number" step="0.05" value={f.voice?.[k] ?? 1} onChange={(e) => sub("voice", k, +e.target.value)} /></Field>)}</div>

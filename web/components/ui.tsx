@@ -1,6 +1,6 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { badge } from "@/lib/labels";
 
 export async function api(url: string, method: string, body?: unknown): Promise<{ ok: boolean; data: any }> {
@@ -36,4 +36,13 @@ export function Bar({ value, max, warn = 0.8 }: { value: number; max: number; wa
 /** 長い設定画面の保存バー: 画面の下に固定し、どこまでスクロールしてもすぐ保存できる。スマホでは右下のメニューボタンを避ける。 */
 export function StickySave({ children }: { children: ReactNode }) {
   return <div className="sticky bottom-0 z-20 -mx-4 md:mx-0 mt-4 px-4 pr-24 md:pr-4 pt-2.5 bg-[var(--bg)]/90 backdrop-blur border-t border-[var(--line)] flex flex-wrap items-center gap-x-3 gap-y-1.5" style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + .625rem)" }}>{children}</div>;
+}
+
+/** 長いフォームの目次: 見出し(h3)を拾って、上部に固定したチップで各セクションへ移動できるようにする。 */
+export function SectionNav({ root }: { root: string }) {
+  const [hs, setHs] = useState<{ t: string; el: HTMLElement }[]>([]);
+  useEffect(() => { const box = document.querySelector(root); if (!box) return; setHs([...box.querySelectorAll<HTMLElement>("h3")].map((el) => ({ t: el.textContent?.replace(/（.*?）/g, "").trim() ?? "", el })).filter((x) => x.t)); }, [root]);
+  if (hs.length < 4) return null;
+  return <nav aria-label="セクション" className="sticky top-0 z-20 -mx-4 md:mx-0 px-4 md:px-0 py-2 bg-[var(--bg)]/90 backdrop-blur flex gap-1.5 overflow-x-auto">
+    {hs.map((h, i) => <button key={i} type="button" className="chip shrink-0 whitespace-nowrap" onClick={() => h.el.closest(".card")?.scrollIntoView({ behavior: "smooth", block: "start" })}>{h.t}</button>)}</nav>;
 }

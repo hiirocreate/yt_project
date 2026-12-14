@@ -13,17 +13,38 @@ def banned(topic: dict, banned_words: list[str]) -> str | None:
     blob = f"{topic.get('title','')} {topic.get('angle','')} {' '.join(topic.get('keywords', []))}"
     return next((b for b in banned_words if b and b in blob), None)
 
-def plan_topic(db: Repo, llm, genre: dict, count: int = 6) -> dict:
+def recent_news(grounded, genre: dict, now, n: int = 6) -> list[dict]:
+    """直近7日のニュース(Google検索つきのAIで確認)。ジャンルの視聴者が興味を持ちそうなもの・テーマと絡められそうなもの。
+    戻り値 [{date, headline, summary, sources:[{url,title}]}]。取れなければ空(その回は時事なしで作る)。"""
+    if not grounded: return []
+    try:
+        r = grounded.complete(f"""今日は{now:%Y-%m-%d}です。日本で直近7日以内に報道された、実在するニュース・話題を最大{n}件、Google検索で確認して挙げてください。
+ジャンル「{genre['name']}」(コンセプト: {genre.get('concept','')} / テーマ例: {', '.join(genre.get('themes') or [])})の視聴者が興味を持ちそうなもの、またはそのジャンルの話題と自然に絡められるものを優先。
+除外: 事件・事故・災害の被害、訃報、特定の個人を揶揄できるもの、政治的に一方へ偏るもの、真偽が確認できないもの。
+出力は1行1件で「YYYY-MM-DD｜見出し(30字以内)｜要点(60字以内)」のみ。前置き・番号・説明は書かない。""", grounded=True, temperature=0.3)
+    except Exception: return []
+    srcs = [{"url": s["url"], "title": s.get("title", "")} for s in (r.get("sources") or [])][:4]; out = []
+    for line in (r.get("text") or "").splitlines():
+        parts = [x.strip(" ・-*") for x in line.replace("|", "｜").split("｜")]
+        if len(parts) >= 3 and len(parts[0]) >= 8 and parts[1]: out.append({"date": parts[0][:10], "headline": parts[1][:40], "summary": parts[2][:80], "sources": srcs})
+    return out[:n]
+
+NEWS_MODE = {"theme": "各企画は必ず上のニュースのどれかを題材にし、news_ref にその番号を入れる。ニュースを入口に、このジャンルらしい切り口(背景・豆知識・なぜそうなる?)で掘り下げる。報道の内容を超える断定はしない。",
+             "weave": "企画のテーマ自体はこのジャンルのいつもの題材にする。その題材と自然に関係するニュースがあれば news_ref に番号を入れる(動画の冒頭か締めで一言触れる程度)。無理なこじつけは禁止。関係するものが無ければ null。"}
+
+def plan_topic(db: Repo, llm, genre: dict, count: int = 6, news: list[dict] | None = None, news_mode: str | None = None) -> dict:
     """候補を生成→禁止テーマ除外→過去との類似度で重複除外→スコア順に最良を返す。全滅時は ValueError。"""
     past = _past(db, genre["id"]); recent = [p["title"] for p in past[:40] if p["title"]]
     from .growth import prompt_hint
     hint = prompt_hint(db, genre["id"])                       # 再生データから: 伸びた/伸びなかった傾向
+    news = news if news_mode in NEWS_MODE else None
+    news_block = ("\n【直近のニュース(時事ネタ)】\n" + "\n".join(f"{i + 1}. {x['date']} {x['headline']}: {x['summary']}" for i, x in enumerate(news)) + f"\n{NEWS_MODE[news_mode]}") if news else ""
     prompt = f"""あなたはショート動画(70〜90秒)の企画担当です。次のジャンルの企画案を{count}件、JSONで出力してください。
 ジャンル: {genre['name']} / チャンネル: {genre.get('channel_name','')} / コンセプト: {genre.get('concept','')} / 想定視聴者: {genre.get('audience','')}
 扱うテーマ例: {', '.join(genre.get('themes') or []) or '自由'} / 禁止テーマ: {', '.join(genre.get('banned_topics') or []) or 'なし'}
 条件: 視聴者の興味・話題性・検索されやすさ・70〜90秒で説明できる・独自の切り口が作れる・事実確認が可能であること。
-最近作ったタイトル(これらと似た企画は禁止): {recent}{hint}
-出力: {{"topics":[{{"title":"","angle":"独自の切り口","keywords":["",""],"theme":"大分類","hook_idea":"","interest":1-10,"search_demand":1-10,"originality":1-10,"feasibility":1-10}}]}}"""
+最近作ったタイトル(これらと似た企画は禁止): {recent}{hint}{news_block}
+出力: {{"topics":[{{"title":"","angle":"独自の切り口","keywords":["",""],"theme":"大分類","hook_idea":"",{'"news_ref":番号またはnull,' if news_block else ''}"interest":1-10,"search_demand":1-10,"originality":1-10,"feasibility":1-10}}]}}"""
     data, _ = llm.json(prompt, system="日本語で回答。架空の統計や出来事を企画に含めない。", temperature=0.9)
     cands = data["topics"] if isinstance(data, dict) else data
     thr = db.setting("quality")["similarity_block"]; ok = []
@@ -32,6 +53,8 @@ def plan_topic(db: Repo, llm, genre: dict, count: int = 6) -> dict:
         sim = max_similarity({"title": t["title"], "text": t.get("angle", ""), "keywords": t.get("keywords", []), "theme": None}, past)
         if sim["score"] >= thr: continue
         score = sum(float(t.get(k, 5)) for k in ("interest", "search_demand", "originality", "feasibility")) / 4 - sim["score"] * 3
-        ok.append({**t, "similarity": sim, "score": round(score, 2)})
+        ref = t.get("news_ref"); item = news[int(ref) - 1] if news and isinstance(ref, (int, float, str)) and str(ref).isdigit() and 1 <= int(ref) <= len(news) else None
+        if news_mode == "theme" and news and not item: score -= 5                       # 時事回なのにニュースを使っていない案は後回し
+        ok.append({**t, "similarity": sim, "score": round(score, 2), **({"news": {**item, "mode": news_mode}} if item else {})})
     if not ok: raise ValueError("no non-duplicate topic")
-    return max(ok, key=lambda x: x["score"])
+    best = max(ok, key=lambda x: x["score"]); best.pop("news_ref", None); return best

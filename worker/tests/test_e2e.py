@@ -143,13 +143,14 @@ def test_full_pipeline_to_publish(ctx):
     drain(ctx)
     assert db.q("select kind,status,error from video_jobs where status in ('FAILED','HOLD')") == [], db.q("select message, detail from error_logs")
     nm = db.one("select meta from generated_files where kind='narration'")["meta"]
-    assert nm["title_dur"] > 0.5 and nm["sentences"][0]["start"] > nm["title_dur"]                    # 冒頭にタイトルコール、本文はその後から
+    assert 0.5 < nm["title_dur"] <= 3.0 and nm["sentences"][0]["start"] >= nm["title_dur"]          # 0秒目にフックの一言(1〜2秒)、本文はその直後から
     p = db.where("video_projects")[0]; assert p["status"] == "published" and p["contains_ai"] is True and 10 <= float(p["duration_sec"]) <= 26      # 本編+タイトルコール+終わりの3秒
     # 工程の連鎖と成果物
     kinds = {j["kind"] for j in db.where("video_jobs")}; assert {"plan", "script", "assets", "voice", "render", "qc", "drive_upload", "publish_youtube", "tiktok_upload", "tiktok_status"} <= kinds
     assert Path(ctx.drive.ids[p["final_drive_file_id"]]).exists() and "Final" in str(ctx.drive.ids[p["final_drive_file_id"]])
     folders = list(Path(ctx.drive.root_path).rglob("Script/script.json")); assert folders
     assert db.one("select passed from quality_reports where project_id=%s", [p["id"]])["passed"] is True
+    assert db.one("select a.kind from asset_usages u join assets a on a.id=u.asset_id where u.project_id=%s and u.scene_idx=-1", [p["id"]])["kind"] == "bgm"   # 分析用: 使ったBGMを記録
     # AI予算: 8秒 $0.56 が記録され、予算が加算される
     u = db.one("select * from ai_usage_logs where kind='generate'"); assert float(u["cost_usd"]) == 0.56 and u["resolution"] == "720p" and u["model"] == "gemini-omni-1.2-flash"
     assert budget.status(db)["categories"]["base"]["spent"] == 0.56
@@ -266,6 +267,23 @@ def test_growth_publish_hooks_and_daily(ctx):
     assert db.one("select status from yt_comments where id='t1'")["status"] == "replied" and not db.one("select 1 x from yt_comments where id='t3own'")
     assert db.one("select count(*) n from video_stats")["n"] >= 1
     r2 = growth.daily(ctx); assert r2["youtube"]["comments"]["replied"] == 0                            # 同じコメントに二度返信しない
+
+
+def test_genre_posts_to_other_genres_channel_with_own_playlist(ctx):
+    """ジャンルBがジャンルAのチャンネルに投稿: 制作はBとして別管理、投稿先はAのチャンネル、再生リストはBだけ(Aはオフ)。"""
+    db = ctx.db; ctx.drive.init_tree([]); a = db.where("genres", slug="genre-a")[0]; b = db.where("genres", slug="genre-b")[0]
+    db.update("genres", a["id"], {"monthly_target": 0, "playlist": False})
+    db.update("genres", b["id"], {"monthly_target": 1, "post_times": ["12:00"], "name": "ジャンルB", "publish_genre_id": a["id"], "playlist": True, "voice": {**b["voice"], "credit": "VOICEVOX:ずんだもん"}})
+    stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx)
+    assert db.q("select kind,status,error from video_jobs where status in ('FAILED','HOLD')") == [], db.q("select message, detail from error_logs")
+    p = db.where("video_projects")[0]; assert p["genre_id"] == b["id"] and p["status"] == "published"
+    yt = db.where("channels", platform="youtube")[0]; assert db.one("select channel_id from publishing_jobs where platform='youtube'")["channel_id"] == yt["id"]
+    assert ("playlist", "ジャンルB｜ショート") in FakeYT.calls and list(yt["playlists"]) == [str(b["id"])]
+    from factory import growth
+    assert growth._playlist_on(db, a["id"]) is False and growth._playlist_on(db, b["id"]) is True
+    # 種類ごとに別の再生リスト: ショート / ショート総集編 / 横長 / 横長総集編
+    g = {"genre_id": "G"}
+    assert [growth.playlist_key({**g, **x}) for x in ({}, {"format": "compilation", "topic": {"compilation": "short"}}, {"format": "long"}, {"format": "compilation", "topic": {"compilation": "long"}})] == ["G", "G:short_compilation", "G:long", "G:long_compilation"]
 
 
 def test_shorts_compilation_landscape(ctx):

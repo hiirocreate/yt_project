@@ -6,17 +6,17 @@ import { usePathname } from "next/navigation";
 import { Icon, Logo } from "@/components/Icon";
 
 export const NAV = [
-  { href: "/create", label: "動画を作る", icon: "plus", primary: true },
-  { href: "/publish", label: "投稿待ち", icon: "upload" },
-  { href: "/", label: "ダッシュボード", icon: "home", home: true },
-  { href: "/videos", label: "動画一覧", icon: "film" },
-  { href: "/analytics", label: "分析", icon: "chart" },
-  { href: "/growth", label: "伸ばす(運用)", icon: "trend" },
-  { href: "/characters", label: "キャラクター", icon: "user" },
-  { href: "/genres", label: "ジャンル", icon: "folder" },
-  { href: "/assets", label: "素材", icon: "music" },
-  { href: "/budget", label: "AI予算", icon: "wallet" },
-  { href: "/settings", label: "設定", icon: "gear" },
+  { href: "/create", label: "動画を作る", icon: "plus", primary: true, group: "" },
+  { href: "/publish", label: "投稿待ち", icon: "upload", group: "制作・投稿" },
+  { href: "/", label: "ダッシュボード", icon: "home", home: true, group: "" },
+  { href: "/videos", label: "動画一覧", icon: "film", group: "制作・投稿" },
+  { href: "/analytics", label: "分析", icon: "chart", group: "伸ばす" },
+  { href: "/growth", label: "運用(コメント・A/B)", icon: "trend", group: "伸ばす" },
+  { href: "/characters", label: "キャラクター", icon: "user", group: "素材・設定" },
+  { href: "/genres", label: "ジャンル", icon: "folder", group: "素材・設定" },
+  { href: "/assets", label: "素材(BGM・映像)", icon: "music", group: "素材・設定" },
+  { href: "/budget", label: "AI予算", icon: "wallet", group: "素材・設定" },
+  { href: "/settings", label: "設定", icon: "gear", group: "素材・設定" },
 ];
 
 /** スマホ表示のスピードダイヤル: 右下のFABを押すと主要操作が下から展開する。デスクトップではサイドバーを使用。 */
@@ -50,10 +50,11 @@ export function SpeedDial({ badge = 0 }: { badge?: number }) {
 export function Sidebar({ badge = 0 }: { badge?: number }) {
   const path = usePathname();
   return (
-    <aside className="hidden md:flex flex-col w-56 shrink-0 border-r border-[var(--line)] p-4 gap-1 sticky top-0 h-screen">
+    <aside className="hidden md:flex flex-col w-56 shrink-0 border-r border-[var(--line)] p-4 gap-1 sticky top-0 h-screen overflow-y-auto">
       <Link href="/" className="text-lg font-bold mb-4 flex items-center gap-2"><Logo className="w-8 h-8" />Short Video Factory</Link>
       <Link href="/" className={`flex items-center gap-2 px-3 py-2 rounded-lg ${path === "/" ? "bg-[#24304f]" : "hover:bg-[#1a2440]"}`}><Icon name="home" />ダッシュボード {badge > 0 && <span className="ml-1 rounded-full bg-rose-600 text-xs px-2">{badge}</span>}</Link>
-      {NAV.filter((n) => !n.home).map((n) => <Link key={n.href} href={n.href} className={`flex items-center gap-2 px-3 py-2 rounded-lg ${n.primary ? "bg-[var(--acc)] text-black font-bold mt-1" : path.startsWith(n.href) ? "bg-[#24304f]" : "hover:bg-[#1a2440]"}`}><Icon name={n.icon} />{n.label}</Link>)}
+      {NAV.filter((n) => !n.home).map((n, i, a) => <div key={n.href}>{n.group && n.group !== a[i - 1]?.group && <div className="px-3 pt-4 pb-1 text-[11px] tracking-wide text-slate-500">{n.group}</div>}
+        <Link href={n.href} className={`flex items-center gap-2 px-3 py-2 rounded-lg ${n.primary ? "bg-[var(--acc)] text-black font-bold mt-1" : path.startsWith(n.href) ? "bg-[#24304f]" : "hover:bg-[#1a2440]"}`}><Icon name={n.icon} />{n.label}</Link></div>)}
       <div className="mt-auto space-y-2"><LegalLinks className="px-3" /><form action="/api/logout" method="post"><button className="px-3 py-2 text-sm text-slate-400 hover:text-white">ログアウト</button></form></div>
     </aside>
   );

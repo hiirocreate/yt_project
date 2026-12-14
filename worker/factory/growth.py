@@ -164,9 +164,10 @@ def ab_titles(ctx, ch, yt, cfg: dict, insights: dict) -> dict:
 
 # ------------------------------------------------------------------ 分析の集計(企画・台本へ反映)
 def insights(db, now: dt.datetime) -> dict:
-    rows = db.q("""select distinct on (s.video_id) s.video_id, s.views, s.avg_view_pct, pj.published_at, p.genre_id, p.title, vs.structure
+    rows = db.q("""select distinct on (s.video_id) s.video_id, s.views, s.avg_view_pct, pj.published_at, p.genre_id, p.title, vs.structure, bg.mood bgm_mood
                    from video_stats s join publishing_jobs pj on pj.external_id = s.video_id join video_projects p on p.id = pj.project_id
                    left join lateral (select structure from video_scripts where project_id = p.id order by version desc limit 1) vs on true
+                   left join lateral (select a.mood from asset_usages u join assets a on a.id = u.asset_id where u.project_id = p.id and u.scene_idx = -1 limit 1) bg on true
                    order by s.video_id, s.day desc""")
     out: dict = {}
     for gid in {str(r["genre_id"]) for r in rows}:
@@ -177,11 +178,15 @@ def insights(db, now: dt.datetime) -> dict:
         for r in g:
             if r["structure"]: st.setdefault(r["structure"], []).append(r["rate"])
         med = statistics.median(r["rate"] for r in g) or 1
+        bm: dict = {}
+        for r in g:
+            if r.get("bgm_mood"): bm.setdefault(r["bgm_mood"], []).append(r["rate"])
         hours: dict = {}
         for r in g: hours.setdefault(r["published_at"].astimezone(JST).hour, []).append(r["rate"])
         ret = [r["avg_view_pct"] for r in g if r["avg_view_pct"] is not None]
         out[gid] = {"videos": len(g), "top_titles": [r["title"] for r in g[:n * 2] if r["title"]][:8], "low_titles": [r["title"] for r in g[-n:] if r["title"]][:5],
-                    "structure_score": {k: round(statistics.mean(v) / med, 2) for k, v in st.items()}, "best_hours": [h for h, _ in sorted(hours.items(), key=lambda kv: -statistics.mean(kv[1]))[:3]],
+                    "structure_score": {k: round(statistics.mean(v) / med, 2) for k, v in st.items()},
+                    "bgm_score": {k: round(statistics.mean(v) / med, 2) for k, v in bm.items() if len(v) >= 2}, "best_hours": [h for h, _ in sorted(hours.items(), key=lambda kv: -statistics.mean(kv[1]))[:3]],
                     "avg_view_pct": round(statistics.mean(ret), 1) if ret else None, "updated_at": now.isoformat()}
     db.set_setting("growth_insights", out); return out
 
@@ -193,26 +198,48 @@ def prompt_hint(db, genre_id) -> str:
     s = f"\n【このチャンネルで伸びた動画のタイトル(傾向を参考に。真似しない)】{g['top_titles'][:5]}"
     if g.get("low_titles"): s += f"\n【伸びなかったタイトル(この方向は避ける)】{g['low_titles'][:3]}"
     if g.get("avg_view_pct") is not None and g["avg_view_pct"] < 60: s += "\n平均視聴率が低めなので、冒頭の引きと途中の離脱対策を特に強くする。"
+    bs = g.get("bgm_score") or {}
+    if len(bs) >= 2:
+        best = max(bs, key=bs.get); worst = min(bs, key=bs.get)
+        if bs[best] >= bs[worst] * 1.2: s += f"\nBGMは「{best}」の動画が伸びやすい(「{worst}」は伸びにくい)。内容に合う範囲で bgm_mood は {best} を優先する。"
     return s
 
 # ------------------------------------------------------------------ 投稿時
+PL_LABEL = {"short": "ショート", "short_compilation": "ショート総集編", "long": "横長", "long_compilation": "横長総集編"}
+
+def playlist_kind(project: dict) -> str:
+    """動画の種類ごとに再生リストを分ける: ショート / ショート総集編 / 横長(通常動画) / 横長総集編。"""
+    f = project.get("format") or "short"
+    if f == "compilation": return "long_compilation" if (project.get("topic") or {}).get("compilation") == "long" else "short_compilation"
+    return "long" if f == "long" else "short"
+
+def playlist_key(project: dict) -> str:
+    k = playlist_kind(project); g = str(project["genre_id"])
+    return g if k == "short" else f"{g}:{k}"                                   # ショートは以前からのキー(既存の再生リストをそのまま使う)
+
+def _playlist_on(db, genre_id) -> bool:
+    """ジャンル設定の「再生リストにまとめる」(列が無い古いDBでは常にオン)。"""
+    g = db.get("genres", genre_id) or {}
+    return g.get("playlist", True) is not False
+
 def enrich_description(db, ch: dict, project: dict, desc: str) -> str:
     """説明欄に関連動画・再生リストへの導線を足す(同じチャンネル・同じジャンルの新しい動画2本)。"""
     if not db.setting("growth").get("desc_links", True): return desc
     rel = db.q("""select p.title, pj.external_id from publishing_jobs pj join video_projects p on p.id = pj.project_id where pj.channel_id=%s and pj.platform='youtube'
                   and pj.status='published' and p.genre_id=%s and pj.project_id<>%s and pj.external_id is not null order by pj.published_at desc limit 2""", [ch["id"], project["genre_id"], project["id"]])
     lines = [f"▶ {r['title']}\nhttps://www.youtube.com/shorts/{r['external_id']}" for r in rel]
-    pl = (ch.get("playlists") or {}).get(str(project["genre_id"]))
-    if pl: lines.append(f"▶ シリーズまとめ\nhttps://www.youtube.com/playlist?list={pl}")
+    pl = (ch.get("playlists") or {}).get(playlist_key(project))
+    if pl and _playlist_on(db, project["genre_id"]): lines.append(f"▶ シリーズまとめ\nhttps://www.youtube.com/playlist?list={pl}")
     return (desc + "\n\n【関連動画】\n" + "\n".join(lines)).strip() if lines else desc
 
 def on_published(ctx, ch: dict, project: dict, yt, video_id: str, script: dict | None) -> dict:
     """投稿直後: ジャンルの再生リストに追加、最初のコメント(問いかけ)を投稿。失敗しても投稿は成功のまま。"""
     db = ctx.db; cfg = db.setting("growth"); out = {}
-    if cfg.get("playlists", True):
+    if cfg.get("playlists", True) and _playlist_on(db, project["genre_id"]):
         try:
-            g = db.get("genres", project["genre_id"]); pls = dict(ch.get("playlists") or {}); key = str(project["genre_id"])
-            pid = yt.ensure_playlist(g.get("name") or "シリーズ", pls.get(key))
+            g = db.get("genres", project["genre_id"]); pls = dict(ch.get("playlists") or {}); key = playlist_key(project); kind = playlist_kind(project)
+            name = g.get("name") or "シリーズ"; title = name if kind == "short" and pls.get(key) else f"{name}｜{PL_LABEL[kind]}"
+            pid = yt.ensure_playlist(title, pls.get(key))
             if pls.get(key) != pid: pls[key] = pid; db.update("channels", ch["id"], {"playlists": pls}); ch["playlists"] = pls
             yt.add_to_playlist(pid, video_id); out["playlist"] = pid
         except Exception as e:

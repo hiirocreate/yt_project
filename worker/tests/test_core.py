@@ -153,11 +153,11 @@ def test_tempo_issues_detects_slow_script():
     from factory.scriptgen import tempo_issues
     slow = {"scenes": [{"narration": "さて、今回は富士山の標高について解説していきますので最後までぜひご覧ください。"}, {"narration": "富士山は高いです。とても有名です。多くの人が登ります。"}, {"narration": "富士山は高いです。"}]}
     t = " ".join(tempo_issues(slow)); assert "冒頭" in t and "つなぎ" in t and "語尾" in t and "繰り返し" in t
-    assert tempo_issues({"scenes": [{"narration": "富士山、実は伸びてる？"}, {"narration": "答えはノー。"}, {"narration": "でも測り方で変わるんです。"}]}) == []
+    assert tempo_issues({"hook": "富士山、実は伸びてる？", "scenes": [{"narration": "富士山、実は伸びてる？"}, {"narration": "答えはノー。"}, {"narration": "でも測り方で変わるんです。"}]}) == []
 
 def test_tempo_speech_style():
     from factory.scriptgen import tempo_issues, build_prompt
-    sc = {"scenes": [{"narration": "富士山、実は伸びてる？"}, {"narration": "答えはノーです。"}, {"narration": "測り方で変わるんです。"}]}
+    sc = {"hook": "富士山、実は伸びてる？", "scenes": [{"narration": "富士山、実は伸びてる？"}, {"narration": "答えはノーです。"}, {"narration": "測り方で変わるんです。"}]}
     assert any("くだけた" in x for x in tempo_issues(sc, "casual")) and tempo_issues(sc, "desu") == []
     p = build_prompt({"title": "t"}, {"name": "g", "style": {"speech": "casual"}}, "question", 60, "", [])
     assert "です・ます」は使わない" in p
@@ -195,3 +195,47 @@ def test_thread_scene_count_ignores_chara_lines():
     chara = {"narration": "ほんまかいな", "on_screen": {"chara_view": 0}}
     s = {"format": "thread", "title": "t", "scenes": [post(i) for i in range(24)] + [chara] * 15}     # レス24 + キャラのセリフ15 = 39
     assert not any("scenes数" in e for e in validate(s, 60))
+
+
+def test_recent_news_parse_and_plan_with_news():
+    from factory import planner
+    class G:
+        def complete(self, prompt, **kw):
+            assert kw.get("grounded") and "直近7日" in prompt
+            return {"text": "2026-12-10｜新しい駅弁が話題｜冬限定の駅弁が発売され行列に\n前置きです\n2026-12-11｜寒波で鍋需要｜スーパーで鍋の素の売上が伸びる", "sources": [{"url": "https://www.nhk.or.jp/x", "title": "NHK"}]}
+    news = planner.recent_news(G(), {"name": "グルメ", "themes": ["食"]}, dt.datetime(2026, 12, 14))
+    assert [n["headline"] for n in news] == ["新しい駅弁が話題", "寒波で鍋需要"] and news[0]["sources"][0]["url"].startswith("https://www.nhk")
+    assert planner.recent_news(None, {"name": "x"}, dt.datetime(2026, 12, 14)) == []
+    class L:
+        def json(self, prompt, **kw):
+            assert "【直近のニュース(時事ネタ)】" in prompt and "news_ref" in prompt
+            return {"topics": [{"title": "駅弁の歴史", "news_ref": None, "interest": 9}, {"title": "冬の駅弁が行列になる理由", "news_ref": 1, "interest": 7}]}, {}
+    class DB:
+        def q(self, *a): return []
+        def setting(self, k): return {"similarity_block": 0.8} if k == "quality" else {}
+    t = planner.plan_topic(DB(), L(), {"id": "g", "name": "グルメ"}, news=news, news_mode="theme")
+    assert t["title"] == "冬の駅弁が行列になる理由" and t["news"]["headline"] == "新しい駅弁が話題" and t["news"]["mode"] == "theme" and "news_ref" not in t
+    from factory import scriptgen
+    assert "【時事ネタ】" in scriptgen.news_note(t) and scriptgen.news_note({"title": "x"}) == ""
+
+
+def test_hook_required_in_tempo_check():
+    from factory import scriptgen
+    base = {"scenes": [{"narration": "富士山は実は動いている。"}]}
+    assert any("hook" in x for x in scriptgen.tempo_issues(base))
+    assert any("hookが長い" in x for x in scriptgen.tempo_issues({**base, "hook": "あ" * 25}))
+    assert not any("hook" in x for x in scriptgen.tempo_issues({**base, "hook": "富士山、実は動いてる"}))
+
+
+def test_lipsync_is_held_not_fluent():
+    from factory.character import lipsync
+    ev = []; t = 0.0
+    for i in range(60):
+        for sh, d in (("small", 0.05), (["open", "wide", "round", "small"][i % 4], 0.1)): ev.append({"t0": t, "t1": t + d, "shape": sh}); t += d
+    w = lipsync.weights(ev, 30, t); s = list(w.argmax(axis=1))
+    assert set(s) <= {0, 1, 2}                                                     # 閉/小/開の3形だけ
+    runs = []; r = 1
+    for a, b in zip(s, s[1:]):
+        if a == b: r += 1
+        else: runs.append(r); r = 1
+    assert min(runs) >= 3 and sum(a != b for a, b in zip(s, s[1:])) / t <= 7       # 0.1秒以上保持・1秒7回以下

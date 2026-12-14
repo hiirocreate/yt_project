@@ -105,7 +105,7 @@ def collage_thumb(thumbs: list[Path], title: str, style: dict, dest: Path, text:
 
 # ------------------------------------------------------------------ ジョブ
 def h_compile(ctx, job: dict) -> dict:
-    from .stages import genre_dir, set_project
+    from .stages import genre_dir, set_project, channel_genre_id
     from .publishing import ensure_publishing_job, assign_slots
     db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = db.get("genres", p["genre_id"]); style = {**(g.get("style") or {}), **((g.get("long_settings") or {}).get("style") or {})}
     srcs = [db.get("video_projects", s) for s in (p["source_ids"] or [])]; srcs = [s for s in srcs if s and s.get("final_drive_file_id")]
@@ -154,7 +154,7 @@ def h_compile(ctx, job: dict) -> dict:
             on conflict (project_id,platform) do update set title=excluded.title,caption=excluded.caption,description=excluded.description,hashtags=excluded.hashtags,credits=excluded.credits""",
          [pid, p["title"], p["title"], desc, tags, "\n".join(credits)])
     set_project(db, pid, final_drive_file_id=fu["id"], thumbnail_drive_file_id=tu["id"], duration_sec=round(dur, 2), status="ready", stage=None)
-    for ch in db.q("select * from channels where genre_id=%s and platform='youtube' and archived_at is null and status in ('connected','expiring')", [g["id"]]):   # 横長はYouTubeだけ
+    for ch in db.q("select * from channels where genre_id=%s and platform='youtube' and archived_at is null and status in ('connected','expiring')", [channel_genre_id(db, g["id"])]):   # 横長はYouTubeだけ
         ensure_publishing_job(db, pid, ch)
     assign_slots(ctx); shutil.rmtree(work, ignore_errors=True)
     return {"duration": round(dur, 1), "sources": len(srcs), "chapters": len(chapters)}

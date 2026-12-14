@@ -1,4 +1,4 @@
-"""口パク: VOICEVOXのモーラ(音素)タイミングを使用。取得できない場合は音声の音量(RMS)から簡易口パク。不自然な高速開閉は抑制し、補間で滑らかにする。"""
+"""口パク: VOICEVOXのモーラ(音素)タイミングを使用。取得できない場合は音声の音量(RMS)から簡易口パク。アニメ風に形を絞り、コマ打ちで動かす(なめらかすぎる口パクは不気味なため)。"""
 from __future__ import annotations
 import wave
 import numpy as np
@@ -33,17 +33,30 @@ def envelope(wav_path, fps: int = 30) -> np.ndarray:
     """フレームごとの音量(0-1)。口パクの同期検査にも使う。"""
     ev = amplitude_events(wav_path, 1 / fps); return np.array([{"closed": 0.0, "small": 0.35, "open": 1.0, "wide": 0.7, "round": 0.6}[e["shape"]] for e in ev])
 
-def weights(events: list[dict], fps: int, duration: float, min_hold: int = 2, attack: float = 0.6) -> np.ndarray:
-    """(フレーム数, 5形)の重み。①フレームごとの目標形 ②最短保持(2フレーム未満の開閉を抑制) ③指数平滑で補間。"""
+SIMPLE = {"closed": "closed", "small": "small", "open": "open", "wide": "open", "round": "small"}     # アニメ風に3形(閉/小/開)へまとめる
+
+def weights(events: list[dict], fps: int, duration: float, min_hold: int | None = None, attack: float = 0.9, rate: float = 10.0) -> np.ndarray:
+    """(フレーム数, 5形)の重み。口が流ちょうに動きすぎると気持ち悪いので、アニメの作画のように加減する:
+    ①形は 閉/小/開 の3つだけ ②1秒に約rate回だけ形を決め直す(コマ打ち) ③どの形も最短 min_hold フレーム保持 ④ほぼパッと切り替える(ぬるぬる補間しない)。
+    ⑤しゃべっている間は、開きっぱなし・閉じっぱなしが続かないよう、長い母音は 開→小 と軽く動かす。"""
     n = int(round(duration * fps)); target = ["closed"] * n; ev = sorted(events, key=lambda e: e["t0"]); k = 0
     for f in range(n):
         t = (f + 0.5) / fps
         while k < len(ev) and ev[k]["t1"] <= t: k += 1
-        if k < len(ev) and ev[k]["t0"] <= t: target[f] = ev[k]["shape"]
-    held = target[:]; cur, run = held[0], 1
+        if k < len(ev) and ev[k]["t0"] <= t: target[f] = SIMPLE.get(ev[k]["shape"], "small")
+    step = max(1, int(round(fps / max(rate, 1.0)))); hold = min_hold if min_hold is not None else max(2, int(round(fps * 0.11)))
+    q = target[:]
+    for f0 in range(0, n, step):                                  # コマ打ち: 区間内で一番多い形(同数なら開いている方)
+        seg = target[f0:f0 + step]; best = max(set(seg), key=lambda x: (seg.count(x), x != "closed"))
+        for f in range(f0, min(f0 + step, n)): q[f] = best
+    run_len = 0
+    for f in range(1, n):                                         # 長い母音: 開きっぱなしにせず小さく閉じる
+        run_len = run_len + 1 if q[f] == q[f - 1] and q[f] != "closed" else 0
+        if run_len and run_len % (step * 3) == 0 and q[f] == "open": q[f:f + step] = ["small"] * len(q[f:f + step])
+    held = q[:]; cur, run = held[0], 1
     for f in range(1, n):                                         # 短すぎる形の切替を無視
         if held[f] != cur:
-            if run < min_hold: held[f] = cur; run += 1; continue
+            if run < hold: held[f] = cur; run += 1; continue
             cur, run = held[f], 1
         else: run += 1
     W = np.zeros((n, len(SHAPES)), np.float32); prev = np.zeros(len(SHAPES), np.float32); prev[0] = 1

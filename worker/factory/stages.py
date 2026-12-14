@@ -90,6 +90,13 @@ def _has_col(db: Repo, table: str, col: str) -> bool:
     if k not in _COLS: _COLS[k] = bool(db.one("select 1 from information_schema.columns where table_name=%s and column_name=%s", [table, col]))
     return _COLS[k]
 
+def channel_genre_id(db: Repo, genre_id) -> str:
+    """投稿先チャンネルを持つジャンル。ジャンル設定で「他のジャンルのチャンネルを使う」にしていればそのジャンル(1段だけたどる)。"""
+    if genre_id and _has_col(db, "genres", "publish_genre_id"):
+        r = db.one("select publish_genre_id from genres where id=%s", [genre_id])
+        if r and r["publish_genre_id"]: return str(r["publish_genre_id"])
+    return str(genre_id)
+
 def cast_of(db: Repo, p: dict) -> list[dict]:
     """出演キャラ(2人以上なら掛け合い)。[{id,version_id,role,name,row}]"""
     out = []
@@ -107,7 +114,10 @@ def h_plan(ctx: Ctx, job: dict) -> dict:
         ls = lset(g); g = genre_view(g)
     if db.setting("automation").get("paused"): raise HoldForReview("自動処理が一時停止中です")
     budget.ensure_month(db); ctx.drive.ensure_space(300 * 1024 * 1024, cfg["min_free_gb"])    # 容量不足なら新規制作を停止
-    try: topic = planner.plan_topic(db, ctx.llm, g)
+    st0 = g.get("style") or {}; rng = random.Random(f"news:{job['id']}"); ratio = float(st0.get("news_ratio") or 0)
+    news_mode = "theme" if fmt == "short" and ratio > 0 and rng.random() < ratio else "weave" if st0.get("news_weave") else None     # 時事ネタ: テーマにする回 / いつもの題材に一言絡める
+    news = planner.recent_news(getattr(ctx, "grounded", None), g, ctx.now()) if news_mode else []
+    try: topic = planner.plan_topic(db, ctx.llm, g, news=news, news_mode=news_mode)
     except ValueError: raise HoldForReview("重複しない企画を生成できませんでした。ジャンル設定(テーマ)を見直してください", {"genre": g["name"]})
     target = (random.Random(str(job["id"])).randint(int(ls["min_sec"]), int(max(ls["max_sec"], ls["min_sec"]))) if fmt == "long"         # 通常動画: 8分以上
               else random.Random(str(job["id"])).randint(db.setting("video")["min_sec"], db.setting("video")["max_sec"]))
@@ -127,7 +137,11 @@ def h_plan(ctx: Ctx, job: dict) -> dict:
 # ---------------------------------------------------------------- script
 def h_script(ctx: Ctx, job: dict) -> dict:
     db = ctx.db; p = db.get("video_projects", job["project_id"]); g = genre_for(db, p); topic = p["topic"]
-    got = sources.gather(topic, ctx.grounded, ctx.wiki, getattr(ctx, "web", None)); structure = scriptgen.choose_structure(db, g["id"], random.Random(str(p["id"])))
+    got = sources.gather(topic, ctx.grounded, ctx.wiki, getattr(ctx, "web", None))
+    if (topic or {}).get("news"):                             # 時事ネタ: 確認したニュースを資料と出典に足す
+        nw = topic["news"]; got["material"] = f"【ニュース({nw.get('date')})】{nw.get('headline')}: {nw.get('summary')}\n\n" + (got.get("material") or "")
+        got["sources"] = [*got.get("sources", []), *[{"url": s["url"], "title": s.get("title", ""), "rank": sources.rank_of(s["url"])} for s in nw.get("sources") or [] if s.get("url") not in {x["url"] for x in got.get("sources", [])}]]
+    structure = scriptgen.choose_structure(db, g["id"], random.Random(str(p["id"])))
     chrow = db.get("characters", p["character_id"]) if p["character_id"] else None
     cast = cast_of(db, p); pl = job.get("payload") or {}; target = int(p["duration_target"]); feedback = (pl.get("feedback") or "").strip()
     prev = pl.get("prev_duration"); vcfg = db.setting("video")
@@ -300,7 +314,10 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
     if ttl and st_.get("title_intro", True) and st_.get("title_call", True):       # タイトルコール(メインキャラの声で。キャラがいなければナレーションの声)
         from .voice import prepend_title
         lead_v = (voice_for(next(iter(chars))) if thread and chars else voices.get(cast[0]["role"], vset) if dialogue and cast else vset)
-        try: res = prepend_title(ctx.voicevox, res, re.sub(r"[【】\[\]]", " ", ttl), {**lead_v, "speed": float(lead_v.get("speed", 1.0)) * 1.05}, dictionary)
+        hook = (_latest_script(db, pid).get("hook") or "").strip()
+        short_hook = not is_long(p) and 0 < len(hook) <= 22                     # ショート: 0秒目にフックの一言(1〜2秒)。長いタイトルを読むと冒頭の引きが弱くなる
+        call = hook if short_hook else re.sub(r"[【】\[\]]", " ", ttl)
+        try: res = prepend_title(ctx.voicevox, res, call, {**lead_v, "speed": float(lead_v.get("speed", 1.0)) * (1.12 if short_hook else 1.05)}, dictionary, **({"lead": 0.08, "gap": 0.12} if short_hook else {}))
         except Exception: pass
     # シーンごとの尺 = 所属する文(セリフ)の合計。先頭は導入の無音、最後は余韻を含める
     sents = res["sentences"]; k = 0; durs = []; t0 = 0.0
@@ -338,14 +355,22 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
 def _file(db: Repo, pid: str, kind: str) -> dict:
     return db.one("select * from generated_files where project_id=%s and kind=%s order by created_at desc limit 1", [pid, kind])
 
-def _bgm(ctx: Ctx, g: dict, mood: str, work: Path) -> Path:
+BGM_IDX = -1                                                  # asset_usages.scene_idx=-1 は「この動画のBGM」(分析でBGM別の伸びを見る)
+
+def _bgm(ctx: Ctx, g: dict, mood: str, work: Path, pid: str | None = None) -> Path:
+    path, aid = _bgm_pick(ctx, g, mood, work)
+    if pid and aid:
+        ctx.db.q("delete from asset_usages where project_id=%s and scene_idx=%s", [pid, BGM_IDX]); ctx.db.insert("asset_usages", {"asset_id": aid, "project_id": pid, "scene_idx": BGM_IDX})
+    return path
+
+def _bgm_pick(ctx: Ctx, g: dict, mood: str, work: Path) -> tuple[Path, str | None]:
     db = ctx.db; allb = _usable_assets(db, ["bgm"], g["slug"], ctx.now())
     lib = [a for a in allb if a.get("mood") == mood and a.get("source") != "generated"] or [a for a in allb if a.get("mood") in (None, mood)]
     if lib:                                                   # 同じBGMばかりにならないよう、候補からランダムに選ぶ
-        a = random.Random(f"{g['id']}:{work.name}").choice(lib); return ctx.drive.download(a["drive_file_id"], work / f"bgm{Path(a['name']).suffix or '.wav'}")
+        a = random.Random(f"{g['id']}:{work.name}").choice(lib); return ctx.drive.download(a["drive_file_id"], work / f"bgm{Path(a['name']).suffix or '.wav'}"), str(a["id"])
     f = bgmgen.generate_bgm(mood or "calm", 120, work / "bgm_gen.wav")      # 自作(権利クリア)。共通素材として1回だけ登録
-    register_asset(ctx, f, f"generated_bgm_{mood or 'calm'}.wav", "bgm", ctx.drive.ensure_path("01_CommonAssets/BGM"), "audio/wav", {"name": "自作(ffmpeg生成・CC0相当)", "commercial": True, "youtube": True, "tiktok": True}, source="generated", mood=mood or "calm", genres=[])
-    return f
+    a = register_asset(ctx, f, f"generated_bgm_{mood or 'calm'}.wav", "bgm", ctx.drive.ensure_path("01_CommonAssets/BGM"), "audio/wav", {"name": "自作(ffmpeg生成・CC0相当)", "commercial": True, "youtube": True, "tiktok": True}, source="generated", mood=mood or "calm", genres=[])
+    return f, (str(a["id"]) if a and a.get("id") else None)
 
 def _sfx(ctx: Ctx, work: Path) -> Path:
     db = ctx.db; lib = [a for a in _usable_assets(db, ["sfx"], "", ctx.now()) if any(w in (a["name"] or "").lower() for w in SFX_KEYWORDS["whoosh"])]
@@ -496,7 +521,7 @@ def _render(ctx: Ctx, job: dict) -> dict:
     else: overlay, char_info = (None, {}) if thread else _character_overlay(ctx, p, [dict(s) for s in scenes], durs, nar["meta"], work / "narration.wav", [work / f"card{s['idx']}.png" for s in scenes])
     smood = ((sc.get("scenes") or [{}])[0] or {}).get("bgm_mood")
     mood = smood if smood in ("calm", "upbeat", "tense", "cinematic") and (g.get("bgm") or {}).get("follow_script", True) else ((g.get("bgm") or {}).get("mood") or "calm")      # 台本の内容に合う雰囲気
-    bgm_path = _bgm(ctx, g, mood, work); sfx_path = _sfx(ctx, work)
+    bgm_path = _bgm(ctx, g, mood, work, pid); sfx_path = _sfx(ctx, work)
     tpl = g.get("template") if g.get("template") in ("calm", "punchy", "standard") else ("calm" if mood == "calm" else "punchy" if mood in ("upbeat", "tense") else "standard")       # ジャンルのテンプレート優先
     tr = ["fade"] * (len(clips) - 1) if thread else render.pick_transitions(len(clips), int(uuid.UUID(pid).int % 10_000), tpl)
     script_scenes = sc.get("scenes") or []

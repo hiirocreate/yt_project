@@ -2,7 +2,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 export type VideoRow = { id: string; title: string; genre: string; published: string; keywords: string[]; structure: string; views: number; likes: number; comments: number;
-  retention: number | null; subs: number; series: { day: string; views: number }[] };
+  retention: number | null; subs: number; series: { day: string; views: number }[]; bgm?: string; bgmMood?: string };
+const MOOD: Record<string, string> = { calm: "落ち着き", upbeat: "明るい", tense: "緊張感", cinematic: "壮大" };
 
 /* 色: カテゴリは固定順(検証済み・暗い背景用)。文字は系列色を使わず文字色で。 */
 const SERIES = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23"]; const OTHER = "#5b6680";
@@ -21,7 +22,7 @@ function daily(series: { day: string; views: number }[], from: string) {
 
 export function Analytics({ videos, genres, now }: { videos: VideoRow[]; genres: Record<string, string>; now: number }) {
   const [range, setRange] = useState<string>("28"); const [genre, setGenre] = useState(""); const [pie, setPie] = useState<"genre" | "structure">("genre");
-  const [kwSort, setKwSort] = useState<"avg" | "count" | "ret">("avg"); const [sel, setSel] = useState<string | null>(null); const [listSort, setListSort] = useState<"views" | "ret" | "new">("views");
+  const [kwSort, setKwSort] = useState<"avg" | "count" | "ret">("avg"); const [dim, setDim] = useState<"kw" | "mood" | "bgm">("kw"); const [sel, setSel] = useState<string | null>(null); const [listSort, setListSort] = useState<"views" | "ret" | "new">("views");
   const from = useMemo(() => range === "all" ? "0000" : new Date(now - (+range) * 864e5).toISOString().slice(0, 10), [range, now]);
   const vs = useMemo(() => videos.filter((v) => !genre || v.genre === genre), [videos, genre]);
   const per = useMemo(() => vs.map((v) => { const d = daily(v.series, from); return { ...v, gained: Object.values(d).reduce((a, b) => a + b, 0), d }; }), [vs, from]);
@@ -36,9 +37,10 @@ export function Analytics({ videos, genres, now }: { videos: VideoRow[]; genres:
     return rest > 0 ? [...top, ["その他", rest] as [string, number]] : top; }, [per, pie, genres]);
 
   const kws = useMemo(() => { const m: Record<string, { v: number; c: number; r: number[] }> = {};
-    for (const v of per) for (const k of v.keywords) { const x = (m[k] ??= { v: 0, c: 0, r: [] }); x.v += v.views; x.c += 1; if (v.retention != null) x.r.push(v.retention); }
+    const keys = (v: (typeof per)[number]) => dim === "kw" ? v.keywords : dim === "mood" ? (v.bgmMood ? [MOOD[v.bgmMood] ?? v.bgmMood] : []) : (v.bgm ? [v.bgm] : []);
+    for (const v of per) for (const k of keys(v)) { const x = (m[k] ??= { v: 0, c: 0, r: [] }); x.v += v.views; x.c += 1; if (v.retention != null) x.r.push(v.retention); }
     const rows = Object.entries(m).map(([k, x]) => ({ k, count: x.c, avg: x.v / x.c, ret: x.r.length ? x.r.reduce((a, b) => a + b, 0) / x.r.length : 0 }));
-    return rows.sort((a, b) => kwSort === "count" ? b.count - a.count : kwSort === "ret" ? b.ret - a.ret : b.avg - a.avg).slice(0, 10); }, [per, kwSort]);
+    return rows.sort((a, b) => kwSort === "count" ? b.count - a.count : kwSort === "ret" ? b.ret - a.ret : b.avg - a.avg).slice(0, 10); }, [per, kwSort, dim]);
 
   const hours = useMemo(() => { const m = Array.from({ length: 24 }, () => [] as number[]);
     for (const v of vs) { const h = (new Date(v.published).getUTCHours() + 9) % 24; const age = Math.max((now - +new Date(v.published)) / 864e5, 1); m[h].push(v.views / age); }
@@ -68,8 +70,8 @@ export function Analytics({ videos, genres, now }: { videos: VideoRow[]; genres:
       <Card title="投稿時刻ごとの伸び" note="公開からの1日あたり再生（平均）"><HourBars data={hours} /></Card>
     </div>
 
-    <Card title="キーワード別" right={<Seg v={kwSort} set={setKwSort} opts={[["avg", "平均再生"], ["ret", "視聴率"], ["count", "本数"]]} />}>
-      <div className="space-y-1.5">{kws.length === 0 && <p className="text-sm text-slate-400">キーワードがありません。</p>}
+    <Card title="要素別の伸び" right={<div className="flex flex-wrap gap-1.5 justify-end"><Seg v={dim} set={setDim} opts={[["kw", "キーワード"], ["mood", "BGMの雰囲気"], ["bgm", "BGM曲"]]} /><Seg v={kwSort} set={setKwSort} opts={[["avg", "平均再生"], ["ret", "視聴率"], ["count", "本数"]]} /></div>}>
+      <div className="space-y-1.5">{kws.length === 0 && <p className="text-sm text-slate-400">{dim === "kw" ? "キーワードがありません。" : "BGMの記録がある動画がまだありません（今後作る動画から記録します）。"}</p>}
         {kws.map((k) => { const val = kwSort === "count" ? k.count : kwSort === "ret" ? k.ret : k.avg; const mx = Math.max(...kws.map((x) => kwSort === "count" ? x.count : kwSort === "ret" ? x.ret : x.avg), 1);
           return <div key={k.k} className="grid grid-cols-[7rem_1fr_auto] items-center gap-2 text-sm" title={`${k.k}: 平均${n(Math.round(k.avg))}回・視聴率${k.ret.toFixed(0)}%・${k.count}本`}>
             <span className="truncate">{k.k}</span><span className="h-2.5 rounded-r-[4px] bg-[#1a2440]"><span className="block h-full rounded-r-[4px]" style={{ width: `${(val / mx) * 100}%`, background: SERIES[0] }} /></span>

@@ -8,7 +8,7 @@ from .context import Ctx
 from .crypto import decrypt_json, encrypt_json
 from .errors import AuthExpired, HoldForReview, PermanentError
 from .publish_tiktok import signed_pull_url
-from .stages import genre_dir, set_project, _latest_script, _file, genre_for, is_long
+from .stages import genre_dir, set_project, _latest_script, _file, genre_for, is_long, channel_genre_id
 
 def log(db, pj_id, event, **detail): db.insert("publishing_logs", {"publishing_job_id": pj_id, "event": event, "detail": detail})
 
@@ -43,7 +43,7 @@ def h_drive_upload(ctx: Ctx, job: dict) -> dict:
         db.insert("generated_files", {"project_id": pid, "kind": name.split(".")[0], "name": name, "drive_file_id": up["id"], "sha256": up["sha256"], "size_bytes": up["size"]})
     shutil.rmtree(work, ignore_errors=True)
     # 投稿先を決めて投稿待ちキューへ登録（媒体別）。実際の投稿は publish-scheduler が予約日時に行う（制作と投稿は別トリガー）
-    auto = db.setting("automation"); chans = db.q("select * from channels where genre_id=%s and archived_at is null and status in ('connected','expiring')", [g["id"]]); made = []
+    auto = db.setting("automation"); chans = db.q("select * from channels where genre_id=%s and archived_at is null and status in ('connected','expiring')", [channel_genre_id(db, g["id"])]); made = []
     if is_long(p): chans = [c for c in chans if c["platform"] == "youtube"]          # 横長の通常動画はYouTubeだけ
     targets = choose_targets(pid, {c["platform"] for c in chans}, float(auto.get("exclusive_ratio", 0.3)))
     for ch in chans:

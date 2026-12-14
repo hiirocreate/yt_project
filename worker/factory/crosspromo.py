@@ -6,8 +6,9 @@
 from __future__ import annotations
 
 def accounts(db, genre_id, platform: str) -> list[dict]:
-    from .stages import _has_col
+    from .stages import _has_col, channel_genre_id
     if not _has_col(db, "channels", "handle"): return []
+    genre_id = channel_genre_id(db, genre_id)                                  # 別ジャンルのチャンネルに投稿している場合はそちらの紹介先
     return db.q("""select display_name, handle, profile_url from channels where genre_id=%s and platform=%s and archived_at is null
                    and status in ('connected','expiring') order by created_at""", [genre_id, platform])
 

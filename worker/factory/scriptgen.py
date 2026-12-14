@@ -39,6 +39,14 @@ def choose_structure(db: Repo, genre_id: str, rnd: random.Random | None = None) 
     except Exception: pass
     return rnd.choice(pool)
 
+def news_note(topic: dict) -> str:
+    """時事ネタの指示(企画でニュースが選ばれた時だけ)。"""
+    nw = (topic or {}).get("news")
+    if not nw: return ""
+    base = f"ニュース「{nw.get('headline')}」({nw.get('date')}・要点: {nw.get('summary')})"
+    if nw.get("mode") == "theme": return f"\n【時事ネタ】この動画は{base}を題材にする。いつの話か分かるように「先日」「{nw.get('date')}に」などと示し、報道されている範囲を超えて断定しない。個人を揶揄しない。"
+    return f"\n【時事ネタ(一言だけ)】最近の{base}に、冒頭か締めで自然に一言だけ触れる(本題の邪魔をしない・こじつけない・報道の範囲を超えて断定しない)。"
+
 def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, material: str, sources: list[dict], revise: str = "", character: dict | None = None, cast: list[dict] | None = None, relation: dict | None = None) -> str:
     n = int(target_sec * CHARS_PER_SEC); k = min(max(round(n / 34), 6), 12)
     src = "\n".join(f"- [{s['rank']}] {s['title']} {s['url']}" for s in sources) or "（情報源なし）"
@@ -58,7 +66,7 @@ def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, mate
         if r.get("cast_call_ba"): char += f"BはAを「{r['cast_call_ba']}」と呼ぶ。"
     return f"""ショート動画の台本を日本語で作ってください。{char}目標尺{target_sec}秒、ナレーション合計およそ{n}文字(±12%)。
 ジャンル: {genre['name']} / 文体: {genre.get('tone') or '親しみやすく簡潔'} / 想定視聴者: {genre.get('audience','')}
-テーマ: {topic['title']} / 独自の切り口: {topic.get('angle','')}
+テーマ: {topic['title']} / 独自の切り口: {topic.get('angle','')}{news_note(topic)}
 構成: {structure} = {STRUCTURES[structure]}。冒頭0〜3秒は強いフック。最後は余韻のあるまとめ（収益化や再生数を保証する表現は禁止）。
 禁止: 資料の丸写し・他者の文章の転載・出典のない数値や引用の創作・断定できない内容の断定。不確かな点は「〜と言われています」「〜という説があります」と書く。
 【調査資料(これ以外の事実を足さない)】
@@ -70,6 +78,7 @@ def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, mate
 "visual":{{"type":"ai|stock|motion","query":"英語の検索語","prompt":"英語の映像プロンプト(単一の連続ショット/文字や会話なし)"}},"importance":0-1,"emphasis":["強調語"],"sfx":"none|reveal|question|shock|funny|tension|sad","fact_refs":["資料の根拠となる一文"]}}],
 "caption":"投稿用キャプション","hashtags":["#",""],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
 【テンポ(最重要)】{TEMPO}
+【冒頭フック(最重要)】hook は動画の0秒目、タイトル画面と同時にメインの声で読み上げる一言。15字以内・1.5秒で言い切れる長さ。問い/意外な事実/否定/数字/「〇〇な人は損してる」のような、続きを見ずにいられない言葉。タイトルの言い換えや挨拶は禁止。本編の最初の1文はhookの直後に続くので、hookと同じことを繰り返さない。
 【口調】{SPEECH[speech_of(genre)]}
 【AIっぽさを消す】抽象的なまとめ・教訓・「〜と言えるでしょう」「〜が重要です」「いかがでしたか」は書かない。身近な具体例・場面・意外な一点に絞って語る。全シーンが同じ長さ・同じ型の文にならないようにする。
 【タイトル】title は YouTube ショートで実際にクリックされる言い方: 32字以内、気になる言葉を前半に、結論は伏せる(疑問・意外性・数字・「実は」)。「徹底解説」「完全ガイド」「〜の秘密」「〜とは？」の決まり文句と【】の多用は避ける。誇張・嘘の釣りは禁止。
@@ -91,7 +100,7 @@ def build_thread_prompt(topic: dict, genre: dict, target_sec: int, material: str
                  + ("1人だけなので speaker は全部 A。" if len(cast) == 1 else ""))
         chara_json = ',"chara":[{"speaker":"A|B","text":"","emotion":"neutral|smile|surprise|confused|angry|sad|panic|smug|mock"}]'
     return f"""2ちゃんねる(5ちゃんねる)の「まとめ動画」風の台本を、日本語で創作してください。実在のスレッドの転載ではなく、この動画のためのオリジナルの架空スレッドです。
-テーマ: {topic['title']} / 切り口: {topic.get('angle','')} / ジャンル: {genre['name']} / 雰囲気: {genre.get('tone') or '軽快で笑える、ときどき鋭いツッコミ'}
+テーマ: {topic['title']} / 切り口: {topic.get('angle','')} / ジャンル: {genre['name']} / 雰囲気: {genre.get('tone') or '軽快で笑える、ときどき鋭いツッコミ'}{news_note(topic)}
 目標尺{target_sec}秒、全レスの本文合計およそ{n}文字(±12%)。{chara}
 構成: スレを3〜6個の「ビュー」(1画面に表示するレスのまとまり。各3〜5レス)に分ける。
 - 各ビューの最後のレスは、そのビューの話の落ち(ひとボケ・意外な一言・鋭いツッコミ)にする。
@@ -118,10 +127,11 @@ def build_thread_prompt(topic: dict, genre: dict, target_sec: int, material: str
 【情報源】
 {src}
 {('【修正指示】' + revise) if revise else ''}
-出力JSON: {{"title":"動画タイトル","title_emphasis":"タイトルの中で一番目立たせたい語(タイトルに含まれる文字列そのまま・2〜8字)","thread_title":"スレタイ(イッチが立てた題名。掲示板らしく)","thread_date":"","hook":"冒頭の一言",
+出力JSON: {{"title":"動画タイトル","title_emphasis":"タイトルの中で一番目立たせたい語(タイトルに含まれる文字列そのまま・2〜8字)","thread_title":"スレタイ(イッチが立てた題名。掲示板らしく)","thread_date":"","hook":"0秒目に読み上げる15字以内の一言(なんJ口調でよい)",
 "views":[{{"posts":[{{"no":1,"poster":"イッチ|A|B|C|D|E|F","text":"本文","style":"normal|big|red|blue","reply_to":[],"ochi":"none|small|big","kind":"normal|aizuchi"}}]{chara_json}}}],
 "caption":"投稿用キャプション","hashtags":["#"],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
 【テンポ(最重要)】{TEMPO_THREAD}
+【冒頭フック(最重要)】hook は動画の0秒目、タイトル画面と同時にメインの声で読み上げる一言。15字以内・1.5秒で言い切れる長さ。問い/意外な事実/否定/数字/「〇〇な人は損してる」のような、続きを見ずにいられない言葉。タイトルの言い換えや挨拶は禁止。本編の最初の1文はhookの直後に続くので、hookと同じことを繰り返さない。
 style: 落ちのレスや驚きのレスは big / red / blue で目立たせる。それ以外は normal。posterは同じ人なら同じ記号。"""
 
 _LABEL = re.compile(r"[【\[（(＜<]\s*(?:小|中|大|ミニ|最終|真の)?\s*オチ\s*[】\]）)＞>]\s*[:：]?\s*|^\s*(?:小|中|大|ミニ|最終|真の)\s*オチ\s*[:：]\s*|^\s*オチ\s*[:：]\s*|[【\[（(](?:ボケ|ツッコミ|フリ|振り|伏線|回収|起|承|転|結)[】\]）)]\s*")
@@ -222,6 +232,9 @@ def tempo_issues(s: dict, speech: str = "desu") -> list[str]:
             if run >= 3: out.append("「です・ます」の語尾が3文以上続いている(体言止め・問いかけを混ぜる)"); break
     norm = [re.sub(r"[、。！？!?\s]", "", y) for y in sents]
     if len(set(norm)) < len(norm): out.append("同じ文を繰り返している")
+    hk = (s.get("hook") or "").strip()
+    if not hk: out.append("hook(0秒目に読み上げる15字以内の一言)が無い")
+    elif len(hk) > 20: out.append(f"hookが長い({len(hk)}字。1.5秒で言い切れる15字以内に)")
     return out
 
 def normalize_dialogue(s: dict, roles: list[str]) -> list[str]:
