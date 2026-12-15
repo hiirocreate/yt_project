@@ -67,10 +67,10 @@ class GroqText:
     def complete(self, prompt: str, system: str = "", json_mode: bool = False, grounded: bool = False, temperature: float = 0.8) -> dict:
         if grounded: raise PermanentError("groq has no grounding")
         msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
-        shrinks = 0
+        shrinks = 0; json_off = False
         while True:
             body = {"model": self.model, "messages": msgs, "temperature": temperature}
-            if json_mode: body["response_format"] = {"type": "json_object"}
+            if json_mode and not json_off: body["response_format"] = {"type": "json_object"}
             try:
                 r = self.http.json("POST", "https://api.groq.com/openai/v1/chat/completions", headers={"Authorization": f"Bearer {self.key}"}, json=body, service="groq"); break
             except FactoryError as e:
@@ -79,6 +79,9 @@ class GroqText:
                 if ("413" in msg or "too large" in msg.lower()) and m and shrinks < 3:        # 無料枠のTPM超過: 資料を削って再送
                     lim, req = int(m.group(1)), int(m.group(2)); text = msgs[-1]["content"]
                     msgs[-1]["content"] = shrink_prompt(text, int(len(text) * (1 - lim * 0.85 / req)) + 200); shrinks += 1; continue
+                if "json_validate_failed" in msg:                                  # JSONモードの検証に落ちた(空の出力など): JSONモードを外して送り直し、だめなら次のモデル
+                    if not json_off: json_off = True; continue
+                    if self.model != self.models[-1]: self.model = self.models[self.models.index(self.model) + 1]; self.name = f"groq:{self.model}"; json_off = False; continue
                 if ("model_not_found" in msg or "decommissioned" in msg or "404" in msg) and self.model != self.models[-1]:
                     self.model = self.models[self.models.index(self.model) + 1]; self.name = f"groq:{self.model}"; continue
                 raise

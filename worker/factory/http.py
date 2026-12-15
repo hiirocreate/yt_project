@@ -21,6 +21,8 @@ class Http:
             if r.status_code in ok: return r
             if r.status_code in (401, 403) and service in ("drive", "youtube", "tiktok") and "quota" not in r.text.lower() and "rate" not in r.text.lower():
                 raise AuthExpired(service)
+            if r.status_code == 429 and any(w in r.text.lower() for w in ("exceeded your current quota", "resource_exhausted", "per day", "daily")):
+                raise RateLimited(f"{service} quota exhausted: {redact(r.text[:240])}")       # 1日の無料枠切れ: 待っても戻らないので、すぐ次のAIへ
             if r.status_code == 429 or r.status_code >= 500:
                 last = f"{r.status_code}: {redact(r.text[:240])}"; self.sleep(min(2 ** i * 2, 30)); continue
             raise PermanentError(f"{service} {r.status_code}: {redact(r.text[:300])}")

@@ -249,3 +249,25 @@ def test_shrink_prompt_keeps_instructions_and_dialogue_salvage():
     q = "前置き\n\n" + "指示" * 800 + "\n出力JSON: {}"; assert shrink_prompt(q, 500) == q                    # 指示しか無ければ削らない
     s = {"scenes": [{"narration": "富士山は動いてる。えっ本当？"}, {"lines": [{"speaker": "B", "text": "うそ"}]}]}
     assert normalize_dialogue(s, ["A", "B"]) == [] and [l["speaker"] for l in s["scenes"][0]["lines"]] == ["A", "B"]   # lines忘れはナレーションから救う
+
+
+def test_groq_json_validate_failed_retries_without_json_mode_and_quota_skips_fast():
+    from factory.llm import GroqText
+    from factory.errors import FactoryError, RateLimited
+    from factory.http import Http
+    class H:
+        seen = []
+        def json(self, m, u, **kw):
+            b = kw["json"]; H.seen.append((b["model"], "response_format" in b))
+            if b["model"] == "openai/gpt-oss-120b": raise FactoryError('groq 400: {"error":{"code":"json_validate_failed","failed_generation":""}}')
+            return {"choices": [{"message": {"content": '{"ok":1}'}}], "usage": {}}
+    r = GroqText("k", "openai/gpt-oss-120b", H()).complete("x", json_mode=True)
+    assert H.seen == [("openai/gpt-oss-120b", True), ("openai/gpt-oss-120b", False), ("openai/gpt-oss-20b", True)] and r["text"] == '{"ok":1}'
+    class R:
+        status_code = 429; text = '{"error":{"code":429,"message":"You exceeded your current quota, please check your plan"}}'
+    class S:
+        n = 0
+        def request(self, *a, **k): S.n += 1; return R()
+    slept = []
+    with pytest.raises(RateLimited, match="quota exhausted"): Http(S(), sleep=slept.append).request("POST", "u", service="gemini")
+    assert S.n == 1 and slept == []                                               # 1日の枠切れは待たずに次のAIへ
