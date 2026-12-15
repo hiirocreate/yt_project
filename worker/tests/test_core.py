@@ -280,6 +280,6 @@ def test_tiktok_status_notes_explain_where_and_why():
         def json(self, m, u, **kw):
             if "oauth" in u: return {"access_token": "a"}
             return {"data": {"status": self.st, "fail_reason": self.fr}}
-    s = TikTok("k", "s", "r", H("SEND_TO_USER_INBOX")).status("p"); assert s["state"] == "tiktok_confirm_wait" and "受信箱" in s["note"] and "非公開" in s["note"]
+    s = TikTok("k", "s", "r", H("SEND_TO_USER_INBOX")).status("p"); assert s["state"] == "tiktok_confirm_wait" and "受信箱" in s["note"] and "Target users" in s["note"]
     f = TikTok("k", "s", "r", H("FAILED", "frame_rate_check_failed")).status("p"); assert f["state"] == "failed" and "フレームレート" in f["note"]
     u = TikTok("k", "s", "r", H("WEIRD_NEW")).status("p"); assert u["state"] == "tiktok_transferring" and "WEIRD_NEW" in u["note"]

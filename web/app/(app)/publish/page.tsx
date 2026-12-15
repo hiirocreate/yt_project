@@ -17,7 +17,7 @@ export default async function Publish() {
   const yt = rows.filter((r) => r.platform === "youtube"); const other = rows.filter((r) => r.platform === "tiktok" && !tt.includes(r));
   return <div><h1 className="text-xl font-bold mb-1">投稿待ち</h1><p className="text-xs text-slate-400 mb-4">制作とは別に、予約日時になると自動で投稿します（毎時チェック）。YouTubeとTikTokは別々に管理され、片方だけの限定動画もあります。</p><AutoRefresh on={rows.some((r) => isPublishing(r.status))} />
     <Section title="TikTok：投稿の確定待ち（最優先）">
-      <p className="text-xs text-slate-400 mb-2">動画はクラウドからTikTokへ転送済みです。TikTokアプリの「受信箱」→ 通知の「編集を続ける」から開いて投稿してください（届くまで数分かかることがあります）。端末への保存は不要です。未審査アプリの間は、TikTokアカウントを非公開にしておく必要があります。</p>
+      <p className="text-xs text-slate-400 mb-2">動画はクラウドからTikTokへ転送済みです。TikTokアプリの「受信箱」→ 通知の「編集を続ける」から開いて投稿してください（届くまで数分かかることがあります）。端末への保存は不要です。公開範囲はアプリで投稿する時に自分で選べます。</p>
       <div className="space-y-2">{tt.map((r) => <div key={r.id} className="card p-3 space-y-2"><div className="flex justify-between gap-2"><span className="font-medium truncate">{r.video_projects?.title}</span><Badge s={r.status} label={PUB_STATUS[r.status]} /></div>
         <div className="text-xs text-slate-400">{r.channels?.display_name} ・ 予定 {fmtDate(r.scheduled_at)}{r.video_projects?.contains_ai ? " ・ AI生成表示あり" : ""}{!r.channels?.api_audited ? " ・ 未審査アプリのため受信箱への転送のみ" : ""}</div><PublishBar status={r.status} progress={r.progress} />
         {r.error && <p className="text-xs text-amber-300">{r.error}</p>}

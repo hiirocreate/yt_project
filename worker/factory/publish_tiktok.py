@@ -16,7 +16,7 @@ STATUS_MAP = {"PROCESSING_UPLOAD": "tiktok_transferring", "PROCESSING_DOWNLOAD":
 NOTE = {"PROCESSING_UPLOAD": "TikTokが動画を受け取っている途中です(数分かかることがあります)",
         "PROCESSING_DOWNLOAD": "TikTokが動画を取りに来ている途中です",
         "SEND_TO_USER_INBOX": "TikTokアプリに通知を送りました。アプリの受信箱(通知)の「編集を続ける」から開いて投稿してください。"
-                              "届かない時: 連携したアカウントでログインしているか・アプリを最新にしているか・(未審査アプリでは)アカウントを非公開にしているか確認してください"}
+                              "届かない時: 連携したアカウントでログインしているか・アプリを最新にしているか・(Sandboxの間は)Target usersに入っているか確認してください"}
 FAIL = {"auth_removed": "TikTokの連携が解除されています。設定から接続し直してください", "duration_check_failed": "動画の長さがこのアカウントの上限を超えています",
         "file_format_check_failed": "動画の形式が受け付けられませんでした", "frame_rate_check_failed": "フレームレートが範囲外です(23〜60fps)",
         "picture_size_check_failed": "画面サイズが範囲外です", "publish_cancelled": "TikTokアプリで投稿がキャンセルされました", "internal": "TikTok側の一時的なエラー",
