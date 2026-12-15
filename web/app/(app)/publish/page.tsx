@@ -5,9 +5,8 @@ import { fmtDate, PUB_STATUS } from "@/lib/labels";
 import { AutoRefresh } from "@/components/Progress";
 import { isPublishing, PublishBar } from "@/components/PublishBar";
 
-// AndroidのTikTokアプリを開くintent(国際版/日本版)。動画はAPIで既にTikTokへ転送済みなので、端末への保存は不要。
-const TT_INTENT = "intent://#Intent;package=com.zhiliaoapp.musically;end";
-const TT_INTENT_JP = "intent://#Intent;package=com.ss.android.ugc.trill;end";
+// TikTokを開く: https のリンクならiPhone/Androidはアプリが開き(入っていれば)、PCはブラウザで開く。動画はAPIで既にTikTokへ転送済みなので、端末への保存は不要。
+const TT_OPEN = "https://www.tiktok.com/";
 
 export default async function Publish() {
   const sb = await supabaseServer();
@@ -21,7 +20,7 @@ export default async function Publish() {
       <div className="space-y-2">{tt.map((r) => <div key={r.id} className="card p-3 space-y-2"><div className="flex justify-between gap-2"><span className="font-medium truncate">{r.video_projects?.title}</span><Badge s={r.status} label={PUB_STATUS[r.status]} /></div>
         <div className="text-xs text-slate-400">{r.channels?.display_name} ・ 予定 {fmtDate(r.scheduled_at)}{r.video_projects?.contains_ai ? " ・ AI生成表示あり" : ""}{!r.channels?.api_audited ? " ・ 未審査アプリのため受信箱への転送のみ" : ""}</div><PublishBar status={r.status} progress={r.progress} />
         {r.error && <p className="text-xs text-amber-300">{r.error}</p>}
-        <div className="flex flex-wrap gap-2"><a className="btn btn-acc" href={TT_INTENT}>TikTokアプリを開く</a><a className="btn text-xs" href={TT_INTENT_JP}>日本版</a><ActionButton url="/api/publish/check" body={{ id: r.id }} label="投稿した → 状態を確認" /></div></div>)}
+        <div className="flex flex-wrap gap-2"><a className="btn btn-acc" href={TT_OPEN} target="_blank" rel="noreferrer">TikTokを開く</a><ActionButton url="/api/publish/check" body={{ id: r.id }} label="投稿した → 状態を確認" done="確認を始めました。1〜3分後にこの画面に反映されます" /></div></div>)}
         {tt.length === 0 && <p className="text-sm text-slate-400">確定待ちのTikTok動画はありません。</p>}</div></Section>
     <Section title="YouTube"><div className="space-y-2">{yt.map((r) => <div key={r.id} className="card p-3 flex flex-wrap items-center justify-between gap-2"><div className="min-w-0 flex-1"><div className="truncate font-medium">{r.video_projects?.title}</div><div className="text-xs text-slate-400">{r.channels?.display_name} ・ 予定 {fmtDate(r.scheduled_at)}{r.error ? ` ・ ${r.error}` : ""}</div><PublishBar status={r.status} progress={r.progress} /></div>
       <div className="flex items-center gap-2"><Badge s={r.status} label={PUB_STATUS[r.status]} />{["needs_human", "failed", "retry", "queued", "unposted"].includes(r.status) && <ActionButton url="/api/publish/approve" body={{ id: r.id, now: true }} label="▶ 今すぐ投稿" done="投稿を開始しました（数分かかります）" confirm={`「${r.video_projects?.title ?? "この動画"}」を今すぐYouTubeに投稿します。よろしいですか？${!r.channels?.api_audited ? "\n（API監査前のため非公開で投稿されます）" : ""}`} acc />}</div></div>)}{yt.length === 0 && <p className="text-sm text-slate-400">YouTubeの投稿待ちはありません。</p>}</div></Section>
