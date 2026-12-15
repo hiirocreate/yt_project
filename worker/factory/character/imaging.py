@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import deque
 from pathlib import Path
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 MIN_SIDE, MAX_SIDE, MAX_BYTES = 640, 8192, 40 * 1024 * 1024
 OK_FORMATS = {"PNG", "WEBP", "JPEG"}
@@ -47,6 +47,33 @@ def _ringed_by_line(ys, xs, lum: np.ndarray, s: int) -> bool:
     sec = ((np.arctan2(ry - cy, rx - cx) + np.pi) / (2 * np.pi) * 16).astype(int) % 16
     return len(set(sec.tolist())) >= 13
 
+def _hull(pts):
+    pts = sorted(set(pts))
+    if len(pts) < 3: return pts
+    def half(seq):
+        h = []
+        for p in seq:
+            while len(h) >= 2 and (h[-1][0] - h[-2][0]) * (p[1] - h[-2][1]) - (h[-1][1] - h[-2][1]) * (p[0] - h[-2][0]) <= 0: h.pop()
+            h.append(p)
+        return h
+    lo, up = half(pts), half(pts[::-1]); return lo[:-1] + up[:-1]
+
+def _has_inner_object(ys, xs, lum: np.ndarray | None, s: int) -> bool:
+    """白い領域の中や、くぼみの中に黒いかたまり(黒目など)がある=キャラの一部(お面の目・白目など)。背景のすき間は髪に囲まれているだけで、中に黒い塊は無い。"""
+    if lum is None: return False
+    y0, x0 = min(ys), min(xs); hh, ww = max(ys) - y0 + 1, max(xs) - x0 + 1
+    hull = Image.new("L", (ww, hh), 0); pts = [(x - x0, y - y0) for y, x in zip(ys, xs)]
+    hp = _hull(pts)
+    if len(hp) >= 3: ImageDraw.Draw(hull).polygon(hp, fill=255, outline=255)
+    hm = np.asarray(hull) > 0; m = np.zeros((hh, ww), bool)
+    for x, y in pts: m[y, x] = True
+    H, W = lum.shape; blk = lum[y0 * s:(y0 + hh) * s, x0 * s:(x0 + ww) * s]
+    bh, bw = blk.shape[0] // s, blk.shape[1] // s
+    if not bh or not bw: return False
+    mean = blk[:bh * s, :bw * s].reshape(bh, s, bw, s).mean(axis=(1, 3)); notch = (hm & ~m)[:bh, :bw]
+    dark = int((notch & (mean < 70)).sum())
+    return dark >= max(3, len(ys) * 0.025)
+
 def _pocket_cells(cand: np.ndarray, outside: np.ndarray, s: int, h: int, w: int, lum: np.ndarray | None = None) -> tuple[np.ndarray, int]:
     """囲まれた背景(縮小グリッド上の候補)を選ぶ: ある程度の広さがあり(小さな白=ハイライトは残す)、大きすぎず(白い服の全面は残す)、
     外側の背景の近くにあるもの(髪の毛の束のすき間は輪郭の近く。白目のように顔の奥にある白は残す)。"""
@@ -61,7 +88,7 @@ def _pocket_cells(cand: np.ndarray, outside: np.ndarray, s: int, h: int, w: int,
             for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
                 if 0 <= ny < sh and 0 <= nx < sw and cand[ny, nx] and not lab[ny, nx]: lab[ny, nx] = True; dq.append((ny, nx)); comp.append((ny, nx))
         area = len(comp) * s * s; ys, xs = zip(*comp)
-        if h * w * 0.0003 <= area <= h * w * 0.03 and near[list(ys), list(xs)].any() and (lum is None or _ringed_by_line(ys, xs, lum, s)):
+        if h * w * 0.0003 <= area <= h * w * 0.03 and near[list(ys), list(xs)].any() and not _has_inner_object(ys, xs, lum, s) and (lum is None or _ringed_by_line(ys, xs, lum, s)):
             out[list(ys), list(xs)] = True; n += 1
     return out, n
 

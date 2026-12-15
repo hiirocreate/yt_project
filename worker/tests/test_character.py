@@ -228,3 +228,15 @@ def test_existing_alpha_png_clears_white_gaps_in_hair():
     d.ellipse([700, 300, 730, 370], fill=(255, 255, 255, 255))                                     # 茶髪の白いハイライト(線なし)は残す
     out, rep = imaging.matte(im); a = np.asarray(out.getchannel("A"))
     assert rep["method"] == "existing_alpha" and rep["enclosed_bg"] == 1 and a[380, 285] == 0 and a[425, 500] == 255 and a[200, 500] == 255 and a[335, 715] == 255
+
+
+def test_white_eyes_with_pupils_are_not_background():
+    """お面・ぬいぐるみの白い目(中に黒目)は、輪郭の近くにあっても背景のすき間として抜かない。"""
+    from PIL import ImageDraw
+    im = Image.new("RGBA", (1000, 1000), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.ellipse([200, 200, 800, 900], fill=(240, 200, 80, 255), outline=(40, 30, 30, 255), width=4)     # 頭(透過PNG)
+    d.ellipse([300, 210, 420, 330], fill=(255, 255, 255, 255), outline=(30, 30, 30, 255), width=4)     # 白い目(輪郭の近く)
+    d.ellipse([318, 240, 352, 274], fill=(20, 20, 20, 255))                                             # 黒目(白目の端に寄っている)
+    d.ellipse([235, 450, 335, 610], fill=(255, 255, 255, 255), outline=(40, 30, 30, 255), width=3)     # 本物のすき間(白く塗られた背景)
+    out, rep = imaging.matte(im); a = np.asarray(out.getchannel("A"))
+    assert a[290, 380] == 255 and a[530, 285] == 0 and rep["enclosed_bg"] == 1
