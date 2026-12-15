@@ -356,3 +356,16 @@ def test_cross_promo_between_youtube_and_tiktok(ctx):
     db.set_setting("growth", {**db.setting("growth"), "cross_promo": False})
     from factory import crosspromo
     assert crosspromo.youtube_block(db, db.where("genres", slug="genre-a")[0]["id"]) == ""        # 設定で止められる
+
+
+def test_publish_waits_while_video_is_being_remade(ctx):
+    """投稿待ちの動画を作り直している間は、古い動画を投稿しない。完成したら新しい動画で予約し直す。"""
+    db = ctx.db; ctx.drive.init_tree([]); stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9))))
+    for _ in range(12):
+        db.q("update video_jobs set run_after=now() where status in ('PENDING','RETRYING')")
+        if runner.run(ctx, ALL, max_jobs=30) == {"ok": 0, "failed": 0, "hold": 0}: break
+    p = db.where("video_projects")[0]; assert p["status"] == "ready"
+    db.q("update video_projects set status='render' where id=%s", [p["id"]]); db.q("update publishing_jobs set scheduled_at=now()")
+    assert publishing.publish_due(ctx)["queued"] == []                                  # 作り直し中は投稿しない
+    db.q("update video_projects set status='ready' where id=%s", [p["id"]])
+    assert len(publishing.publish_due(ctx)["queued"]) == 2                              # 完成したら投稿される

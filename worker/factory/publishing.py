@@ -96,7 +96,8 @@ def assign_slots(ctx: Ctx) -> int:
 def publish_due(ctx: Ctx) -> dict:
     """予約日時が近づいた未投稿の投稿を実行キューに入れる（YouTube/TikTokは独立。片方が投稿済みでももう片方は投稿できる）。"""
     db = ctx.db; assign_slots(ctx); queued = []
-    rows = db.q("select * from publishing_jobs where status in ('queued','retry') and scheduled_at is not null and scheduled_at <= %s order by scheduled_at", [ctx.now() + DUE_WINDOW])
+    rows = db.q("""select j.* from publishing_jobs j join video_projects p on p.id = j.project_id where j.status in ('queued','retry') and j.scheduled_at is not null and j.scheduled_at <= %s
+                   and p.status in ('ready','published') order by j.scheduled_at""", [ctx.now() + DUE_WINDOW])          # 作り直し中(制作中)の動画は投稿しない
     for pj in rows:
         if db.one("select 1 from video_jobs where payload->>'publishing_job_id'=%s and status in ('PENDING','RUNNING','RETRYING') limit 1", [str(pj["id"])]): continue
         kind = "publish_youtube" if pj["platform"] == "youtube" else "tiktok_upload"

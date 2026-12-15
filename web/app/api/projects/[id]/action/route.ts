@@ -58,6 +58,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const uniq = [...new Map(fails.map((f) => [f.name, f])).values()];
   const feedback = [full?.hold_reason, ...uniq.map((f) => `${f.name}: ${f.detail ?? ""}`)].filter(Boolean).join(" / ").slice(0, 800);
   await a.sb.from("video_projects").update({ version: ver, status: kind === "script" ? "scripting" : "render", stage: kind === "script" ? "scripting" : "render", hold_reason: null, hold_detail: null }).eq("id", id);
+  // 作り直しの間は古い動画を投稿しない: 未投稿の予約を止め(完成したら新しい動画で予約し直す)、待機中の投稿処理も取り消す
+  await a.sb.from("publishing_jobs").update({ status: "unposted", scheduled_at: null, tiktok_publish_id: null, error: "作り直し中です。完成したら新しい動画で改めて予約します" }).eq("project_id", id).neq("status", "published");
+  await a.sb.from("video_jobs").update({ status: "CANCELLED" }).eq("project_id", id).in("kind", ["publish_youtube", "tiktok_upload", "tiktok_status"]).in("status", ["PENDING", "RETRYING"]);
   await a.sb.from("video_jobs").insert({ kind, project_id: id, payload: { manual: b.data.action, feedback, failed: uniq.map((f) => f.name), prev_duration: full?.duration_sec ?? null }, idempotency_key: `${kind}:${id}:v${ver}:m${tag}` });
   await dispatch(kind === "script" ? "script-generation.yml" : "video-rendering.yml"); return Response.json({ ok: true });
 }
