@@ -13,6 +13,17 @@ BASE = "https://open.tiktokapis.com/v2"
 MAX_SINGLE = 64 * 1024 * 1024
 STATUS_MAP = {"PROCESSING_UPLOAD": "tiktok_transferring", "PROCESSING_DOWNLOAD": "tiktok_transferring", "SEND_TO_USER_INBOX": "tiktok_confirm_wait", "PUBLISH_COMPLETE": "published", "FAILED": "failed"}
 
+NOTE = {"PROCESSING_UPLOAD": "TikTokが動画を受け取っている途中です(数分かかることがあります)",
+        "PROCESSING_DOWNLOAD": "TikTokが動画を取りに来ている途中です",
+        "SEND_TO_USER_INBOX": "TikTokアプリに通知を送りました。アプリの受信箱(通知)の「編集を続ける」から開いて投稿してください。"
+                              "届かない時: 連携したアカウントでログインしているか・アプリを最新にしているか・(未審査アプリでは)アカウントを非公開にしているか確認してください"}
+FAIL = {"auth_removed": "TikTokの連携が解除されています。設定から接続し直してください", "duration_check_failed": "動画の長さがこのアカウントの上限を超えています",
+        "file_format_check_failed": "動画の形式が受け付けられませんでした", "frame_rate_check_failed": "フレームレートが範囲外です(23〜60fps)",
+        "picture_size_check_failed": "画面サイズが範囲外です", "publish_cancelled": "TikTokアプリで投稿がキャンセルされました", "internal": "TikTok側の一時的なエラー",
+        "spam_risk": "TikTokにスパムの疑いと判定されました", "spam_risk_too_many_posts": "1日の投稿数が多すぎます(アプリから投稿してください)",
+        "spam_risk_user_banned_from_posting": "このアカウントは現在APIからの投稿が制限されています", "video_pull_failed": "TikTokが動画を取得できませんでした",
+        "spam_risk_too_many_pending_share": "未投稿の下書きが5本たまっています。TikTokアプリで投稿するか破棄してください"}
+
 def signed_pull_url(base_url: str, secret: str, file_id: str, ttl: int = 3600, now: float | None = None) -> str:
     """PULL_FROM_URL用の期限付き署名URL。Driveの共有URLを直接渡さない（自社ドメイン経由でストリーム）。"""
     exp = int((now or time.time()) + ttl); sig = hmac.new(secret.encode(), f"{file_id}.{exp}".encode(), hashlib.sha256).hexdigest()
@@ -65,4 +76,6 @@ class TikTok:
     def status(self, publish_id: str) -> dict:
         d = self.http.json("POST", f"{BASE}/post/publish/status/fetch/", headers=self._h(), json={"publish_id": publish_id}, service="tiktok")["data"]
         ids = d.get("publicaly_available_post_id") or d.get("publicly_available_post_id") or []   # 公式ドキュメント上のスペル(publicaly)に対応
-        return {"state": STATUS_MAP.get(d.get("status"), "tiktok_transferring"), "raw": d.get("status"), "post_id": str(ids[0]) if ids else None, "fail_reason": d.get("fail_reason")}
+        fr = d.get("fail_reason")
+        return {"state": STATUS_MAP.get(d.get("status"), "tiktok_transferring"), "raw": d.get("status"), "post_id": str(ids[0]) if ids else None, "fail_reason": fr,
+                "note": (FAIL.get(fr, fr) if d.get("status") == "FAILED" else NOTE.get(d.get("status"), f"TikTokの状態: {d.get('status')}")), "bytes": d.get("uploaded_bytes")}

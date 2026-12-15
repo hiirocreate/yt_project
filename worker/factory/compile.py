@@ -122,7 +122,7 @@ def h_compile(ctx, job: dict) -> dict:
                 try: thumbs.append(ctx.drive.download(s["thumbnail_drive_file_id"], work / f"th_{i}.jpg"))
                 except Exception: pass
         bgimg = Image.open(ill) if ill else (Image.open(collage_thumb(thumbs, "", style, work / "collage.jpg", text=False)) if thumbs else None)
-        op = work / "title.png"; TS.compose((cards.W, cards.H), p["title"], mood, bg=bgimg, char=chimg, palette=style.get("bg"), seed=pid).save(op)
+        op = work / "title.png"; TS.compose((cards.W, cards.H), p["title"], mood, bg=bgimg, char=chimg, palette=style.get("bg"), seed=pid, art=bool(ill)).save(op)
         parts.append(still(op, 3.0, work / "p_000.mp4")); chapters.append((0.0, "オープニング")); t = 3.0
         for i, s in enumerate(srcs, 1):
             src = ctx.drive.download(s["final_drive_file_id"], work / f"src_{i}.mp4")
@@ -134,7 +134,7 @@ def h_compile(ctx, job: dict) -> dict:
         parts.append(still(cards.endcard(), cards.ENDCARD_SEC, work / "p_end.mp4"))     # 高評価・チャンネル登録は最後に1回だけ
         out = concat(parts, work / f"{pid}_v{p['version']}.mp4")
     dur = _dur(out)
-    thumb = work / "thumbnail.jpg"; TS.compose((1280, 720), p["title"], mood, bg=bgimg, char=chimg, seed=pid).save(thumb, quality=90)       # 総集編専用サムネ
+    thumb = work / "thumbnail.jpg"; TS.compose_checked((1280, 720), p["title"], mood, chars=chimg, bg=bgimg, seed=pid, art=bool(ill))[0].save(thumb, quality=90)       # 総集編専用サムネ
     folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid)
     fu = ctx.drive.upload(out, folders["Final"], out.name, "video/mp4"); tu = ctx.drive.upload(thumb, folders["Final"], "thumbnail.jpg", "image/jpeg")
     db.insert("generated_files", {"project_id": pid, "kind": "final", "name": out.name, "drive_file_id": fu["id"], "sha256": fu["sha256"], "size_bytes": fu["size"], "version": p["version"], "meta": {"duration": dur, "chapters": chapters}})

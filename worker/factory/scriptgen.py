@@ -76,7 +76,7 @@ def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, mate
 {('【修正指示】' + revise) if revise else ''}
 出力JSON: {{"title":"","title_emphasis":"タイトルの中で一番目立たせたい語(タイトルに含まれる文字列そのまま・2〜8字)","hook":"","scenes":[{{"narration":"1〜2文","on_screen":{{"headline":"12字以内","sub":"","number":"","unit":"","bullets":[],"label":""}},
 "visual":{{"type":"ai|stock|motion","query":"英語の検索語","prompt":"英語の映像プロンプト(単一の連続ショット/文字や会話なし)"}},"importance":0-1,"emphasis":["強調語"],"sfx":"none|reveal|question|shock|funny|tension|sad","fact_refs":["資料の根拠となる一文"]}}],
-"caption":"投稿用キャプション","hashtags":["#",""],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
+"caption":"投稿用キャプション","hashtags":["#",""],"facts":[{{"claim":"","source_url":""}}],"thumb":{{"expr":"サムネのメインキャラの表情(内容に合うもの: surprise|smile|smug|panic|confused|serious|sad|angry|cry|depressed|mock)","expr_b":"2人目がいる時の反応の表情(同じ候補から)"}},"bgm_mood":"calm|upbeat|tense|cinematic"}}
 【テンポ(最重要)】{TEMPO}
 【冒頭フック(最重要)】hook は動画の0秒目、タイトル画面と同時にメインの声で読み上げる一言。15字以内・1.5秒で言い切れる長さ。問い/意外な事実/否定/数字/「〇〇な人は損してる」のような、続きを見ずにいられない言葉。タイトルの言い換えや挨拶は禁止。本編の最初の1文はhookの直後に続くので、hookと同じことを繰り返さない。
 【口調】{SPEECH[speech_of(genre)]}
@@ -129,7 +129,7 @@ def build_thread_prompt(topic: dict, genre: dict, target_sec: int, material: str
 {('【修正指示】' + revise) if revise else ''}
 出力JSON: {{"title":"動画タイトル","title_emphasis":"タイトルの中で一番目立たせたい語(タイトルに含まれる文字列そのまま・2〜8字)","thread_title":"スレタイ(イッチが立てた題名。掲示板らしく)","thread_date":"","hook":"0秒目に読み上げる15字以内の一言(なんJ口調でよい)",
 "views":[{{"posts":[{{"no":1,"poster":"イッチ|A|B|C|D|E|F","text":"本文","style":"normal|big|red|blue","reply_to":[],"ochi":"none|small|big","kind":"normal|aizuchi"}}]{chara_json}}}],
-"caption":"投稿用キャプション","hashtags":["#"],"facts":[{{"claim":"","source_url":""}}],"bgm_mood":"calm|upbeat|tense|cinematic"}}
+"caption":"投稿用キャプション","hashtags":["#"],"facts":[{{"claim":"","source_url":""}}],"thumb":{{"expr":"サムネのメインキャラの表情(内容に合うもの: surprise|smile|smug|panic|confused|serious|sad|angry|cry|depressed|mock)","expr_b":"2人目がいる時の反応の表情(同じ候補から)"}},"bgm_mood":"calm|upbeat|tense|cinematic"}}
 【テンポ(最重要)】{TEMPO_THREAD}
 【冒頭フック(最重要)】hook は動画の0秒目、タイトル画面と同時にメインの声で読み上げる一言。15字以内・1.5秒で言い切れる長さ。問い/意外な事実/否定/数字/「〇〇な人は損してる」のような、続きを見ずにいられない言葉。タイトルの言い換えや挨拶は禁止。本編の最初の1文はhookの直後に続くので、hookと同じことを繰り返さない。
 style: 落ちのレスや驚きのレスは big / red / blue で目立たせる。それ以外は normal。posterは同じ人なら同じ記号。"""

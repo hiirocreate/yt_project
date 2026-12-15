@@ -6,7 +6,7 @@ from . import budget, licensing, metadata as md
 from .config import JST
 from .context import Ctx
 from .crypto import decrypt_json, encrypt_json
-from .errors import AuthExpired, HoldForReview, PermanentError
+from .errors import AuthExpired, FactoryError, HoldForReview, PermanentError
 from .publish_tiktok import signed_pull_url
 from .stages import genre_dir, set_project, _latest_script, _file, genre_for, is_long, channel_genre_id
 
@@ -220,6 +220,11 @@ def h_tiktok_upload(ctx: Ctx, job: dict) -> dict:
     db = ctx.db; pj = db.get("publishing_jobs", job["payload"]["publishing_job_id"]); p = db.get("video_projects", pj["project_id"]); ch = db.get("channels", pj["channel_id"])
     if pj["status"] in ("tiktok_confirm_wait", "tiktok_post_wait", "published", "tiktok_transferring") and pj["tiktok_publish_id"]: return {"skipped": "already transferred"}
     if db.setting("automation").get("paused"): raise HoldForReview("自動処理が一時停止中です")
+    pend = db.one("""select count(*) n from publishing_jobs j where j.channel_id=%s and j.platform='tiktok' and j.status in ('tiktok_transferring','tiktok_confirm_wait') and j.id <> %s
+                     and exists (select 1 from publishing_logs l where l.publishing_job_id=j.id and l.event='tiktok_transfer_started' and l.created_at > now() - interval '24 hours')""", [ch["id"], pj["id"]])["n"]
+    if pend >= 5 and not job["payload"].get("now"):                              # TikTokの上限: 未投稿の下書きは24時間で5本まで。超えると失敗するので後回し
+        db.update("publishing_jobs", pj["id"], {"status": "queued", "scheduled_at": ctx.now() + dt.timedelta(hours=6), "error": "未投稿のTikTok下書きが5本あるため、6時間後に転送します(アプリで投稿・破棄すると早まります)"})
+        return {"deferred": "too many pending drafts"}
     creds = _channel_creds(ctx, ch); tt = ctx.tiktok_factory(creds["refresh_token"]); meta = db.one("select * from metadata where project_id=%s and platform='tiktok'", [p["id"]])
     db.update("publishing_jobs", pj["id"], {"status": "api_transfer_wait", "attempts": pj["attempts"] + 1}); progress(db, pj["id"], 5); work = ctx.tmp(f"tt_{pj['id']}")
     try:
@@ -231,6 +236,12 @@ def h_tiktok_upload(ctx: Ctx, job: dict) -> dict:
         else:                                                                   # FILE_UPLOAD: クラウドからTikTokへ直接転送（端末に保存しない）
             publish_id = tt.upload_inbox(path=ctx.drive.download(p["final_drive_file_id"], work / "v.mp4"))
     except AuthExpired: _mark_auth(ctx, ch, pj); raise
+    except FactoryError as e:
+        from .publish_tiktok import FAIL
+        code = next((k for k in FAIL if k in str(e)), None)
+        if code in ("spam_risk_too_many_pending_share", "spam_risk_too_many_posts", "spam_risk_user_banned_from_posting"):
+            db.update("publishing_jobs", pj["id"], {"status": "needs_human", "error": FAIL[code]}); return {"blocked": code}
+        raise
     finally: shutil.rmtree(work, ignore_errors=True)
     if tt.new_refresh: db.update("channels", ch["id"], {"token_enc": encrypt_json({**creds, "refresh_token": tt.new_refresh}, ctx.env.token_key)})
     db.update("publishing_jobs", pj["id"], {"status": "tiktok_transferring", "tiktok_publish_id": publish_id, "error": None}); progress(db, pj["id"], 60); log(db, pj["id"], "tiktok_transfer_started", publish_id=publish_id)
@@ -245,7 +256,8 @@ def h_tiktok_status(ctx: Ctx, job: dict) -> dict:
     patch: dict = {"status": st["state"]}
     if st["state"] == "published":
         patch |= {"external_id": st["post_id"], "published_at": ctx.now(), "external_url": f"https://www.tiktok.com/@/video/{st['post_id']}" if st["post_id"] else None}; set_project(db, pj["project_id"], status="published")
-    elif st["state"] == "failed": patch |= {"error": f"TikTok側で失敗: {st['fail_reason']}"}
+    elif st["state"] == "failed": patch |= {"error": f"TikTok側で失敗: {st.get('note') or st['fail_reason']}"}
+    else: patch |= {"error": st.get("note")}                                     # 今の状態の説明(届かない時の確認点など)を管理画面に出す
     db.update("publishing_jobs", pj["id"], patch); log(db, pj["id"], "tiktok_status", **st)
     progress(db, pj["id"], {"published": 100, "tiktok_confirm_wait": 85, "tiktok_post_wait": 90, "tiktok_transferring": 70}.get(st["state"], 60))
     if st["state"] in ("tiktok_transferring", "tiktok_confirm_wait"):

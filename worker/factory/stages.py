@@ -438,6 +438,8 @@ def _thread_cast(ctx: Ctx, p: dict) -> list[dict]:
     if p["character_id"]: c = ctx.db.get("characters", p["character_id"]); return [{"id": str(c["id"]), "version_id": str(p["character_version_id"]), "role": "A", "name": c["name"], "row": c}]
     return []
 
+SOFT_CHAR_CHECKS = {"口パクと音声の同期", "画面内に収まっている", "字幕・図解と重なっていない", "表情変更の頻度", "瞬きの自然さ"}   # 掛け合いでこれだけの不合格なら非表示にしない
+
 def _dialogue_overlay(ctx: Ctx, p: dict, cast: list[dict], scenes: list[dict], durs: list[float], nar_meta: dict, wav: Path, cards: list[Path | None], prefix: str = ""):
     """掛け合い: Aを左・Bを右に固定配置し、各自の声に合わせて口パク。QCに通らないキャラは静止画→非表示へ縮退(動画は止めない)。"""
     from .character.track import MultiTrack
@@ -454,13 +456,17 @@ def _dialogue_overlay(ctx: Ctx, p: dict, cast: list[dict], scenes: list[dict], d
             mscenes.append({**s, "emotion": held, "gesture": "explain" if mine else "idle", "char_visible": s.get("char_visible", True) is not False,
                             "char_layout": (layout.replace("duo_", "thread_") if post else layout.replace("duo_", "talk_")) if prefix else layout})   # まとめ風: 待機は下の端に小さく・喋る時は中段に大きく
         sw = _speaker_wav(wav, [(a, b) for a, b, r in speaking if r == role], wav.with_name(f"narration_{role}.wav"))
-        notes = []
+        notes = []; soft = None
         for lv in ("full", "static"):
             try: prep = cs.prepare_member(ctx, m["id"], m["version_id"], int(str(p["id"]).replace("-", "")[:6], 16) + i, mscenes, durs, by.get(role, []), sw, cards, layout, level=lv)
-            except Exception as e: notes.append(f"{lv}: 準備に失敗({type(e).__name__})"); continue
+            except Exception as e: notes.append(f"{lv}: 準備に失敗({type(e).__name__}: {str(e)[:80]})"); continue
             if prep["report"]["passed"]: tracks.append((role, prep["track"])); info[role] = {"name": m["name"], "level": lv, "notes": notes}; break
-            notes.append(f"{lv}: QC不合格 " + ", ".join(c["name"] for c in prep["report"]["checks"] if not c["passed"]))
-        else: info[role] = {"name": m["name"], "level": "none", "notes": notes}
+            bad = [c["name"] for c in prep["report"]["checks"] if not c["passed"]]; notes.append(f"{lv}: QC不合格 " + ", ".join(bad))
+            if soft is None and set(bad) <= SOFT_CHAR_CHECKS: soft = (lv, prep)                  # 配置・同期のずれ程度なら、消すより出す方が良い
+        else:
+            if soft: tracks.append((role, soft[1]["track"])); info[role] = {"name": m["name"], "level": soft[0], "notes": notes, "warning": True}
+            else: info[role] = {"name": m["name"], "level": "none", "notes": notes}
+        print(f"[render] キャラ{m['name']}({role}): {info[role]['level']} {' / '.join(notes)}", flush=True)
     if not tracks: return None, {"dialogue": info}
     return MultiTrack(tracks, speaking, 30), {"dialogue": info, "level": "dialogue"}
 
@@ -481,6 +487,17 @@ def _character_overlay(ctx: Ctx, p: dict, scenes: list[dict], durs: list[float],
         notes.append(f"{lv}: QC不合格 " + ", ".join(c["name"] for c in rep["checks"] if not c["passed"]))
     ctx.db.update("video_projects", p["id"], {"character_fallback": "none"})
     raise HoldForReview("キャラクターの品質チェックに失敗しました（修正対象として記録）", {"notes": notes})
+
+def _thumb_asset(ctx: Ctx, mood: str, pid: str, work: Path, slug: str = "") -> Path | None:
+    """管理画面で登録したサムネ素材(タグ thumbnail の背景画像)。雰囲気が合うものを優先。権利確認済みのものだけ。"""
+    rows = [a for a in _usable_assets(ctx.db, ["background"], slug, ctx.now()) if "thumbnail" in (a.get("tags") or [])]
+    pick = [a for a in rows if a.get("mood") == mood] or [a for a in rows if not a.get("mood")]
+    if not pick: return None
+    a = random.Random(f"tbg:{pid}").choice(pick)
+    try: f = ctx.drive.download(a["drive_file_id"], work / f"thumb_bg{Path(a['name']).suffix or '.png'}")
+    except Exception: return None
+    ctx.db.q("delete from asset_usages where project_id=%s and scene_idx=-2", [pid]); ctx.db.insert("asset_usages", {"asset_id": a["id"], "project_id": pid, "scene_idx": -2})   # クレジット表記の対象にする
+    return f
 
 def h_render(ctx: Ctx, job: dict) -> dict:
     """通常動画(横長)は画面サイズ・配置を横長に切り替えて描画する。"""
@@ -544,7 +561,7 @@ def _render(ctx: Ctx, job: dict) -> dict:
         ill = longform.illustration(ctx, g, (p["topic"] or {}).get("theme") or ttl, work / "illustration.jpg")
     title_png = None
     if ttl and style.get("title_intro", True):              # 冒頭のタイトル画面(SEは冒頭のドン)
-        TS.compose((cards.W, cards.H), ttl, mood, bg=_Im.open(ill) if ill else None, char=chimg, emphasis=emph,
+        TS.compose((cards.W, cards.H), ttl, mood, bg=_Im.open(ill) if ill else None, char=chimg, emphasis=emph, art=bool(ill),
                    palette=style.get("thread_bg") or style.get("bg"), seed=pid).save(work / "title.png"); title_png = work / "title.png"
     lap("合成開始")
     render.assemble(clips, rdurs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, title_png=title_png, title_dur=float(nar["meta"].get("title_dur") or 1.8), bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx_events=sfx_events, fontsdir=ctx.fontsdir, overlay=overlay, preset=("veryfast" if is_long(p) else "medium"))
@@ -553,14 +570,18 @@ def _render(ctx: Ctx, job: dict) -> dict:
     t_title = float(nar["meta"].get("title_dur") or 0) if title_png else 0.0          # サムネはタイトル画面ではなく本編から
     frame = render.extract_frame(out, min(t_title + 1.5, sum(durs) * 0.6), work / "frame.png")       # サムネ: 本編の一コマ(ぼかす) or AIイラスト + キャラ + タイトル
     bgimg = _Im.open(ill) if ill else _Im.open(frame).filter(__import__("PIL.ImageFilter", fromlist=["x"]).GaussianBlur(6))
-    TS.compose((1280, 720) if is_long(p) else (1080, 1920), ttl, mood, bg=bgimg, char=chimg, emphasis=emph, seed=pid).save(work / "thumbnail.jpg", quality=90); thumb = work / "thumbnail.jpg"
+    cast_imgs = TS.character_images(ctx, p, mood, sc.get("thumb"))                                   # サムネ: 2キャラの回は2人並べることもある(毎回ではない)
+    thumb_chars = cast_imgs if len(cast_imgs) >= 2 and random.Random(f"thumb2:{pid}").random() < 0.6 else (cast_imgs[:1] or chimg)
+    tbg = None if ill else _thumb_asset(ctx, mood, pid, work, g.get("slug") or "")                       # 登録したサムネ素材(背景画像)があれば使う
+    timg, thumb_qc = TS.compose_checked((1280, 720) if is_long(p) else (1080, 1920), ttl, mood, chars=thumb_chars, bg=_Im.open(tbg) if tbg else bgimg, emphasis=emph, seed=pid, art=bool(ill or tbg))
+    timg.save(work / "thumbnail.jpg", quality=90); print(f"[render] {pid} サムネ品質: {'合格' if thumb_qc['passed'] else '一部不合格'} {thumb_qc}", flush=True); thumb = work / "thumbnail.jpg"
     fu = ctx.drive.upload(out, folders["Final"], out.name, "video/mp4"); tu = ctx.drive.upload(thumb, folders["Final"], "thumbnail.jpg", "image/jpeg")
     probe = render.probe(out); dur = float(probe["format"]["duration"])
     olds = db.q("select id, drive_file_id from generated_files where project_id=%s and kind in ('final','thumbnail') and coalesce(version, 0) <> %s", [pid, ver])
     if olds and hasattr(ctx.drive, "trash"):                  # 再編集で古くなった完成動画・サムネイルはDriveからも削除(投稿済みの動画はYouTube側に残る)
         ctx.drive.trash([r["drive_file_id"] for r in olds]); db.q("delete from generated_files where id = any(%s)", [[r["id"] for r in olds]])
     db.insert("generated_files", {"project_id": pid, "kind": "final", "name": out.name, "drive_file_id": fu["id"], "sha256": fu["sha256"], "size_bytes": fu["size"], "version": ver, "meta": {"endcard_sec": cards.ENDCARD_SEC if end_on else 0.0, "duration": dur, "transitions": tr, "character": char_info}})
-    db.insert("generated_files", {"project_id": pid, "kind": "thumbnail", "name": "thumbnail.jpg", "drive_file_id": tu["id"], "sha256": tu["sha256"], "size_bytes": tu["size"], "version": ver})
+    db.insert("generated_files", {"project_id": pid, "kind": "thumbnail", "name": "thumbnail.jpg", "drive_file_id": tu["id"], "sha256": tu["sha256"], "size_bytes": tu["size"], "version": ver, "meta": {"qc": thumb_qc}})
     shutil.rmtree(work, ignore_errors=True)
     set_project(db, pid, final_drive_file_id=fu["id"], thumbnail_drive_file_id=tu["id"], duration_sec=round(dur, 2), status="qc", stage="qc"); enqueue_next(db, "qc", pid, tag=f":{job['id']}")
     return {"duration": dur, "size": fu["size"], "character": char_info.get("level")}

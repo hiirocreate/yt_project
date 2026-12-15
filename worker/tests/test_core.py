@@ -271,3 +271,15 @@ def test_groq_json_validate_failed_retries_without_json_mode_and_quota_skips_fas
     slept = []
     with pytest.raises(RateLimited, match="quota exhausted"): Http(S(), sleep=slept.append).request("POST", "u", service="gemini")
     assert S.n == 1 and slept == []                                               # 1日の枠切れは待たずに次のAIへ
+
+
+def test_tiktok_status_notes_explain_where_and_why():
+    from factory.publish_tiktok import TikTok
+    class H:
+        def __init__(self, st, fr=None): self.st, self.fr = st, fr
+        def json(self, m, u, **kw):
+            if "oauth" in u: return {"access_token": "a"}
+            return {"data": {"status": self.st, "fail_reason": self.fr}}
+    s = TikTok("k", "s", "r", H("SEND_TO_USER_INBOX")).status("p"); assert s["state"] == "tiktok_confirm_wait" and "受信箱" in s["note"] and "非公開" in s["note"]
+    f = TikTok("k", "s", "r", H("FAILED", "frame_rate_check_failed")).status("p"); assert f["state"] == "failed" and "フレームレート" in f["note"]
+    u = TikTok("k", "s", "r", H("WEIRD_NEW")).status("p"); assert u["state"] == "tiktok_transferring" and "WEIRD_NEW" in u["note"]

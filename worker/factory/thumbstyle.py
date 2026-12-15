@@ -78,7 +78,7 @@ def _tokens(body: str, em: str) -> list[tuple[str, bool]]:
     parts = [(body, False)] if i < 0 else [(body[:i], False), (em, True), (body[i + len(em):], False)]
     for t, e in parts:
         if not t: continue
-        if e and len(t) <= 10: out.append((t, True)); continue
+        if e: out.append((t, True)); continue                                 # 強調語は途中で改行しない
         out += [(p, e) for p in (phrases(t) or [t])]
     return out
 
@@ -92,13 +92,14 @@ def units(tokens: list[tuple[str, bool]]) -> list[list[tuple[str, bool]]]:
         if us and (us[-1][-1][0][-1:] in OPEN): us[-1].append((t, e)); continue          # 前が「で終わる → つなげる
         if us and re.fullmatch(r"(を|は|が|に|で|と|の|も|へ|や|から|まで|より|って|など)[、。！？!?ｗw]*", t): us[-1].append((t, e)); continue   # 助詞だけで行を始めない
         us.append([(t, e)])
-    out: list[list[tuple[str, bool]]] = []; i = 0                                    # 「…」が短い(12字以内)なら1かたまりに
+    out: list[list[tuple[str, bool]]] = []; i = 0                                    # 「…」の中では改行しない(セリフの途中で折ると読みにくい)。直後の短い助詞(」と など)も付ける
     while i < len(us):
         u = list(us[i]); txt = "".join(x for x, _ in u)
         if "「" in txt and "」" not in txt.split("「")[-1]:
             j = i + 1
-            while j < len(us) and "」" not in "".join(x for x, _ in us[j]) and len(txt) <= 12: u += us[j]; txt += "".join(x for x, _ in us[j]); j += 1
-            if j < len(us) and len(txt + "".join(x for x, _ in us[j])) <= 14: u += us[j]; j += 1
+            while j < len(us) and "」" not in "".join(x for x, _ in us[j]) : u += us[j]; txt += "".join(x for x, _ in us[j]); j += 1
+            if j < len(us): u += us[j]; txt += "".join(x for x, _ in us[j]); j += 1           # 」を含むかたまり
+            if j < len(us) and re.fullmatch(r"(と|って|の|を|が|に|は|も)[、。！？!?ｗw]*", "".join(x for x, _ in us[j])): u += us[j]; j += 1
             out.append(u); i = j; continue
         out.append(u); i += 1
     return out
@@ -106,8 +107,9 @@ def units(tokens: list[tuple[str, bool]]) -> list[list[tuple[str, bool]]]:
 def layout(tokens: list[tuple[str, bool]], mood: dict, box_w: int, box_h: int, max_lines: int = 3, start: int = 220):
     """かたまり単位で折り返し、枠に収まる最大の文字サイズを探す(大きく・余白を少なく)。戻り値: (行=[(text,is_em,font)], 行の高さ)"""
     d = ImageDraw.Draw(Image.new("RGBA", (8, 8))); us = units(tokens)
-    for size in range(start, 30, -4):
-        fb, fe = font(mood["base"], size), font(mood["em"], int(size * mood["em_k"]))
+    ks = sorted({mood["em_k"], min(mood["em_k"], 1.12), 1.0}, reverse=True)       # 強調語が長くて全体が小さくなる時は、強調語の拡大を控えめにする
+    for size, k in ((s_, k_) for s_ in range(start, 30, -4) for k_ in ks):
+        fb, fe = font(mood["base"], size), font(mood["em"], int(size * k))
         lines: list[list] = [[]]; w = 0
         for u in us:
             seg = [(t, e, fe if e else fb) for t, e in u]; uw = sum(d.textlength(t, font=f) for t, _, f in seg)
@@ -117,7 +119,7 @@ def layout(tokens: list[tuple[str, bool]], mood: dict, box_w: int, box_h: int, m
         if len(lines) <= max_lines and sum(lh) <= box_h and all(sum(d.textlength(t, font=f) for t, _, f in ln) <= box_w * 1.02 for ln in lines): return lines, lh
     return lines, lh
 
-def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, int, int, int], emphasis: str | None = None, align: str = "left", accent=None) -> Image.Image:
+def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, int, int, int], emphasis: str | None = None, align: str = "left", accent=None, max_lines: int = 3) -> Image.Image:
     """box(x0,y0,x1,y1)の中にタイトルを組む。ラベル(【悲報】)は上に色箱で。"""
     mood = MOODS.get(mood_name, MOODS["info"]); x0, y0, x1, y1 = box; bw, bh = x1 - x0, y1 - y0
     tags, body = split_title(title); em = pick_emphasis(body, emphasis)
@@ -127,7 +129,7 @@ def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, 
         col = next((c for k, c in TAG_COLORS.items() if k in tg), mood["tag"]); tx = x0 if align == "left" else (x0 + x1 - tw - pad * 2) / 2
         d.rounded_rectangle([tx, y, tx + tw + pad * 2, y + tf.size * 1.45], radius=int(tf.size * 0.2), fill=col + (255,), outline=(255, 255, 255, 255), width=max(tf.size // 12, 3))
         d.text((tx + pad, y + tf.size * 0.72), tg, font=tf, fill=(255, 255, 255, 255), anchor="lm"); y += tf.size * 1.75
-    lines, lh = layout(_tokens(body, em), mood, bw, int(y1 - y))
+    lines, lh = layout(_tokens(body, em), mood, bw, int(y1 - y), max_lines=max_lines)
     y += max((y1 - y) - sum(lh), 0) / 2                                         # 上下の真ん中に(余白を偏らせない)
     for ln, h in zip(lines, lh):
         lw = sum(d.textlength(t, font=f) for t, _, f in ln); x = x0 if align == "left" else (x0 + x1 - lw) / 2
@@ -138,6 +140,7 @@ def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, 
             d.text((x, by), t, font=f, fill=fill + (255,), anchor="ls", stroke_width=sw, stroke_fill=line + (255,))
             x += d.textlength(t, font=f)
         y += h
+    canvas.info["title_bbox"] = layer.getchannel("A").getbbox(); canvas.info["min_font"] = min((f.size for ln in lines for _, _, f in ln), default=0)
     if mood.get("glow"):                                                        # ホラー・感動: 文字のまわりに色の光
         g = Image.new("RGBA", canvas.size, mood["glow"] + (0,)); g.putalpha(layer.getchannel("A").filter(ImageFilter.GaussianBlur(14)).point(lambda v: int(v * 0.8)))
         canvas.alpha_composite(g)
@@ -179,27 +182,150 @@ def sticker(char: Image.Image, outline: int = 10) -> Image.Image:
     wh = Image.new("RGBA", (W, H), (255, 255, 255, 255)); wh.putalpha(white); base.alpha_composite(wh); base.alpha_composite(char, (pad, pad))
     return base
 
-def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image | None = None, char: Image.Image | None = None, emphasis: str | None = None,
-            palette: list[str] | None = None, seed: str = "") -> Image.Image:
-    """サムネ/タイトル画面を1枚に。横長: 左に文字・右にキャラ。縦長: 上に文字・下にキャラ。"""
-    W, H = size; land = W >= H
-    if bg is None: bg = cards.gradient((palette or ["#1d2b64", "#0b1020"])[0], (palette or ["#1d2b64", "#0b1020"])[-1], (W, H))
-    img = grade(_cover(bg.convert("RGB"), (W, H)), mood_name, seed).convert("RGBA")
-    if char is not None:                                                        # キャラを大きく(体の上の方を見せる)
-        st = sticker(char, max(int(H * 0.012), 6)); bb = st.getbbox() or (0, 0, st.width, st.height); st = st.crop(bb)
-        th = int(H * (1.05 if land else 0.56)); st = st.resize((max(int(st.width * th / st.height), 1), th), Image.LANCZOS)
-        cx = int(W * 0.76) if land else W // 2; img.alpha_composite(st, (cx - st.width // 2, int(H - th * (0.92 if land else 0.97))))
+BACK = {   # ムードごとの背景の色(中心の明るい色, 外側の色, 模様の色)
+    "funny": ((255, 214, 40), (255, 96, 20), (255, 245, 170)), "thread": ((255, 226, 60), (232, 60, 40), (255, 250, 190)),
+    "info": ((40, 170, 255), (20, 40, 140), (140, 220, 255)), "emotional": ((255, 170, 200), (120, 60, 170), (255, 220, 235)),
+    "horror": ((120, 10, 14), (6, 0, 2), (200, 20, 30))}
+
+def backdrop(size, mood_name: str, seed: str = "", focus=(0.72, 0.5)) -> Image.Image:
+    """無地にしない背景: 中心から放射状の光(サンバースト)+集中線+網点(ハーフトーン)+周辺減光。ホラーは赤い霧とひっかき傷。"""
+    W, H = size; c0, c1, pc = BACK.get(mood_name, BACK["info"]); rnd = random.Random(seed or "bg"); fx, fy = W * focus[0], H * focus[1]
+    yy, xx = __import__("numpy").mgrid[0:H, 0:W]; np = __import__("numpy")
+    r = np.sqrt(((xx - fx) / W) ** 2 + ((yy - fy) / H) ** 2) / 0.75; r = np.clip(r, 0, 1)[..., None]
+    base = (np.array(c0) * (1 - r) + np.array(c1) * r).astype(np.uint8); img = Image.fromarray(base, "RGB").convert("RGBA")
+    d = ImageDraw.Draw(ov := Image.new("RGBA", (W, H), (0, 0, 0, 0))); R = max(W, H) * 1.5
+    if mood_name != "horror":
+        n = 18; off = rnd.random()
+        for k in range(n):                                                     # サンバースト(交互の帯)
+            a0 = (k + off) * 2 * math.pi / n; a1 = a0 + math.pi / n
+            d.polygon([(fx, fy), (fx + R * math.cos(a0), fy + R * math.sin(a0)), (fx + R * math.cos(a1), fy + R * math.sin(a1))], fill=pc + (60,))
+        img.alpha_composite(ov)
+        dots = Image.new("RGBA", (W, H), (0, 0, 0, 0)); dd = ImageDraw.Draw(dots); step = max(W, H) // 48
+        for y in range(0, H, step):                                            # 網点: 左下ほど大きい(漫画っぽい)
+            for x in range(0, W, step):
+                k = max(0.0, 1 - (x / W) * 0.9 - (1 - y / H) * 0.9)
+                if k > 0.05: rr = step * 0.45 * k; dd.ellipse([x - rr, y - rr, x + rr, y + rr], fill=(255, 255, 255, 70))
+        img.alpha_composite(dots)
+        sp = Image.new("RGBA", (W, H), (0, 0, 0, 0)); sd = ImageDraw.Draw(sp)
+        for _ in range(70):                                                    # 集中線(外側だけ)
+            a = rnd.random() * 2 * math.pi; r0 = max(W, H) * rnd.uniform(0.42, 0.6)
+            sd.line([(fx + r0 * math.cos(a), fy + r0 * math.sin(a)), (fx + R * math.cos(a), fy + R * math.sin(a))], fill=(255, 255, 255, 90), width=max(2, W // 400))
+        img.alpha_composite(sp)
+    else:
+        fog = Image.effect_noise((W // 8 + 1, H // 8 + 1), 80).resize((W, H), Image.BICUBIC).filter(ImageFilter.GaussianBlur(W // 60))
+        red = Image.new("RGBA", (W, H), pc + (0,)); red.putalpha(fog.point(lambda v: max(0, v - 110))); img.alpha_composite(red)
+        for _ in range(9):                                                     # ひっかき傷
+            x = rnd.uniform(0, W); d.line([(x, rnd.uniform(0, H * 0.3)), (x + rnd.uniform(-W * 0.05, W * 0.05), rnd.uniform(H * 0.6, H))], fill=(0, 0, 0, 120), width=max(2, W // 300))
+        img.alpha_composite(ov)
+    vig = Image.new("L", (W, H), 0); ImageDraw.Draw(vig).ellipse([-W * 0.2, -H * 0.2, W * 1.2, H * 1.2], fill=255)
+    vig = vig.filter(ImageFilter.GaussianBlur(max(W, H) * 0.07))
+    return Image.composite(img.convert("RGB"), Image.new("RGB", (W, H), tuple(v // 4 for v in c1)), vig.point(lambda v: int(70 + v * 0.73)))
+
+def _fit_char(st: Image.Image, max_w: int, max_h: int, bust: bool) -> Image.Image:
+    """キャラを枠に収める(見切れ防止)。全身の縦長キャラは顔が大きく見えるよう胸から上で切る(下だけを切るので頭や手は欠けない)。"""
+    bb = st.getbbox() or (0, 0, st.width, st.height); st = st.crop(bb)
+    if bust and st.height > st.width * 1.35: st = st.crop((0, 0, st.width, int(max(st.width * 1.35, st.height * 0.62))))
+    k = min(max_w / st.width, max_h / st.height); return st.resize((max(int(st.width * k), 1), max(int(st.height * k), 1)), Image.LANCZOS)
+
+def _bang(img: Image.Image, x: int, y: int, size: int, mood_name: str):
+    """キャラの頭の横に漫画の「!?」。"""
+    if mood_name in ("emotional",): return
+    f = font("pop" if mood_name != "horror" else "mincho", size); d = ImageDraw.Draw(img); t = "!?" if mood_name != "info" else "!"
+    col = (255, 40, 40) if mood_name != "info" else (255, 220, 40)
+    d.text((x, y), t, font=f, fill=col + (255,), stroke_width=max(size // 9, 4), stroke_fill=(255, 255, 255, 255), anchor="mm")
+
+def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image | None = None, char=None, emphasis: str | None = None,
+            palette: list[str] | None = None, seed: str = "", art: bool = False) -> Image.Image:
+    """サムネ/タイトル画面を1枚に。横長: 左に文字・右にキャラ。縦長: 上に文字・下にキャラ。
+    char: 1枚か、2キャラなら[メイン, サブ]。bg: art=True(AIイラストなど)はそのまま主役に、それ以外(動画の1コマ)は模様の背景に薄く混ぜるだけ。"""
+    W, H = size; land = W >= H; chars = [c for c in (char if isinstance(char, (list, tuple)) else [char]) if c is not None][:2]
+    focus = (0.74, 0.55) if land else (0.5, 0.74)
+    deco = backdrop((W, H), mood_name, seed, focus)
+    if bg is not None and art: img = grade(_cover(bg.convert("RGB"), (W, H)), mood_name, seed)
+    elif bg is not None: img = Image.blend(deco, grade(_cover(bg.convert("RGB"), (W, H)), mood_name, seed), 0.28)
+    else: img = deco
+    img = img.convert("RGBA"); m = int(min(W, H) * 0.03)
+    if chars:
+        sts = [sticker(c, max(int(H * 0.012), 6)) for c in chars]
+        if land: area = (int(W * 0.5), int(H * 0.04), W - m, H)
+        else: area = (m, int(H * 0.46), W - m, H)
+        aw, ah = area[2] - area[0], area[3] - area[1]
+        if len(sts) == 1:
+            st = _fit_char(sts[0], int(aw * 0.95), ah, bust=True); x = (area[0] + area[2] - st.width) // 2
+            x = max(m, min(x, W - st.width - m)); img.alpha_composite(st, (x, H - st.height)); heads = [(x + st.width // 2, H - st.height)]
+            rects = [(x, H - st.height, x + st.width, H)]
+        else:                                                                    # 2キャラ: 左右に並べて少し重ねる(メインを手前・大きく)
+            a = _fit_char(sts[0], int(aw * 0.6), ah, bust=True); b = _fit_char(sts[1], int(aw * 0.52), int(ah * 0.88), bust=True)
+            bx = area[2] - b.width; ax = area[0]
+            bx, ax = max(m, bx), max(m, ax); img.alpha_composite(b, (bx, H - b.height)); img.alpha_composite(a, (ax, H - a.height))
+            rects = [(ax, H - a.height, ax + a.width, H), (bx, H - b.height, bx + b.width, H)]
+            heads = [(ax + a.width // 2, H - a.height), (bx + b.width // 2, H - b.height)]
+        hx, hy = heads[0]; _bang(img, int(min(max(hx + W * 0.14, m * 4), W - m * 4)), int(max(hy + H * 0.06, H * 0.08)), int(min(W, H) * 0.13), mood_name)
     sh = Image.new("RGBA", (W, H), (0, 0, 0, 0)); sd = ImageDraw.Draw(sh)     # 文字側を少し暗く(読みやすく)
     if land:
-        for x in range(int(W * 0.66)): sd.line([(x, 0), (x, H)], fill=(0, 0, 0, int(150 * (1 - x / (W * 0.66)) ** 1.4)))
+        for x in range(int(W * 0.6)): sd.line([(x, 0), (x, H)], fill=(0, 0, 0, int(130 * (1 - x / (W * 0.6)) ** 1.4)))
     else:
-        for y in range(int(H * 0.5)): sd.line([(0, y), (W, y)], fill=(0, 0, 0, int(150 * (1 - y / (H * 0.5)) ** 1.4)))
+        for y in range(int(H * 0.5)): sd.line([(0, y), (W, y)], fill=(0, 0, 0, int(130 * (1 - y / (H * 0.5)) ** 1.4)))
     img.alpha_composite(sh)
-    box = (int(W * 0.04), int(H * 0.08), int(W * (0.62 if char is not None else 0.94)), int(H * 0.92)) if land else (int(W * 0.06), int(H * 0.08), int(W * 0.94), int(H * 0.47))
-    return draw_title(img, title, mood_name, box, emphasis, align="left" if land else "center").convert("RGB")
+    box = (int(W * 0.04), int(H * 0.08), int(W * (0.56 if chars else 0.94)), int(H * 0.92)) if land else (int(W * 0.05), int(H * 0.06), int(W * 0.95), int(H * 0.45))
+    plain = float(__import__("numpy").asarray(img.convert("L").resize((64, 64))).std())         # 背景(キャラ込み・文字前)の変化の大きさ
+    out = draw_title(img, title, mood_name, box, emphasis, align="left" if land else "center", max_lines=3 if land else 4)
+    out.info.update({"char_rects": rects if chars else [], "plain_std": plain, "size": (W, H)})
+    fr = ImageDraw.Draw(out); bw = max(int(min(W, H) * 0.012), 5)                # 外枠(サムネらしい締まり)
+    fr.rectangle([bw // 2, bw // 2, W - bw // 2 - 1, H - bw // 2 - 1], outline=MOODS.get(mood_name, MOODS["info"])["em_fill"] + (255,), width=bw)
+    res = out.convert("RGB"); res.info.update({k: out.info.get(k) for k in ("char_rects", "plain_std", "size", "title_bbox", "min_font")}); return res
+
+def check_thumb(img: Image.Image) -> dict:
+    """サムネの品質確認: ①キャラが見切れていない(下以外) ②文字が小さすぎない ③文字とキャラの顔が重ならない ④背景が単調でない ⑤タイトルが入っている。"""
+    W, H = img.info.get("size") or img.size; i = img.info; checks = []
+    rects = i.get("char_rects") or []
+    cut = [r for r in rects if r[0] < 0 or r[2] > W or r[1] < 0]
+    checks.append(("キャラが見切れていない", not cut))
+    mf = i.get("min_font") or 0; checks.append(("文字の大きさ", mf >= (H * 0.075 if W >= H else W * 0.06)))
+    tb = i.get("title_bbox"); bad = False
+    if tb:
+        for r in rects:
+            face = (r[0] + (r[2] - r[0]) * 0.15, r[1], r[2] - (r[2] - r[0]) * 0.15, r[1] + (r[3] - r[1]) * 0.4)
+            ox = max(0, min(tb[2], face[2]) - max(tb[0], face[0])) * max(0, min(tb[3], face[3]) - max(tb[1], face[1]))
+            if ox > (face[2] - face[0]) * (face[3] - face[1]) * 0.08: bad = True
+    checks.append(("文字とキャラの顔が重ならない", not bad))
+    checks.append(("背景が単調でない", (i.get("plain_std") or 0) >= 28))
+    checks.append(("タイトルが入っている", bool(tb)))
+    score = sum(1 for _, ok in checks if ok) + min(mf / max(H, 1) * 5, 1)
+    return {"passed": all(ok for _, ok in checks), "score": round(score, 2), "checks": [{"name": n, "passed": ok} for n, ok in checks]}
+
+def compose_checked(size, title: str, mood_name: str, chars=None, tries: int = 4, **kw) -> tuple[Image.Image, dict]:
+    """品質確認つき: 合格するまで配置を変えて作り直し(2人→1人、背景の模様、強調語なし)、一番良いものを返す。"""
+    chars = [c for c in (chars if isinstance(chars, (list, tuple)) else [chars]) if c is not None]; seed = kw.pop("seed", "") or "s"
+    plans = [(chars, seed, kw.get("emphasis")), (chars[:1], seed, kw.get("emphasis")), (chars[:1], seed + "b", None), (chars, seed + "c", None)][:tries]
+    best = None
+    for k, (ch, sd, em) in enumerate(plans):
+        im = compose(size, title, mood_name, char=ch or None, seed=sd, **{**kw, "emphasis": em}); rep = check_thumb(im); rep["try"] = k + 1
+        if best is None or rep["score"] > best[1]["score"]: best = (im, rep)
+        if rep["passed"]: break
+    return best
 
 # ------------------------------------------------------------------ キャラの表情つき画像
-def character_image(ctx, p: dict, mood_name: str) -> Image.Image | None:
+SECOND_EXPR = {"horror": "panic", "funny": "surprise", "thread": "smug", "info": "smile", "emotional": "sad"}
+
+EXPRS = {"neutral", "smile", "surprise", "confused", "serious", "sad", "angry", "cry", "depressed", "panic", "smug", "mock"}
+
+def character_images(ctx, p: dict, mood_name: str, thumb: dict | None = None) -> list[Image.Image]:
+    """サムネ用: 出演キャラ(最大2人)を、それぞれ違う表情で。表情は台本が内容に合わせて選んだもの(thumb.expr/expr_b)、無ければムードの表情。"""
+    thumb = thumb or {}; e1 = thumb.get("expr") if thumb.get("expr") in EXPRS else None; e2 = thumb.get("expr_b") if thumb.get("expr_b") in EXPRS else None
+    out = []; first = character_image(ctx, p, mood_name, e1)
+    if first is not None: out.append(first)
+    cm = [m for m in (p.get("cast_members") or []) if m.get("version_id") and str(m.get("version_id")) != str(p.get("character_version_id"))]
+    if cm and out:
+        try:
+            from .character import service as cs, track as T
+            ver = ctx.db.get("character_versions", cm[0]["version_id"])
+            if ver:
+                model, d = cs.load_version(ctx, ver); out.append(T.Puppet(model, d, work_h=1400).compose(None, 0.0, e2 or SECOND_EXPR.get(mood_name, "surprise"), None, fx_t=0.6))
+        except Exception: pass
+    return out
+
+def character_image(ctx, p: dict, mood_name: str, expr_override: str | None = None) -> Image.Image | None:
     """その動画のメインキャラを、ムードに合う表情(+ポーズ・漫符)で1枚に。使えなければ None。"""
     try:
         from .character import service as cs, track as T
@@ -208,7 +334,7 @@ def character_image(ctx, p: dict, mood_name: str) -> Image.Image | None:
         ver = ctx.db.get("character_versions", ver_id)
         if not ver: return None
         model, d = cs.load_version(ctx, ver); pup = T.Puppet(model, d, work_h=1400); mood = MOODS.get(mood_name, MOODS["info"])
-        expr = mood["expr"]                                                     # 表情差分が無くても漫符(汗・涙・キラッなど)は付く
+        expr = expr_override or mood["expr"]                                    # 表情差分が無くても漫符(汗・涙・キラッなど)は付く
         pose = (mood["pose"], 1.0) if mood.get("pose") and mood["pose"] in (model.get("poses") or {}) else None
         return pup.compose(None, 0.0, expr, pose, fx_t=0.6)
     except Exception:
