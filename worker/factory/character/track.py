@@ -121,14 +121,18 @@ class Track:
     def frames(self):
         """viewport(x0,y0,w,h)サイズのRGBAフレームのバイト列を順に返す。キャラ非表示のフレームは透明。"""
         if not self.view: return
-        vx, vy, vw, vh = self.view; blank = bytes(vw * vh * 4)
+        vx, vy, vw, vh = self.view; blank = bytes(vw * vh * 4); last_key, last = None, None
         for f, st in enumerate(self.plan):
             if not st["visible"]: yield blank; continue
+            mw = self.mw[f] if f < len(self.mw) else None; bl = motion.blink_amount(self.blinks, st["t"])
+            key = (None if mw is None else tuple(np.round(mw, 1).tolist()), round(bl, 1), st["expr"], st["pose"] and (st["pose"][0], round(st["pose"][1], 2)),
+                   round(st["t"] - self.scenes[st["scene"]].start, 1) if st["expr"] else 0, round(st["rot"], 2), round(st["scale"], 3), round(st["cx"], 1), round(st["by"], 1), round(st["alpha"], 2))
+            if key == last_key: yield last; continue                      # 前のフレームと同じ見た目なら描き直さない(待機中・口を保っている間など。横長の長い動画で大幅に速くなる)
             sprite = self.p.compose(self.mw[f] if f < len(self.mw) else None, motion.blink_amount(self.blinks, st["t"]), st["expr"], st["pose"], fx_t=st["t"] - self.scenes[st["scene"]].start)
             coef = _affine(st["rot"], st["scale"], self.p.pivot, (st["cx"] - vx, st["by"] - vy))
             out = sprite.transform((vw, vh), Image.AFFINE, coef, resample=Image.BICUBIC)
             if st["alpha"] < 0.999: out.putalpha(out.getchannel("A").point(lambda v, a=st["alpha"]: int(v * a)))
-            yield out.tobytes()
+            last_key, last = key, out.tobytes(); yield last
 
 def build_timeline(scenes_in: list[dict], durs: list[float], default_layout: str, canvas: tuple[int, int], cards: list[tuple | None], xf: float = 0.0) -> list[SceneTL]:
     """scenes_in: 台本の scene(emotion/gesture/char_layout/char_visible/on_screen)。カード領域とのかぶりで縮小/非表示を決める。"""
@@ -156,14 +160,19 @@ class MultiTrack:
 
     def frames(self):
         if not self.view: return
-        vx, vy, vw, vh = self.view; gens = [(r, t, t.frames()) for r, t in self.tracks]
+        vx, vy, vw, vh = self.view; gens = [(r, t, t.frames()) for r, t in self.tracks]; last_key, last = None, None
         for f in range(self.n):
-            canvas = Image.new("RGBA", (vw, vh), (0, 0, 0, 0)); active = self.who((f + 0.5) / self.fps)
+            active = self.who((f + 0.5) / self.fps); raws = []
             for r, t, g in gens:
-                try: raw = next(g)
-                except StopIteration: continue
+                try: raws.append(next(g))
+                except StopIteration: raws.append(None)
+            same = last is not None and last_key[0] == active and all(a is b for a, b in zip(raws, last_key[1]))   # 各キャラのフレームが前と同じオブジェクト=同じ見た目
+            if same: yield last; continue
+            canvas = Image.new("RGBA", (vw, vh), (0, 0, 0, 0))
+            for (r, t, g), raw in zip(gens, raws):
+                if raw is None: continue
                 tvx, tvy, tvw, tvh = t.view; im = Image.frombytes("RGBA", (tvw, tvh), raw)
                 if active and r != active:                      # 聞き役は少し暗く
                     rgb = im.convert("RGB").point(lambda v: int(v * 0.78)); im = Image.merge("RGBA", (*rgb.split(), im.getchannel("A")))
                 canvas.alpha_composite(im, (tvx - vx, tvy - vy))
-            yield canvas.tobytes()
+            last_key, last = (active, raws), canvas.tobytes(); yield last

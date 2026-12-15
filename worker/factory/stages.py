@@ -491,6 +491,7 @@ def h_render(ctx: Ctx, job: dict) -> dict:
     return _render(ctx, job)
 
 def _render(ctx: Ctx, job: dict) -> dict:
+    import time as _t; _t0 = _t.time(); lap = lambda what: print(f"[render] {pid} {what}: {_t.time() - _t0:.0f}s", flush=True)      # Actionsのログで時間のかかる所を見る
     db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = genre_for(db, p); work = ctx.tmp(f"render_{pid}"); sc = _latest_script(db, pid)
     scenes = sorted(db.where("video_scenes", project_id=pid), key=lambda r: r["idx"]); nar = _file(db, pid, "narration"); ass = _file(db, pid, "subtitles"); durs = nar["meta"]["scene_durs"]
     ctx.drive.download(nar["drive_file_id"], work / "narration.wav"); ctx.drive.download(ass["drive_file_id"], work / "subtitles.ass")
@@ -516,9 +517,11 @@ def _render(ctx: Ctx, job: dict) -> dict:
         clips.append(render.scene_clip({"idx": s["idx"], "dur": d, "kind": kind, "path": path, "on_screen": s["on_screen"],
                                         **({"card_path": work / f"card{s['idx']}.png", "card_anim": "none", "bg_seed": 0, "simple": True, "kind": "motion"} if thread else {})}, work / f"clip_{s['idx']}.mp4", work, style, xf if (s["idx"] < len(scenes) - 1 or end_on) else 0, hook=(s["idx"] == 0),
                                        card_y=(0.07 if has_char else None)))      # キャラがいる動画は図解を上部に寄せる
+    lap(f"素材・クリップ準備 {len(clips)}本")
     if thread and nar["meta"].get("thread_chars"):          # まとめ風+キャラ: 常に表示(レス中は両端の一番下から顔だけ、喋る時にぴょんと出てくる)
         tc = _thread_cast(ctx, p); overlay, char_info = _dialogue_overlay(ctx, p, tc, [dict(s) for s in scenes], durs, nar["meta"], work / "narration.wav", [None] * len(scenes), prefix="char_") if tc else (None, {})
     else: overlay, char_info = (None, {}) if thread else _character_overlay(ctx, p, [dict(s) for s in scenes], durs, nar["meta"], work / "narration.wav", [work / f"card{s['idx']}.png" for s in scenes])
+    lap("キャラ準備")
     smood = ((sc.get("scenes") or [{}])[0] or {}).get("bgm_mood")
     mood = smood if smood in ("calm", "upbeat", "tense", "cinematic") and (g.get("bgm") or {}).get("follow_script", True) else ((g.get("bgm") or {}).get("mood") or "calm")      # 台本の内容に合う雰囲気
     bgm_path = _bgm(ctx, g, mood, work, pid); sfx_path = _sfx(ctx, work)
@@ -543,7 +546,9 @@ def _render(ctx: Ctx, job: dict) -> dict:
     if ttl and style.get("title_intro", True):              # 冒頭のタイトル画面(SEは冒頭のドン)
         TS.compose((cards.W, cards.H), ttl, mood, bg=_Im.open(ill) if ill else None, char=chimg, emphasis=emph,
                    palette=style.get("thread_bg") or style.get("bg"), seed=pid).save(work / "title.png"); title_png = work / "title.png"
-    render.assemble(clips, rdurs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, title_png=title_png, title_dur=float(nar["meta"].get("title_dur") or 1.8), bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx_events=sfx_events, fontsdir=ctx.fontsdir, overlay=overlay)
+    lap("合成開始")
+    render.assemble(clips, rdurs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, title_png=title_png, title_dur=float(nar["meta"].get("title_dur") or 1.8), bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx_events=sfx_events, fontsdir=ctx.fontsdir, overlay=overlay, preset=("veryfast" if is_long(p) else "medium"))
+    lap(f"合成完了({sum(rdurs):.0f}秒の動画)")
     folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid)
     t_title = float(nar["meta"].get("title_dur") or 0) if title_png else 0.0          # サムネはタイトル画面ではなく本編から
     frame = render.extract_frame(out, min(t_title + 1.5, sum(durs) * 0.6), work / "frame.png")       # サムネ: 本編の一コマ(ぼかす) or AIイラスト + キャラ + タイトル
