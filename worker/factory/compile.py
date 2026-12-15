@@ -51,6 +51,10 @@ def create(db, genre: dict, kind: str, sources: list[dict], theme: str | None = 
     """総集編のプロジェクトを作って compile ジョブを入れる。"""
     now = (now or dt.datetime.now(JST)).astimezone(JST)
     title = (f"【{theme}総集編】{genre['name']} 一気見まとめ" if kind == "long" else f"【総集編】{genre['name']}まとめ{len(sources)}本 一気見【{now.year}年{now.month}月】")
+    from . import lang as L
+    code = L.of(genre)
+    if code != "ja":                                                               # 外国語チャンネル: タイトルもその言語(元動画のタイトルは既にその言語)
+        title = f"[{L.t(code, 'compilation')}] {theme + ' — ' if kind == 'long' and theme else ''}{len(sources)} videos in one go ({now:%Y-%m})" if code.startswith("en") else f"[{L.t(code, 'compilation')}] {theme or ''} ({now:%Y-%m})".replace(" ()", "")
     p = db.insert("video_projects", {"genre_id": genre["id"], "month": now.strftime("%Y-%m"), "title": title[:100], "format": "compilation", "source_ids": [s["id"] for s in sources],
                                      "topic": {"title": title, "compilation": kind, "theme": theme}, "status": "render", "stage": "render",
                                      "duration_target": int(min(sum(float(s["duration_sec"] or 60) for s in sources), 3600)), "idempotency_key": f"compile:{genre['id']}:{kind}:{theme or ''}:{now.date()}"})
@@ -123,7 +127,7 @@ def h_compile(ctx, job: dict) -> dict:
                 except Exception: pass
         bgimg = Image.open(ill) if ill else (Image.open(collage_thumb(thumbs, "", style, work / "collage.jpg", text=False)) if thumbs else None)
         op = work / "title.png"; TS.compose((cards.W, cards.H), p["title"], mood, bg=bgimg, char=chimg, palette=style.get("bg"), seed=pid, art=bool(ill)).save(op)
-        parts.append(still(op, 3.0, work / "p_000.mp4")); chapters.append((0.0, "オープニング")); t = 3.0
+        parts.append(still(op, 3.0, work / "p_000.mp4")); chapters.append((0.0, __import__("factory.lang", fromlist=["t"]).t(__import__("factory.lang", fromlist=["of"]).of(g), "opening"))); t = 3.0
         for i, s in enumerate(srcs, 1):
             src = ctx.drive.download(s["final_drive_file_id"], work / f"src_{i}.mp4")
             fin = db.one("select meta from generated_files where project_id=%s and kind='final' order by created_at desc limit 1", [s["id"]])
@@ -131,7 +135,7 @@ def h_compile(ctx, job: dict) -> dict:
             pr = render.probe(src); v = next(x for x in pr["streams"] if x["codec_type"] == "video")
             seg = segment(src, work / f"p_{i:03d}.mp4", trim, chapter_overlay(i, s["title"] or "", work / f"ch_{i}.png", int(v["height"]) > int(v["width"])))
             chapters.append((t, f"#{i} {s['title'] or ''}")); t += _dur(seg); parts.append(seg)
-        parts.append(still(cards.endcard(), cards.ENDCARD_SEC, work / "p_end.mp4"))     # 高評価・チャンネル登録は最後に1回だけ
+        parts.append(still(cards.endcard(code=__import__("factory.lang", fromlist=["of"]).of(g)), cards.ENDCARD_SEC, work / "p_end.mp4"))     # 高評価・チャンネル登録は最後に1回だけ
         out = concat(parts, work / f"{pid}_v{p['version']}.mp4")
     dur = _dur(out)
     thumb = work / "thumbnail.jpg"; TS.compose_checked((1280, 720), p["title"], mood, chars=chimg, bg=bgimg, seed=pid, art=bool(ill))[0].save(thumb, quality=90)       # 総集編専用サムネ
@@ -148,8 +152,10 @@ def h_compile(ctx, job: dict) -> dict:
     chap = "\n".join(f"{ts(a)} {b}" for a, b in chapters)
     from .crosspromo import youtube_block
     yb = youtube_block(db, g["id"])
-    desc = (f"{p['title']}\n\n【チャプター】\n{chap}\n\n" + (yb + "\n\n" if yb else "") + "\n".join(credits))[:5000]
-    tags = [f"#{g['name']}", "#総集編", "#まとめ"]
+    from . import lang as L
+    code = L.of(g); chl = "【チャプター】" if code == "ja" else f"[{L.t(code, 'chapters')}]"
+    desc = (f"{p['title']}\n\n{chl}\n{chap}\n\n" + (yb + "\n\n" if yb else "") + "\n".join(credits))[:5000]
+    tags = [f"#{g['name']}", "#総集編", "#まとめ"] if code == "ja" else ["#" + L.t(code, "compilation").replace(" ", ""), "#shorts"]
     db.q("""insert into metadata(project_id,platform,title,caption,description,hashtags,credits) values(%s,'youtube',%s,%s,%s,%s,%s)
             on conflict (project_id,platform) do update set title=excluded.title,caption=excluded.caption,description=excluded.description,hashtags=excluded.hashtags,credits=excluded.credits""",
          [pid, p["title"], p["title"], desc, tags, "\n".join(credits)])

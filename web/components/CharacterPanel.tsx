@@ -6,6 +6,7 @@ import { ActionButton, api, Busy, Field } from "./ui";
 import { Uploader, uploadToDrive } from "./Uploader";
 import { VoicePicker } from "./VoicePicker";
 import { Icon } from "@/components/Icon";
+import { TTS_VOICES } from "@/lib/lang";
 
 const GenrePicker = ({ genres, sel, setSel }: { genres: { id: string; name: string }[]; sel: string[]; setSel: (v: string[]) => void }) =>
   <div className="flex flex-wrap gap-2">{genres.map((g) => <button type="button" key={g.id} aria-pressed={sel.includes(g.id)} className={`btn ${sel.includes(g.id) ? "btn-acc" : ""}`} onClick={() => setSel(sel.includes(g.id) ? sel.filter((x) => x !== g.id) : [...sel, g.id])}>{g.name}</button>)}</div>;
@@ -151,6 +152,7 @@ export function RightsPanel({ characterId, character, rights }: { characterId: s
       <label className="flex items-center gap-2"><input type="checkbox" checked={f.originality_checked} onChange={(e) => setF({ ...f, originality_checked: e.target.checked })} /> 既存キャラクター・著名人に似ていないことを確認した</label></div>
     <div className="card p-3 grid grid-cols-2 gap-3"><h3 className="font-bold col-span-2">声（VOICEVOX）とキャラ設定</h3>
       <div className="col-span-2"><VoicePicker value={v.speaker ?? 3} onChange={(id, cr) => setV({ ...v, speaker: id, credit: cr })} /></div>
+      <div className="col-span-2"><Field label="外国語チャンネルでの声(Gemini TTS)" hint="英語などの動画に出る時の声。日本語の動画では上のVOICEVOXの声を使います"><select className="inp" value={v.tts_voice ?? ""} onChange={(e) => setV({ ...v, tts_voice: e.target.value || undefined })}><option value="">おまかせ</option>{TTS_VOICES.map(([k, d]) => <option key={k} value={k}>{k}（{d}）</option>)}</select></Field></div>
       <Field label="話速"><input className="inp" type="number" step="0.05" value={v.speed ?? 1.05} onChange={(e) => setV({ ...v, speed: +e.target.value })} /></Field><Field label="標準レイアウト"><select className="inp" value={lay} onChange={(e) => setLay(e.target.value)}>{[["left", "左"], ["right", "右"], ["bottom", "下部"], ["center", "中央"], ["small", "小さめ"]].map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
       <div className="col-span-2"><Field label="口調・性格（台本に反映）"><textarea className="inp" rows={2} value={per} onChange={(e) => setPer(e.target.value)} /></Field></div></div>
     <button className="btn btn-acc">保存</button>{msg && <span role="status" className="ml-3 text-sm text-emerald-300">{msg}</span>}</form>;

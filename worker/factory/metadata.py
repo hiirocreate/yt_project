@@ -5,19 +5,21 @@ from .config import JST
 
 LIMITS = {"youtube": {"title": 100, "desc": 5000, "tags": 5}, "tiktok": {"title": 90, "desc": 2200, "tags": 5}}
 
-def credits_block(sources: list[dict], voice_credit: str, asset_credits: list[str], ai: bool) -> str:
+def credits_block(sources: list[dict], voice_credit: str, asset_credits: list[str], ai: bool, code: str = "ja") -> str:
+    from .lang import t
     out = []
     if sources:
-        out.append("【出典】"); out += [f"・{s.get('title') or s['url']} {s['url']}" + (f" ({s['license']})" if s.get("license") else "") for s in sources[:5]]
+        out.append("【出典】" if code == "ja" else f"[{t(code, 'sources')}]"); out += [f"・{s.get('title') or s['url']} {s['url']}" + (f" ({s['license']})" if s.get("license") else "") for s in sources[:5]]
     if voice_credit: out.append(voice_credit)
     out += asset_credits
-    if ai: out.append("※一部の映像はAIで生成しています")
+    if ai: out.append("※一部の映像はAIで生成しています" if code == "ja" else t(code, "ai"))
     return "\n".join(out)
 
 def build(script: dict, genre: dict, sources: list[dict], voice_credit: str, asset_credits: list[str], contains_ai: bool) -> dict:
     pol = genre.get("hashtag_policy") or {}; mx = int(pol.get("max", 5)); out = {}
     base_tags = [t if t.startswith("#") else f"#{t}" for t in (script.get("hashtags") or [])]
-    credits = credits_block(sources, voice_credit, asset_credits, contains_ai)
+    from .lang import of
+    credits = credits_block(sources, voice_credit, asset_credits, contains_ai, of(genre))
     for plat in ("youtube", "tiktok"):
         L = LIMITS[plat]; tags = list(dict.fromkeys(base_tags + (pol.get(plat) or [])))[:min(mx, L["tags"])]
         title = script["title"][:L["title"]]

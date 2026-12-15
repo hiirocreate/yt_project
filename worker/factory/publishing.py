@@ -18,6 +18,8 @@ def h_drive_upload(ctx: Ctx, job: dict) -> dict:
     ctx.drive.ensure_space(50 * 1024 * 1024, db.setting("storage")["min_free_gb"]); folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid); work = ctx.tmp(f"up_{pid}")
     chrow = db.get("characters", p["character_id"]) if p["character_id"] else None
     voice_credit = ((chrow["voice"] or {}).get("credit") if chrow else None) or (g.get("voice") or {}).get("credit", "")
+    from . import lang as L
+    if not L.is_ja(g): voice_credit = "Voice: AI (Google Gemini TTS)"           # 外国語の読み上げはGemini TTS(AI音声であることを明記)
     char_credits = [r["credit_text"] for r in db.q("select credit_text from character_rights where character_id=%s and credit_text is not null and credit_text <> ''", [p["character_id"]])] if chrow else []
     asset_rows = db.q("""select l.attribution_required, l.credit_text from asset_usages u join asset_licenses l on l.asset_id=u.asset_id where u.project_id=%s""", [pid])
     meta = md.build({"title": sc["title"], "caption": sc["captions"], "hook": sc["hook"], "hashtags": sc["hashtags"]}, g, sc["sources"], voice_credit, licensing.credit_lines(asset_rows) + char_credits, bool(p["contains_ai"]))
@@ -28,7 +30,8 @@ def h_drive_upload(ctx: Ctx, job: dict) -> dict:
         chs = ((sc.get("scenes") or [{}])[0] or {}).get("chapters") or []; nar = _file(db, pid, "narration"); durs = (nar or {}).get("meta", {}).get("scene_durs") or []
         if len(chs) >= 3 and durs:
             lines = [f"{ts(0 if i == 0 else sum(durs[:c['scene']]))} {c['title']}" for i, c in enumerate(chs)]
-            meta["youtube"]["description"] = (meta["youtube"]["description"].split("\n\n", 1)[0] + "\n\n【チャプター】\n" + "\n".join(lines) + "\n\n" + meta["youtube"]["credits"])[:5000]
+            chl = "【チャプター】" if L.is_ja(g) else f"[{L.t(L.of(g), 'chapters')}]"
+            meta["youtube"]["description"] = (meta["youtube"]["description"].split("\n\n", 1)[0] + f"\n\n{chl}\n" + "\n".join(lines) + "\n\n" + meta["youtube"]["credits"])[:5000]
         meta = {k: v for k, v in meta.items() if k != "tiktok"}
     for plat, m in meta.items():
         db.q("""insert into metadata(project_id,platform,title,caption,description,hashtags,credits) values(%s,%s,%s,%s,%s,%s,%s)
@@ -153,7 +156,9 @@ def h_publish_youtube(ctx: Ctx, job: dict) -> dict:
     if vis == "public" and sched and sched > ctx.now() + dt.timedelta(minutes=5):           # 予約時刻ちょうどに公開(非公開でアップ→指定時刻に公開)
         vis, publish_at = "private", sched.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     from . import growth
-    meta = {**meta, "description": growth.enrich_description(db, ch, p, meta["description"])}          # 関連動画・シリーズへの導線
+    from . import lang as L
+    code = L.of(db.get("genres", p["genre_id"])); yl = {"en-gb": "en-GB", "pt": "pt-BR"}.get(code, code)
+    meta = {**meta, "description": growth.enrich_description(db, ch, p, meta["description"]), "language": yl}          # 関連動画・シリーズへの導線 / 動画の言語
     if (ch.get("promo_text") or "").strip(): meta["description"] = (meta["description"] + "\n\n" + ch["promo_text"].strip())[:5000]   # 自分の別チャンネルの紹介
     try:
         res = yt.upload(video, meta, bool(p["contains_ai"]), vis, publish_at, on_progress=lambda f: progress(db, pj["id"], 10 + int(f * 85)))

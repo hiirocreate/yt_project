@@ -246,16 +246,18 @@ ENDCARD_SEC = 3.0
 ENDCARD_FILE = Path(__file__).resolve().parent.parent / "assets" / "endcard.png"
 ENDCARD_FILE_LAND = Path(__file__).resolve().parent.parent / "assets" / "endcard_landscape.png"      # 横長動画用(1920x1080)
 
-def endcard(dest: Path | None = None) -> Path:
+def endcard(dest: Path | None = None, code: str = "ja") -> Path:
     """動画の最後の「高評価・チャンネル登録」画面(読み上げなし・3秒)。全動画で同じ画像を使う(assets/endcard.png)。
     ファイルが無い時だけ、ここで1回作って保存する。差し替えたい時は assets/endcard.png を置き換える(1080x1920)。"""
     land = W > H; p = dest or (ENDCARD_FILE_LAND if land else ENDCARD_FILE)
+    if code != "ja" and not dest: p = p.with_name(p.stem + f"_{code}.png")       # 外国語チャンネルは言語ごとの画像(初回に作って保存)
     if p.exists(): return p
+    from .lang import t as _t
     Y = {"t1": 230, "t2": 330, "p1": 450, "p2": 630, "ft": 870, "px": 560} if land else {"t1": 560, "t2": 680, "p1": 860, "p2": 1060, "ft": 1300, "px": 170}
     img = gradient("#141a2e", "#05070d", (W, H)).convert("RGBA"); d = ImageDraw.Draw(img)
     f1 = font(84, "impact"); f2 = font(64); f3 = font(46)
-    headline(d, (W / 2, Y["t1"]), "見てくれて", f1)
-    headline(d, (W / 2, Y["t2"]), "ありがとう！", f1)
+    headline(d, (W / 2, Y["t1"]), _t(code, "thanks1"), f1)
+    headline(d, (W / 2, Y["t2"]), _t(code, "thanks2"), f1)
     def pill(y, label, bg, fg, icon):                                     # YouTubeのボタン風(角丸)+手描きアイコン
         x0, x1 = Y["px"], W - Y["px"]; d.rounded_rectangle([x0, y, x1, y + 150], radius=75, fill=bg + (255,))
         cx, cy = x0 + 110, y + 75; icon(cx, cy, fg)
@@ -266,7 +268,7 @@ def endcard(dest: Path | None = None) -> Path:
     def bell(cx, cy, c):                                                  # 通知(ベル)
         d.pieslice([cx - 36, cy - 44, cx + 36, cy + 28], 180, 360, fill=c + (255,)); d.rectangle([cx - 36, cy - 9, cx + 36, cy + 22], fill=c + (255,))
         d.rounded_rectangle([cx - 46, cy + 18, cx + 46, cy + 30], radius=6, fill=c + (255,)); d.ellipse([cx - 11, cy + 30, cx + 11, cy + 48], fill=c + (255,))
-    pill(Y["p1"], "高評価", (255, 255, 255), (20, 20, 28), thumb)
-    pill(Y["p2"], "チャンネル登録", (230, 33, 23), (255, 255, 255), bell)
-    d.text((W / 2, Y["ft"]), "次の動画もお楽しみに", font=f3, fill=(200, 208, 230, 255), anchor="mm")
+    pill(Y["p1"], _t(code, "like"), (255, 255, 255), (20, 20, 28), thumb)
+    pill(Y["p2"], _t(code, "sub"), (230, 33, 23), (255, 255, 255), bell)
+    d.text((W / 2, Y["ft"]), "次の動画もお楽しみに" if code == "ja" else _t(code, "follow"), font=f3, fill=(200, 208, 230, 255), anchor="mm")
     p.parent.mkdir(parents=True, exist_ok=True); img.convert("RGB").save(p); return p

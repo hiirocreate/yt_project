@@ -28,9 +28,21 @@ def _kind(c: str) -> str:
     if c in OPEN: return "o"
     return "x"
 
+def _latin(c: str) -> bool: return c.isascii() or "À" <= c <= "ɏ"
+
+def is_latin(text: str) -> bool:
+    """英語・スペイン語などの文(単語をスペースで区切る言語)か。"""
+    letters = [c for c in text if c.isalpha()]
+    return bool(letters) and sum(1 for c in letters if _latin(c)) / len(letters) > 0.6
+
+def wlen(p: str) -> float:
+    """画面上の幅の目安(全角1文字=1、半角の英字=0.55)。日本語と外国語で同じ行の長さの基準を使う。"""
+    return sum(0.55 if _latin(c) else 1.0 for c in p)
+
 def phrases(text: str) -> list[str]:
     """文節に近い単位へ分割(辞書不要の簡易版)。ひらがなの後に漢字/カタカナ/数字/英字が来たら区切る。
-    数字+単位、カタカナ語、送り仮名・助詞、閉じ括弧・句読点は前に付ける。"""
+    数字+単位、カタカナ語、送り仮名・助詞、閉じ括弧・句読点は前に付ける。外国語(英語など)は単語ごと(後ろのスペース込み)。"""
+    if is_latin(text): return re.findall(r"\S+\s*", text)
     out: list[str] = []; cur = ""
     for i, c in enumerate(text):
         k = _kind(c); prev = _kind(text[i - 1]) if i else ""
@@ -65,6 +77,7 @@ def mora_weight(c: str) -> float:
     """1文字あたりのおおよその読み時間(モーラ数)。音声の時刻を文字へ配分するのに使う。"""
     k = _kind(c)
     if c in SMALL and c != "ー": return 0.15
+    if c == " ": return 0.15
     return {"h": 1.0, "k": 1.0, "K": 1.8, "d": 2.0, "a": 1.3, "p": 0.0, "o": 0.0}.get(k, 0.6)
 
 def _strip_end(s: str) -> str:
@@ -74,21 +87,21 @@ def blocks(text: str) -> list[list[str]]:
     """文 → 画面ごとの文節リスト(最大2行ぶん)。句読点・文の区切りを優先。"""
     ps = phrases(text); out: list[list[str]] = []; cur: list[str] = []; n = 0
     for p in ps:
-        if cur and n + len(p) > MAX_BLOCK: out.append(cur); cur = []; n = 0
-        cur.append(p); n += len(p)
-        if p[-1] in PUNCT and n >= MAX_LINE: out.append(cur); cur = []; n = 0
+        if cur and n + wlen(p) > MAX_BLOCK: out.append(cur); cur = []; n = 0
+        cur.append(p); n += wlen(p)
+        if p.rstrip()[-1:] in PUNCT and n >= MAX_LINE: out.append(cur); cur = []; n = 0
     if cur:
-        if out and n <= 3 and sum(len(x) for x in out[-1]) + n <= MAX_BLOCK + 4: out[-1] += cur
+        if out and n <= 3 and sum(wlen(x) for x in out[-1]) + n <= MAX_BLOCK + 4: out[-1] += cur
         else: out.append(cur)
     return out
 
 def wrap(ps: list[str]) -> list[list[str]]:
     """文節を1〜2行へ。長ければ真ん中に近い文節の切れ目で改行(行頭禁則は文節分割で回避済み)。"""
-    total = sum(len(p) for p in ps)
+    total = sum(wlen(p) for p in ps)
     if total <= MAX_LINE + 1 or len(ps) == 1: return [ps]
     best, cut, acc = None, 1, 0
     for i in range(1, len(ps)):
-        acc += len(ps[i - 1]); score = abs(total / 2 - acc) - (3 if ps[i - 1][-1] in PUNCT else 0)
+        acc += wlen(ps[i - 1]); score = abs(total / 2 - acc) - (3 if ps[i - 1].rstrip()[-1:] in PUNCT else 0)
         if best is None or score < best: best, cut = score, i
     return [ps[:cut], ps[cut:]]
 

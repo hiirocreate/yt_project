@@ -25,7 +25,7 @@ def generate(llm, db, topic: dict, genre: dict, target_sec: int, material: str, 
     thread = (genre.get("style") or {}).get("format") == "thread"
     o, _ = llm.json(f"""YouTubeの横長動画(約{target_sec // 60}分)の構成を考えてください。ショートではなく、じっくり見ごたえのある内容にします。
 テーマ: {topic['title']} / 切り口: {topic.get('angle','')} / ジャンル: {genre['name']} / 形式: {'2chまとめ風のスレッド' if thread else '解説'}
-{n}個の章に分け、章ごとに違う見どころ(導入→掘り下げ→意外な事実→盛り上がり→締め)を作る。同じ話を繰り返さない。
+{n}個の章に分け、章ごとに違う見どころ(導入→掘り下げ→意外な事実→盛り上がり→締め)を作る。同じ話を繰り返さない。{__import__("factory.lang", fromlist=["instruction"]).instruction(__import__("factory.lang", fromlist=["of"]).of(genre))}
 【調査資料(これ以外の事実を足さない)】{(material or '')[:2500]}
 タイトルは YouTube の横長動画で実際にクリックされる言い方(40字以内、結論は伏せる。誇張・嘘は禁止){'。【悲報】【朗報】などで始める' if thread else ''}。
 出力JSON: {{"title":"","title_emphasis":"タイトルの中で一番目立たせたい語(タイトルに含まれる文字列そのまま)","thread_title":"","chapters":[{{"title":"章の見出し(15字以内)","point":"この章で扱う内容"}}]}}""", temperature=0.8)

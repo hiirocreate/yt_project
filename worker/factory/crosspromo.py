@@ -15,12 +15,17 @@ def accounts(db, genre_id, platform: str) -> list[dict]:
 def enabled(db) -> bool:
     return bool(db.setting("growth").get("cross_promo", True))
 
+def _code(db, genre_id) -> str:
+    from .lang import of
+    return of(db.get("genres", genre_id)) if genre_id else "ja"
+
 def youtube_block(db, genre_id) -> str:
     """YouTubeの概要欄に足す文(TikTokの紹介)。紹介先が無ければ空。"""
     if not enabled(db): return ""
+    from .lang import t
     tts = [a for a in accounts(db, genre_id, "tiktok") if a.get("profile_url") or a.get("handle")]
     if not tts: return ""
-    lines = ["▼TikTokでも毎日投稿中！ショートの新作はこちら"]
+    lines = [t(_code(db, genre_id), "tt_promo")]
     for a in tts[:2]: lines.append(f"{a['display_name'] or a['handle']} {a['profile_url'] or 'https://www.tiktok.com/' + a['handle']}")
     return "\n".join(lines)
 
@@ -30,7 +35,8 @@ def tiktok_line(db, genre_id, long_enabled: bool = False) -> str:
     yts = accounts(db, genre_id, "youtube")
     if not yts: return ""
     a = yts[0]; name = a["display_name"] or a["handle"]                       # IDではなくチャンネル名(覚えやすい・検索しやすい)
-    return f"▶YouTube「{name}」で{'長編・総集編も' if long_enabled else '他の動画も'}公開中！プロフィールのリンクから見られます"
+    from .lang import t
+    c = _code(db, genre_id); return t(c, "yt_promo", name=name, what=t(c, "yt_long" if long_enabled else "yt_other"))
 
 def apply(db, genre: dict, meta: dict) -> dict:
     """投稿メタデータ(媒体別)に相互紹介を足す。"""

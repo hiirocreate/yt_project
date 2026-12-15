@@ -81,7 +81,10 @@ def genre_for(db: Repo, p: dict) -> dict:
     g = db.get("genres", p["genre_id"])
     if is_long(p):
         from .longform import genre_view
-        return genre_view(g)
+        g = genre_view(g)
+    from . import lang as L
+    if not L.is_ja(g) and (g.get("style") or {}).get("format") == "thread":     # まとめ風(2ch/なんJ)は日本語だけ。外国語は通常の構成で作る
+        g = {**g, "style": {**(g.get("style") or {}), "format": "standard"}}
     return g
 
 _COLS: dict[tuple, bool] = {}
@@ -165,9 +168,11 @@ def h_script(ctx: Ctx, job: dict) -> dict:
     ver = (db.one("select coalesce(max(version),0)+1 v from video_scripts where project_id=%s", [p["id"]]) or {"v": 1})["v"]
     if script.get("bgm_mood") and script.get("scenes"): script["scenes"][0]["bgm_mood"] = script["bgm_mood"]       # 台本が選んだBGMの雰囲気を保存
     if script.get("title_emphasis") and script.get("scenes"): script["scenes"][0]["title_emphasis"] = script["title_emphasis"]     # サムネ・タイトル画面で目立たせる語
+    if script.get("thumb") and script.get("scenes"): script["scenes"][0]["thumb"] = script["thumb"]                              # サムネの表情(内容に合わせて台本が選ぶ)
     db.insert("video_scripts", {"project_id": p["id"], "version": ver, "title": script["title"], "hook": script.get("hook"), "narration": script["narration"], "scenes": script["scenes"],
                                 "captions": script.get("caption"), "hashtags": script.get("hashtags", []), "facts": report, "sources": got["sources"], "similarity": sim, "structure": structure})
-    set_project(db, p["id"], title=script["title"], status="assets", stage="assets")
+    ja_note = {k: script[k] for k in ("title_ja", "summary_ja") if script.get(k)}   # 外国語の動画: 管理画面に出す日本語訳
+    set_project(db, p["id"], title=script["title"], status="assets", stage="assets", **({"topic": {**(p.get("topic") or {}), **ja_note}} if ja_note else {}))
     enqueue_next(db, "assets", p["id"]); return {"title": script["title"], "structure": structure, "sources": len(got["sources"])}
 
 # ---------------------------------------------------------------- assets
@@ -268,16 +273,26 @@ def thread_voice_pool(st: dict, vset: dict, chara_voices: list) -> list[int]:
 
 def h_voice(ctx: Ctx, job: dict) -> dict:
     db = ctx.db; pid = str(job["project_id"]); p = db.get("video_projects", pid); g = genre_for(db, p); q = db.setting("quality")
-    if not ctx.voicevox or not ctx.voicevox.alive(): raise PermanentError("VOICEVOX Engineに接続できません（voice-generation.ymlのserviceコンテナを確認）")
+    from . import lang as L
+    code = L.of(g); ja = code == "ja"
+    if ja:
+        engine = ctx.voicevox
+        if not engine or not engine.alive(): raise PermanentError("VOICEVOX Engineに接続できません（voice-generation.ymlのserviceコンテナを確認）")
+    else:                                                                       # 外国語: Gemini 3.8 Flash TTS
+        from .voice import GeminiTTS
+        engine = getattr(ctx, "tts", None) or GeminiTTS(ctx.env.gemini_key or ctx.env.gemini_paid_key); ctx.tts = engine
+        if not engine.alive(): raise PermanentError("外国語の読み上げ(Gemini TTS)に使うGeminiのAPIキーがありません（GitHubのSecretsにGEMINI_API_KEYを設定してください）")
     scenes = sorted(db.where("video_scenes", project_id=pid), key=lambda r: r["idx"]); work = ctx.tmp(f"voice_{pid}"); folders = ctx.drive.project_folders(genre_dir(db, g), p["month"], pid)
     dictionary = {**db.setting("reading_dict"), **(g.get("voice") or {}).get("dictionary", {})} if db.one("select 1 from system_settings where key='reading_dict'") else (g.get("voice") or {}).get("dictionary", {})
-    narr = "".join(s["narration"] for s in scenes); wav = work / "narration.wav"
+    narr = ("" if ja else " ").join(s["narration"] for s in scenes); wav = work / "narration.wav"      # 外国語は文の区切り(". ")が消えないようにスペースでつなぐ
     chrow = db.get("characters", p["character_id"]) if p["character_id"] else None
     vset = {**g["voice"], **({k: v for k, v in (chrow["voice"] or {}).items() if k != "credit"} if chrow else {})}      # キャラ設定(VOICEVOX話者等)を優先
-    from . import reading
-    dictionary = {**reading.llm_readings(ctx.llm, narr), **dictionary}            # 難読語・同形異音語の読み(LLM) < 登録辞書(優先)
     cast = cast_of(db, p); sc_script = _latest_script(db, pid)["scenes"] or []
-    dictionary = {**dictionary, **name_readings([chrow] + [m["row"] for m in cast])}     # キャラ名の読み(設定があれば最優先)
+    if ja:
+        from . import reading
+        dictionary = {**reading.llm_readings(ctx.llm, narr), **dictionary}            # 難読語・同形異音語の読み(LLM) < 登録辞書(優先)
+        dictionary = {**dictionary, **name_readings([chrow] + [m["row"] for m in cast])}     # キャラ名の読み(設定があれば最優先)
+    else: dictionary = {}; vset = L.voice_for(g, vset)
     thread = bool(sc_script) and any((x.get("on_screen") or {}).get("post") for x in sc_script) and all((x.get("on_screen") or {}).get("post") or "chara_view" in (x.get("on_screen") or {}) for x in sc_script) and len(sc_script) == len(scenes)
     dialogue = not thread and len(cast) >= 2 and all(isinstance(x.get("lines"), list) and x["lines"] for x in sc_script) and len(sc_script) == len(scenes)
     chars: dict = {}
@@ -301,23 +316,29 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
         for i, it in enumerate(items):                    # 相づちレスは少し速く読み、前後の間を詰めてテンポよく流す
             if az[i]: it["voice"] = {**it["voice"], "speed": float(it["voice"].get("speed", 1.0)) + 0.1}
             if az[i] or (i + 1 < len(az) and az[i + 1]): it["voice"] = {**it["voice"], "pause": 0.06}
-        res = build_dialogue(ctx.voicevox, items, wav, dictionary); counts = [1] * len(scenes)
+        res = build_dialogue(engine, items, wav, dictionary); counts = [1] * len(scenes)
     elif dialogue:    # 掛け合い: セリフごとに話者(キャラ)の声で合成
         voices = {m["role"]: {**g["voice"], **{k: v for k, v in (m["row"]["voice"] or {}).items() if k != "credit"}} for m in cast}
+        if not ja:                                                              # 外国語: キャラごとにGemini TTSの声(同じ声にならないように)
+            used: set = set()
+            for r_ in list(voices):
+                v_ = L.voice_for(g, voices[r_])
+                if v_["tts_voice"] in used: v_["tts_voice"] = next((x for x in ("Puck", "Kore", "Charon", "Leda", "Fenrir", "Aoede") if x not in used), v_["tts_voice"])
+                used.add(v_["tts_voice"]); voices[r_] = v_
         from .voice import emotional_voice
         spk_list = ((db.setting("voicevox_speakers") or {}).get("list") or [])
-        items = [{"text": l["text"], "speaker": l["speaker"], "voice": emotional_voice(voices.get(l["speaker"], vset), l.get("emotion"), l["text"], spk_list)} for x in sc_script for l in x["lines"]]
-        res = build_dialogue(ctx.voicevox, items, wav, dictionary); counts = [len(x["lines"]) for x in sc_script]
+        items = [{"text": l["text"], "speaker": l["speaker"], "voice": emotional_voice(voices.get(l["speaker"], vset), l.get("emotion"), l["text"], spk_list) if ja else L.voice_for(g, voices.get(l["speaker"], vset), l.get("emotion"))} for x in sc_script for l in x["lines"]]
+        res = build_dialogue(engine, items, wav, dictionary); counts = [len(x["lines"]) for x in sc_script]
     else:
-        res = build_narration(ctx.voicevox, narr, vset, wav, dictionary); counts = [len(split_sentences(s["narration"])) for s in scenes]
+        res = build_narration(engine, narr, vset, wav, dictionary); counts = [len(split_sentences(s["narration"])) for s in scenes]
     st_ = g.get("style") or {}; ttl = (p.get("title") or _latest_script(db, pid).get("title") or "").strip()
     if ttl and st_.get("title_intro", True) and st_.get("title_call", True):       # タイトルコール(メインキャラの声で。キャラがいなければナレーションの声)
         from .voice import prepend_title
         lead_v = (voice_for(next(iter(chars))) if thread and chars else voices.get(cast[0]["role"], vset) if dialogue and cast else vset)
         hook = (_latest_script(db, pid).get("hook") or "").strip()
-        short_hook = not is_long(p) and 0 < len(hook) <= 22                     # ショート: 0秒目にフックの一言(1〜2秒)。長いタイトルを読むと冒頭の引きが弱くなる
+        short_hook = not is_long(p) and 0 < len(hook) <= (22 if ja else 60)                     # ショート: 0秒目にフックの一言(1〜2秒)。長いタイトルを読むと冒頭の引きが弱くなる
         call = hook if short_hook else re.sub(r"[【】\[\]]", " ", ttl)
-        try: res = prepend_title(ctx.voicevox, res, call, {**lead_v, "speed": float(lead_v.get("speed", 1.0)) * (1.12 if short_hook else 1.05)}, dictionary, **({"lead": 0.08, "gap": 0.12} if short_hook else {}))
+        try: res = prepend_title(engine, res, call, {**lead_v, "speed": float(lead_v.get("speed", 1.0)) * (1.12 if short_hook else 1.05)}, dictionary, **({"lead": 0.08, "gap": 0.12} if short_hook else {}))
         except Exception: pass
     # シーンごとの尺 = 所属する文(セリフ)の合計。先頭は導入の無音、最後は余韻を含める
     sents = res["sentences"]; k = 0; durs = []; t0 = 0.0
@@ -325,7 +346,7 @@ def h_voice(ctx: Ctx, job: dict) -> dict:
         n = counts[i]; grp = sents[k:k + n]; k += n
         end = (sents[k]["start"] if k < len(sents) else res["duration"]) if grp else t0; durs.append(round(max(end - t0, 0.5 if thread else 1.2), 3)); t0 = end
     asr_res = None
-    if ctx.asr:
+    if ctx.asr and ja:                                                          # 誤読の検査(日本語だけ)
         try:
             heard = ctx.asr(wav); from . import asr as asrmod
             crit = [w for s in (p["topic"].get("keywords") or []) for w in [s]] + list(factcheck.numbers_in(narr))[:8]
@@ -550,7 +571,7 @@ def _render(ctx: Ctx, job: dict) -> dict:
                              library=_usable_assets(db, ["sfx"], g["slug"], ctx.now()), fetch=lambda a, dest: ctx.drive.download(a["drive_file_id"], dest))
     rdurs = list(durs)
     if end_on:
-        clips.append(render.still_clip(cards.endcard(), cards.ENDCARD_SEC, work / "clip_end.mp4")); tr = list(tr) + ["fade"]; rdurs.append(cards.ENDCARD_SEC)
+        clips.append(render.still_clip(cards.endcard(code=__import__("factory.lang", fromlist=["of"]).of(g)), cards.ENDCARD_SEC, work / "clip_end.mp4")); tr = list(tr) + ["fade"]; rdurs.append(cards.ENDCARD_SEC)
     ver = int(p["version"]); out = work / f"{pid}_v{ver}.mp4"
     from . import thumbstyle as TS
     from PIL import Image as _Im
@@ -570,7 +591,7 @@ def _render(ctx: Ctx, job: dict) -> dict:
     t_title = float(nar["meta"].get("title_dur") or 0) if title_png else 0.0          # サムネはタイトル画面ではなく本編から
     frame = render.extract_frame(out, min(t_title + 1.5, sum(durs) * 0.6), work / "frame.png")       # サムネ: 本編の一コマ(ぼかす) or AIイラスト + キャラ + タイトル
     bgimg = _Im.open(ill) if ill else _Im.open(frame).filter(__import__("PIL.ImageFilter", fromlist=["x"]).GaussianBlur(6))
-    cast_imgs = TS.character_images(ctx, p, mood, sc.get("thumb"))                                   # サムネ: 2キャラの回は2人並べることもある(毎回ではない)
+    cast_imgs = TS.character_images(ctx, p, mood, ((sc.get("scenes") or [{}])[0] or {}).get("thumb"))                                   # サムネ: 2キャラの回は2人並べることもある(毎回ではない)
     thumb_chars = cast_imgs if len(cast_imgs) >= 2 and random.Random(f"thumb2:{pid}").random() < 0.6 else (cast_imgs[:1] or chimg)
     tbg = None if ill else _thumb_asset(ctx, mood, pid, work, g.get("slug") or "")                       # 登録したサムネ素材(背景画像)があれば使う
     timg, thumb_qc = TS.compose_checked((1280, 720) if is_long(p) else (1080, 1920), ttl, mood, chars=thumb_chars, bg=_Im.open(tbg) if tbg else bgimg, emphasis=emph, seed=pid, art=bool(ill or tbg))

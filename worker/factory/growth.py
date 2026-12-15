@@ -114,7 +114,8 @@ def _new_title(ctx, v: dict, insights: dict) -> dict:
     r, _ = ctx.llm.json(f"""YouTubeショートのタイトルを、クリックされやすい別案に書き直してください。
 今のタイトル: {v['title']}
 このジャンルで伸びたタイトル(参考。真似しすぎない): {top[:5]}
-条件: 40字以内・内容は変えない(誇張・嘘・釣りの禁止)・冒頭に強い言葉・数字や疑問形の活用・今のタイトルと明確に違う切り口。
+条件: 40字以内(外国語なら70文字以内)・内容は変えない(誇張・嘘・釣りの禁止)・冒頭に強い言葉・数字や疑問形の活用・今のタイトルと明確に違う切り口。
+タイトルは今のタイトルと同じ言語で書く。
 出力JSON: {{"title":""}}""", temperature=0.9)
     t = (r.get("title") or "").strip(); return {"title": t} if t and t != v["title"] and len(t) <= 100 else {}
 
@@ -227,10 +228,13 @@ def enrich_description(db, ch: dict, project: dict, desc: str) -> str:
     if not db.setting("growth").get("desc_links", True): return desc
     rel = db.q("""select p.title, pj.external_id from publishing_jobs pj join video_projects p on p.id = pj.project_id where pj.channel_id=%s and pj.platform='youtube'
                   and pj.status='published' and p.genre_id=%s and pj.project_id<>%s and pj.external_id is not null order by pj.published_at desc limit 2""", [ch["id"], project["genre_id"], project["id"]])
+    from . import lang as L
+    code = L.of(db.get("genres", project["genre_id"]) if project.get("genre_id") else None)
     lines = [f"▶ {r['title']}\nhttps://www.youtube.com/shorts/{r['external_id']}" for r in rel]
     pl = (ch.get("playlists") or {}).get(playlist_key(project))
-    if pl and _playlist_on(db, project["genre_id"]): lines.append(f"▶ シリーズまとめ\nhttps://www.youtube.com/playlist?list={pl}")
-    return (desc + "\n\n【関連動画】\n" + "\n".join(lines)).strip() if lines else desc
+    if pl and _playlist_on(db, project["genre_id"]): lines.append(f"{L.t(code, 'series')}\nhttps://www.youtube.com/playlist?list={pl}")
+    rl = L.t(code, "related"); rl = rl if rl.startswith("【") else f"[{rl}]"
+    return (desc + f"\n\n{rl}\n" + "\n".join(lines)).strip() if lines else desc
 
 def on_published(ctx, ch: dict, project: dict, yt, video_id: str, script: dict | None) -> dict:
     """投稿直後: ジャンルの再生リストに追加、最初のコメント(問いかけ)を投稿。失敗しても投稿は成功のまま。"""
@@ -248,6 +252,7 @@ def on_published(ctx, ch: dict, project: dict, yt, video_id: str, script: dict |
         try:
             r, _ = ctx.llm.json(f"""YouTubeショート動画の投稿者として、動画の下に最初のコメントを1つ書いてください。視聴者が答えたくなる問いかけ(二択・体験・予想など)を40字以内で。
 宣伝・リンク・「チャンネル登録して」は書かない。動画タイトル: {project.get('title')} / 内容: {((script or {}).get('hook') or '')[:100]}
+コメントは動画タイトルと同じ言語で書く(外国語の動画なら、その言語で自然に。文字数はその言語で短く)。
 出力JSON: {{"comment":""}}""", temperature=0.8)
             c = (r.get("comment") or "").strip()
             if c and "http" not in c: out["comment_id"] = yt.post_comment(video_id, c[:120])

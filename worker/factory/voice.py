@@ -7,7 +7,7 @@ from .http import Http
 from .reading import normalize
 
 def split_sentences(text: str) -> list[str]:
-    parts = re.split(r"(?<=[。！？!?])\s*", text.strip())
+    parts = re.split(r"(?<=[。！？!?])\s*|(?<=\.)\s+", text.strip())          # 英語などは「. 」でも区切る(3.5 のような数字は切らない)
     return [p.strip() for p in parts if p.strip()]
 
 class Voicevox:
@@ -33,6 +33,45 @@ class Voicevox:
 
     def synth(self, text: str, v: dict) -> bytes: return self.synth_ex(text, v)[0]
 
+class GeminiTTS:
+    """外国語の読み上げ(Gemini 3.8 Flash TTS)。30種の声・130言語。文ごとに合成して正確なタイミングを得る(VOICEVOXと同じ使い方)。
+    口パク用の音素時刻は返さない(音量から口パクを作る)。style: 読み方の指示(楽しげに・驚いて など。読み上げられない)。"""
+    lang_ja = False
+    MODEL = "gemini-3.8-flash-tts"
+    def __init__(self, key: str, http: Http | None = None, model: str | None = None): self.key, self.http, self.model = key, http or Http(), model or self.MODEL
+
+    def alive(self) -> bool: return bool(self.key)
+
+    def synth(self, text: str, v: dict) -> bytes:
+        import base64
+        from .llm import GEMINI
+        item = {"type": "text", "text": text}
+        if v.get("style"): item["annotations"] = [{"type": "speech_metadata", "style": v["style"]}]
+        body = {"model": self.model, "input": [{"type": "user_input", "content": [item]}],
+                "response_format": {"type": "audio", "mime_type": "audio/l16", "sample_rate": 24000},
+                "generation_config": {"speech_config": [{"voice": v.get("tts_voice") or "Kore"}]}}
+        r = self.http.json("POST", f"{GEMINI}/interactions", headers={"x-goog-api-key": self.key}, json=body, service="gemini-tts", timeout=180)
+        data = next((c.get("data") for st in (r.get("steps") or []) for c in (st.get("content") or []) if isinstance(c, dict) and c.get("data")), None) \
+            or (r.get("output_audio") or {}).get("data")
+        if not data: raise RuntimeError("Gemini TTS: 音声が返りませんでした")
+        pcm = base64.b64decode(data)
+        if pcm[:4] == b"RIFF": rate, width, pcm = _wav_info(pcm)                   # WAVで返ってきた時はヘッダを外す
+        sp = float(v.get("speed", 1.0))
+        if abs(sp - 1.0) > 0.03: pcm = _atempo(pcm, sp)                           # 話速(音の高さは変えない)
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w: w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000); w.writeframes(pcm)
+        return buf.getvalue()
+
+def _atempo(pcm: bytes, speed: float) -> bytes:
+    import subprocess
+    r = subprocess.run(["ffmpeg", "-v", "error", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", "-", "-filter:a", f"atempo={max(0.5, min(speed, 2.0)):.3f}", "-f", "s16le", "-"],
+                       input=pcm, capture_output=True)
+    return r.stdout if r.returncode == 0 and r.stdout else pcm
+
+def _say(engine, s: str, dictionary) -> str:
+    """日本語だけ読み辞書・読み方の補正をかける(外国語の文はそのまま読む)。"""
+    return normalize(s, dictionary) if getattr(engine, "lang_ja", True) else s
+
 def _wav_info(b: bytes) -> tuple[int, int, bytes]:
     with wave.open(io.BytesIO(b)) as w: return w.getframerate(), w.getsampwidth(), w.readframes(w.getnframes())
 
@@ -41,7 +80,7 @@ def build_narration(engine: Voicevox, narration: str, voice: dict, dest: Path, d
     sents = split_sentences(narration); pause = float(voice.get("pause", 0.35)); timings = []; pcm = b""; rate = 24000; width = 2; t = lead
     events: list[dict] = []
     for s in sents:
-        spoken = normalize(s, dictionary)
+        spoken = _say(engine, s, dictionary)
         if not re.sub(r"[\s。、！？!?…ー・「」]", "", spoken): frames, q = b"\x00" * int(rate * 0.45) * width, None      # 読む文字が無い文
         else:
             if hasattr(engine, "synth_ex"): wav, q = engine.synth_ex(spoken, voice)
@@ -61,7 +100,7 @@ def build_dialogue(engine: Voicevox, items: list[dict], dest: Path, dictionary: 
     """掛け合い: items=[{text, voice, speaker}] をセリフごとに話者の声で合成して連結。口パクは話者ごとに分けて返す。"""
     timings, pcm, rate, width, t = [], b"", 24000, 2, lead; by: dict[str, list] = {}; allev: list = []
     for it in items:
-        v = it["voice"]; spoken = normalize(it["text"], dictionary)
+        v = it["voice"]; spoken = _say(engine, it["text"], dictionary)
         if not re.sub(r"[\s。、！？!?…ー・「」]", "", spoken):          # 「ｗｗｗ」だけのレスなど、読む文字が無い → 短い間だけ
             frames, q = b"\x00" * int(rate * 0.45) * width, None; dur = 0.45
         else:
@@ -113,8 +152,8 @@ def prepend_title(engine: Voicevox, res: dict, title: str, voice: dict, dictiona
     """タイトルコール: 冒頭にタイトルの読み上げ(メインキャラの声)を足し、以降の全タイミング(文・口パク・字幕用の区間)をその分だけ後ろへずらす。
     戻り値の res["title_dur"] = タイトル画面を出しておく長さ(読み上げが終わって一呼吸まで)。"""
     if not title.strip(): return res
-    if hasattr(engine, "synth_ex"): tw, _ = engine.synth_ex(normalize(title, dictionary), voice)
-    else: tw = engine.synth(normalize(title, dictionary), voice)
+    if hasattr(engine, "synth_ex"): tw, _ = engine.synth_ex(_say(engine, title, dictionary), voice)
+    else: tw = engine.synth(_say(engine, title, dictionary), voice)
     path = Path(res["path"]); rate, width, tf = _wav_info(tw)
     with wave.open(str(path)) as w: r0, w0, body = w.getframerate(), w.getsampwidth(), w.readframes(w.getnframes())
     if (r0, w0) != (rate, width): return res                                  # 形式が違う時は付けない(安全側)

@@ -45,7 +45,12 @@ def plan_topic(db: Repo, llm, genre: dict, count: int = 6, news: list[dict] | No
 条件: 視聴者の興味・話題性・検索されやすさ・70〜90秒で説明できる・独自の切り口が作れる・事実確認が可能であること。
 最近作ったタイトル(これらと似た企画は禁止): {recent}{hint}{news_block}
 出力: {{"topics":[{{"title":"","angle":"独自の切り口","keywords":["",""],"theme":"大分類","hook_idea":"",{'"news_ref":番号またはnull,' if news_block else ''}"interest":1-10,"search_demand":1-10,"originality":1-10,"feasibility":1-10}}]}}"""
-    data, _ = llm.json(prompt, system="日本語で回答。架空の統計や出来事を企画に含めない。", temperature=0.9)
+    from . import lang as L
+    code = L.of(genre)
+    if code != "ja":                                                          # 外国語チャンネル: その国の視聴者向けの企画。管理用に日本語訳も
+        prompt += (f"\n【言語】このチャンネルは{L.llm_name(code)}圏の視聴者向け。title・angle・keywords・hook_idea は{L.llm_name(code)}で書き、その国で関心が高い題材・その国の例を選ぶ。"
+                   "各案に \"title_ja\"(タイトルの日本語訳) も付ける。")
+    data, _ = llm.json(prompt, system="日本語で回答(外国語チャンネルの企画は指定の言語で)。架空の統計や出来事を企画に含めない。", temperature=0.9)
     cands = data["topics"] if isinstance(data, dict) else data
     thr = db.setting("quality")["similarity_block"]; ok = []
     for t in cands:

@@ -6,10 +6,12 @@ import { HoldPanel } from "@/components/HoldPanel";
 import { isPublishing, PublishBar } from "@/components/PublishBar";
 import { fmtDate, JOB_KIND, PROJECT_STATUS, PUB_STATUS } from "@/lib/labels";
 import { Icon } from "@/components/Icon";
+import { JaNote, LangBadge } from "@/components/LangNote";
+import { langOf } from "@/lib/lang";
 
 export default async function VideoDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params; const sb = await supabaseServer();
-  const { data: p } = await sb.from("video_projects").select("*, genres(name), characters(name)").eq("id", id).maybeSingle(); if (!p) notFound();
+  const { data: p } = await sb.from("video_projects").select("*, genres(*), characters(name)").eq("id", id).maybeSingle(); if (!p) notFound();
   const [{ data: scripts }, { data: scenes }, { data: jobs }, { data: qc }, { data: pubs }, { data: usage }, { data: meta }, { data: assets }] = await Promise.all([
     sb.from("video_scripts").select("*").eq("project_id", id).order("version", { ascending: false }).limit(1), sb.from("video_scenes").select("*").eq("project_id", id).order("idx"),
     sb.from("video_jobs").select("id,kind,status,error,attempts,updated_at").eq("project_id", id).order("created_at"), sb.from("quality_reports").select("*").eq("project_id", id).order("created_at", { ascending: false }).limit(1),
@@ -20,7 +22,7 @@ export default async function VideoDetail({ params }: { params: Promise<{ id: st
   const cast = Object.values(((fin?.[0]?.meta as any)?.character?.dialogue ?? {}) as Record<string, { name: string; level: string; notes?: string[]; warning?: boolean }>);
   const castBad = cast.filter((c) => c.level === "none" || c.warning);
   return <div>
-    <div className="flex items-start justify-between gap-3 mb-3"><div><h1 className="text-xl font-bold">{p.title ?? "（企画中）"}</h1><div className="text-sm text-slate-400">{(p as any).genres?.name}{(p as any).characters?.name ? ` ・ ${(p as any).characters.name}` : ""} ・ v{p.version}</div></div><Badge s={p.status} label={PROJECT_STATUS[p.status]} /></div>
+    <div className="flex items-start justify-between gap-3 mb-3"><div><h1 className="text-xl font-bold">{p.title ?? "（企画中）"} <LangBadge lang={langOf((p as any).genres)} /></h1><JaNote lang={langOf((p as any).genres)} topic={p.topic} /><div className="text-sm text-slate-400">{(p as any).genres?.name}{(p as any).characters?.name ? ` ・ ${(p as any).characters.name}` : ""} ・ v{p.version}</div></div><Badge s={p.status} label={PROJECT_STATUS[p.status]} /></div>
     {p.status === "hold" && <HoldPanel p={p as any} />}
     <div className="flex flex-wrap gap-2 mb-4">
       {["planned", "scripting", "assets", "voice", "render", "qc", "upload", "failed"].includes(p.status) && <ActionButton url={`/api/projects/${id}/action`} body={{ action: "kick" }} label="今すぐ処理を開始" done="起動しました。数分お待ちください" />}

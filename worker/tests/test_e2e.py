@@ -2,6 +2,7 @@
 import ast, base64, datetime as dt, json, math, os, re, struct, subprocess, wave, io
 from pathlib import Path
 import pytest
+import numpy as np
 from factory import budget, runner, stages, publishing
 from factory.config import Env
 from factory.context import Ctx
@@ -30,6 +31,13 @@ class FakeLLM:
             posts = [{"no": i + 1, "poster": "イッチ" if i % 4 == 0 else "ABCD"[i % 4], "text": (base * 3)[i % 7: i % 7 + per].rstrip("、"), "style": "normal", "reply_to": [i] if i else []} for i in range(n)]
             views = [{"posts": posts[i:i + 4], **({"chara": [{"speaker": "A", "text": "これは草", "emotion": "smile"}, {"speaker": "B", "text": "ほんまかいな", "emotion": "surprise"}]} if chars else {})} for i in range(0, n, 4)]
             return {"title": "【驚愕】富士山の高さの秘密", "thread_title": "富士山って実は3776mなんやな", "hook": "", "views": views, "caption": "まとめ", "hashtags": ["#2ch"], "facts": [], "bgm_mood": "upbeat"}, {"provider": "fake"}
+        if "台本を日本語で作って" in prompt and "【言語(最重要)】" in prompt:      # 外国語チャンネル(英語)
+            sec = int(re.search(r"目標尺(\d+)秒", prompt).group(1)); want = int(sec * 14.5); per = max(want // 6 - 6, 14)
+            body = "Mount Fuji keeps a quiet secret about how people measured its height long ago. "
+            scenes = [{"narration": ("Mount Fuji is 3776 meters tall. " if i == 0 else "") + (body * 4)[i * 7: i * 7 + per].strip().rstrip(",") + ".", "on_screen": {"headline": f"Point {i + 1}", "number": "3776" if i == 0 else "", "unit": "m" if i == 0 else ""},
+                       "visual": {"type": "stock" if i in (0, 3) else "motion", "query": "mountain landscape"}, "importance": 0.5, "emphasis": [], "emotion": "smile", "gesture": "idle"} for i in range(6)]
+            return {"title": "The secret height of Mount Fuji", "title_ja": "富士山の高さの秘密", "summary_ja": "富士山の標高と測量の話", "hook": "Fuji is still growing?",
+                    "scenes": scenes, "caption": "How tall is Mount Fuji, really?", "hashtags": ["#MountFuji", "#facts"], "facts": [], "bgm_mood": "calm"}, {"provider": "fake"}
         if "台本を日本語で作って" in prompt:
             sec = int(re.search(r"目標尺(\d+)秒", prompt).group(1)); want = int(sec * 6.6); per = max(want // 6, 8)
             scenes = []
@@ -369,3 +377,24 @@ def test_publish_waits_while_video_is_being_remade(ctx):
     assert publishing.publish_due(ctx)["queued"] == []                                  # 作り直し中は投稿しない
     db.q("update video_projects set status='ready' where id=%s", [p["id"]])
     assert len(publishing.publish_due(ctx)["queued"]) == 2                              # 完成したら投稿される
+
+
+class FakeTTS:
+    lang_ja = False; calls = []
+    def alive(self): return True
+    def synth(self, text, v):
+        FakeTTS.calls.append((text, v.get("tts_voice"), v.get("lang"))); d = max(0.065 * len(text), 0.5); n = int(24000 * d); buf = io.BytesIO()
+        with wave.open(buf, "wb") as w: w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000); w.writeframes((np.sin(np.arange(n) / 8) * 4000).astype(np.int16).tobytes())
+        return buf.getvalue()
+
+def test_english_channel_video(ctx):
+    """外国語チャンネル: 英語で台本・読み上げ(Gemini TTS)・説明欄を作り、管理用に日本語訳を残す。日本語の読み辞書は使わない。"""
+    db = ctx.db; ctx.drive.init_tree([]); FakeTTS.calls = []; ctx.tts = FakeTTS()
+    g = db.where("genres", slug="genre-a")[0]; db.update("genres", g["id"], {"language": "en", "voice": {**g["voice"], "tts_voice": "Charon", "credit": "VOICEVOX:ずんだもん"}})
+    stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx)
+    assert db.q("select kind,status,error from video_jobs where status in ('FAILED','HOLD')") == [], db.q("select message, detail from error_logs")
+    p = db.where("video_projects")[0]; assert p["title"] == "The secret height of Mount Fuji" and p["topic"]["title_ja"] == "富士山の高さの秘密"
+    assert FakeTTS.calls and all(c[1] == "Charon" and c[2] == "en" for c in FakeTTS.calls) and any(c[0] == "Fuji is still growing?" for c in FakeTTS.calls)    # 0秒目のフックも英語の声で
+    m = db.one("select description, caption from metadata where project_id=%s and platform='youtube'", [p["id"]])
+    assert "VOICEVOX" not in m["description"] and "Gemini TTS" in m["description"] and "【" not in m["description"]
+    assert FakeYT.uploads and FakeYT.uploads[0][0] == "The secret height of Mount Fuji"

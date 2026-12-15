@@ -9,7 +9,7 @@ from .db import Repo
 class Ctx:
     """ジョブ実行に必要な依存。テストでは偽物を注入する。"""
     db: Repo; env: Env; drive: object; llm: object; grounded: object | None = None; omni: object | None = None
-    pexels: object | None = None; voicevox: object | None = None; wiki: object | None = None; asr: object | None = None; web: object | None = None
+    pexels: object | None = None; voicevox: object | None = None; wiki: object | None = None; asr: object | None = None; web: object | None = None; tts: object | None = None
     youtube_factory: object | None = None; tiktok_factory: object | None = None
     work: Path = field(default_factory=lambda: Path("/tmp/svf")); now: callable = lambda: dt.datetime.now(dt.timezone.utc)  # type: ignore[assignment]
     fontsdir: str | None = None

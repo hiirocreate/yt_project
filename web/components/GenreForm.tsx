@@ -4,6 +4,7 @@ import { useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import { Field, SectionNav, StickySave, Spinner } from "./ui";
 import { Icon } from "@/components/Icon";
+import { LANGS, TTS_VOICES } from "@/lib/lang";
 import { VoicePicker } from "./VoicePicker";
 
 export function NewGenre() {
@@ -35,7 +36,12 @@ export function GenreForm({ g, characters, genres = [], channels = [] }: { g: G;
   const owner = f.publish_genre_id ?? g.id; const used = channels.filter((c) => c.genre_id === owner);
   return <form id="genre-form" className="space-y-4" onSubmit={(e) => { e.preventDefault(); save(); }}>
     <SectionNav root="#genre-form" />
-    <div className="card p-4 grid sm:grid-cols-2 gap-3"><h3 className="sm:col-span-2 font-bold">基本・企画</h3><Field label="ジャンル名"><input className="inp" value={f.name} onChange={(e) => set("name", e.target.value)} required /></Field><Field label="チャンネル名"><input className="inp" value={f.channel_name ?? ""} onChange={(e) => set("channel_name", e.target.value)} /></Field>
+    <div className="card p-4 grid sm:grid-cols-2 gap-3"><h3 className="sm:col-span-2 font-bold">基本・企画</h3>
+      {"language" in f ? <div className="sm:col-span-2 grid sm:grid-cols-2 gap-3 rounded-lg bg-[#0d1424] p-3">
+        <Field label="動画の言語" hint="日本語以外にすると、企画・台本・画面の文字・字幕・タイトル・概要欄・ハッシュタグ・サムネをその言語で作ります。管理画面には日本語訳が付きます"><select className="inp" value={f.language ?? "ja"} onChange={(e) => set("language", e.target.value)}>{Object.entries(LANGS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
+        {(f.language ?? "ja") !== "ja" && <Field label="読み上げの声(Gemini TTS)" hint="外国語はGoogleのGemini 3.8 Flash TTSで読み上げます。キャラごとに声を変えたい時はキャラクター画面で選べます"><select className="inp" value={f.voice?.tts_voice ?? ""} onChange={(e) => sub("voice", "tts_voice", e.target.value || undefined)}><option value="">おまかせ(言語ごとの標準)</option>{TTS_VOICES.map(([k, d]) => <option key={k} value={k}>{k}（{d}）</option>)}</select></Field>}
+        {(f.language ?? "ja") !== "ja" && <p className="sm:col-span-2 text-xs text-amber-300">まとめ風(2ch・なんJ)の構成は日本語だけです。外国語では通常の構成で作ります。</p>}
+      </div> : <p className="sm:col-span-2 text-xs text-amber-300">外国語チャンネルを使うには、Supabaseで 0010_languages.sql を実行してください。</p>}<Field label="ジャンル名"><input className="inp" value={f.name} onChange={(e) => set("name", e.target.value)} required /></Field><Field label="チャンネル名"><input className="inp" value={f.channel_name ?? ""} onChange={(e) => set("channel_name", e.target.value)} /></Field>
       <div className="sm:col-span-2"><Field label="コンセプト"><textarea className="inp" rows={2} value={f.concept ?? ""} onChange={(e) => set("concept", e.target.value)} /></Field></div>
       <Field label="想定視聴者"><input className="inp" value={f.audience ?? ""} onChange={(e) => set("audience", e.target.value)} /></Field><Field label="台本の文体"><input className="inp" placeholder="例: 親しみやすく、ですます調" value={f.tone ?? ""} onChange={(e) => set("tone", e.target.value)} /></Field>
       <div className="sm:col-span-2"><Field label="扱うテーマ（カンマ区切り）"><ListInput value={f.themes ?? []} sep="、" onList={(v) => set("themes", v)} /></Field></div>

@@ -3,11 +3,13 @@ import { supabaseServer } from "@/lib/supabase/server";
 import { ActionButton, Badge, Bar, Section } from "@/components/ui";
 import { fmtDate, JOB_KIND, PROJECT_STATUS, PUB_STATUS, yen } from "@/lib/labels";
 import { Icon } from "@/components/Icon";
+import { LangBadge } from "@/components/LangNote";
+import { langOf } from "@/lib/lang";
 
 export default async function Dashboard() {
   const sb = await supabaseServer(); const month = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 7);
   const [{ data: genres }, { data: projects }, { data: pubs }, { data: budget }, { data: settings }, { data: failed }, { data: holds }, { data: chans }] = await Promise.all([
-    sb.from("genres").select("id,name,monthly_target,enabled").is("archived_at", null).order("created_at"),
+    sb.from("genres").select("*").is("archived_at", null).order("created_at"),
     sb.from("video_projects").select("id,genre_id,status,title,created_at").eq("month", month),
     sb.from("publishing_jobs").select("id,platform,status,project_id,scheduled_at,video_projects(title)").not("status", "eq", "published").order("scheduled_at"),
     sb.from("ai_budget").select("*").eq("month", month), sb.from("system_settings").select("key,value").in("key", ["ai_budget", "last_report"]),
@@ -27,7 +29,7 @@ export default async function Dashboard() {
     <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
       <Stat label="今月の完成" value={`${total}本`} sub={`目標 ${(genres ?? []).reduce((a, g) => a + g.monthly_target, 0)}本`} /><Stat label="投稿待ち" value={`${(pubs ?? []).length}件`} />
       <Stat label="AI利用額" value={`$${spent.toFixed(2)}`} sub={`上限 $${cfg.total}（残り${yen(cfg.total - spent)}）`} /><Stat label="Drive使用" value={last?.drive ? `${(last.drive.used / 1e9).toFixed(1)}GB` : "-"} sub={last?.drive?.limit ? `/ ${(last.drive.limit / 1e9).toFixed(0)}GB` : ""} /></div>
-    <Section title="ジャンル別の制作本数"><div className="space-y-3">{genres?.map((g) => <div key={g.id} className="card p-3"><div className="flex justify-between text-sm mb-1.5"><span>{g.name}{!g.enabled && "（停止中）"}</span><span>{done(g.id)} / {g.monthly_target}本</span></div><Bar value={done(g.id)} max={g.monthly_target} warn={2} /></div>)}</div></Section>
+    <Section title="ジャンル別の制作本数"><div className="space-y-3">{genres?.map((g) => <div key={g.id} className="card p-3"><div className="flex justify-between text-sm mb-1.5"><span>{g.name} <LangBadge lang={langOf(g)} />{!g.enabled && "（停止中）"}</span><span>{done(g.id)} / {g.monthly_target}本</span></div><Bar value={done(g.id)} max={g.monthly_target} warn={2} /></div>)}</div></Section>
     <Section title="AI予算"><div className="card p-3"><div className="flex justify-between text-sm mb-1.5"><span>${spent.toFixed(2)} / ${cfg.total}</span><Link className="underline text-slate-300" href="/budget">詳細</Link></div><Bar value={spent} max={cfg.total} /></div></Section>
     <Section title="投稿の状況" right={<Link href="/publish" className="text-sm underline">すべて見る</Link>}><div className="space-y-2">{(pubs ?? []).slice(0, 5).map((p) => <div key={p.id} className="card p-3 flex items-center justify-between text-sm gap-2"><span className="truncate">{(p as any).video_projects?.title ?? "-"} <span className="text-slate-400">({p.platform})</span></span><span className="flex items-center gap-2 shrink-0"><span className="text-slate-400">{fmtDate(p.scheduled_at)}</span><Badge s={p.status} label={PUB_STATUS[p.status]} /></span></div>)}{(pubs ?? []).length === 0 && <p className="text-sm text-slate-400">投稿待ちはありません。</p>}</div></Section>
     {(failed?.length ?? 0) > 0 && <Section title="直近のエラー"><div className="space-y-2">{failed!.map((j) => <div key={j.id} className="card p-3 text-sm"><b>{JOB_KIND[j.kind] ?? j.kind}</b> が失敗しました（{fmtDate(j.updated_at)}）<div className="text-slate-400 break-words">{j.error}</div><div className="mt-2"><ActionButton url={`/api/jobs/${j.id}/retry`} label="再実行" /></div></div>)}</div></Section>}

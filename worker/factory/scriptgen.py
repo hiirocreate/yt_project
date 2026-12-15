@@ -48,7 +48,8 @@ def news_note(topic: dict) -> str:
     return f"\n【時事ネタ(一言だけ)】最近の{base}に、冒頭か締めで自然に一言だけ触れる(本題の邪魔をしない・こじつけない・報道の範囲を超えて断定しない)。"
 
 def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, material: str, sources: list[dict], revise: str = "", character: dict | None = None, cast: list[dict] | None = None, relation: dict | None = None) -> str:
-    n = int(target_sec * CHARS_PER_SEC); k = min(max(round(n / 34), 6), 12)
+    from . import lang as L
+    code = L.of(genre); n = int(target_sec * (CHARS_PER_SEC if code == "ja" else L.cps(code))); k = min(max(round(target_sec * CHARS_PER_SEC / 34), 6), 12)
     src = "\n".join(f"- [{s['rank']}] {s['title']} {s['url']}" for s in sources) or "（情報源なし）"
     char = ""
     if character:
@@ -79,7 +80,7 @@ def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, mate
 "caption":"投稿用キャプション","hashtags":["#",""],"facts":[{{"claim":"","source_url":""}}],"thumb":{{"expr":"サムネのメインキャラの表情(内容に合うもの: surprise|smile|smug|panic|confused|serious|sad|angry|cry|depressed|mock)","expr_b":"2人目がいる時の反応の表情(同じ候補から)"}},"bgm_mood":"calm|upbeat|tense|cinematic"}}
 【テンポ(最重要)】{TEMPO}
 【冒頭フック(最重要)】hook は動画の0秒目、タイトル画面と同時にメインの声で読み上げる一言。15字以内・1.5秒で言い切れる長さ。問い/意外な事実/否定/数字/「〇〇な人は損してる」のような、続きを見ずにいられない言葉。タイトルの言い換えや挨拶は禁止。本編の最初の1文はhookの直後に続くので、hookと同じことを繰り返さない。
-【口調】{SPEECH[speech_of(genre)]}
+【口調】{SPEECH[speech_of(genre)] if code == "ja" else "その言語のネイティブが友達に話すような自然で歯切れの良い話し言葉。"}{L.instruction(code)}
 【AIっぽさを消す】抽象的なまとめ・教訓・「〜と言えるでしょう」「〜が重要です」「いかがでしたか」は書かない。身近な具体例・場面・意外な一点に絞って語る。全シーンが同じ長さ・同じ型の文にならないようにする。
 【タイトル】title は YouTube ショートで実際にクリックされる言い方: 32字以内、気になる言葉を前半に、結論は伏せる(疑問・意外性・数字・「実は」)。「徹底解説」「完全ガイド」「〜の秘密」「〜とは？」の決まり文句と【】の多用は避ける。誇張・嘘の釣りは禁止。
 scenesは{k}個前後(1シーン{n // k}字前後)、ナレーションは自然な話し言葉。sfx(効果音)は場面の感情に本当に合う時だけ付け、半分以上のシーンは none にする(鳴らしすぎない)。on_screenの数値は資料にあるものだけ。AI映像(type=ai)は最も重要な1〜2シーンのみ。"""
@@ -87,7 +88,8 @@ scenesは{k}個前後(1シーン{n // k}字前後)、ナレーションは自然
 THREAD_CHARS_PER_SEC = 7.2      # まとめ動画は少し速めに読む
 
 def build_thread_prompt(topic: dict, genre: dict, target_sec: int, material: str, sources: list[dict], revise: str = "", cast: list[dict] | None = None, relation: dict | None = None) -> str:
-    n = int(target_sec * THREAD_CHARS_PER_SEC); src = "\n".join(f"- {s['title']} {s['url']}" for s in sources) or "（情報源なし）"
+    from . import lang as L
+    n = int(target_sec * (THREAD_CHARS_PER_SEC if L.of(genre) == "ja" else L.cps(L.of(genre)))); src = "\n".join(f"- {s['title']} {s['url']}" for s in sources) or "（情報源なし）"
     import hashlib
     PLAYFUL = ("- この動画では、住人が「ｗ」を付けながら少しふざけるレス(茶化し・どうでもいいボケ・関係ない自分語りをして突っ込まれる等)を1〜3個混ぜる。本筋の流れは壊さない。"
                if int(hashlib.md5(topic.get("title", "").encode()).hexdigest(), 16) % 10 < 6 else "- この動画は、ふざけるレスは入れず、テンポよく本筋で進める(草・ワロタ程度の反応はあってよい)。")    # 動画によって入れる/入れない
@@ -184,13 +186,14 @@ def thread_to_scenes(s: dict, roles: list[str] | None = None) -> list[str]:
         if s.get(k): s[k] = strip_labels(s[k])
     s["scenes"] = scenes; s["format"] = "thread"; return errs
 
-def validate(s: dict, target_sec: int) -> list[str]:
+def validate(s: dict, target_sec: int, code: str = "ja") -> list[str]:
     errs = []; sc = s.get("scenes") or []
     thread = s.get("format") == "thread"
     posts = [x for x in sc if (x.get("on_screen") or {}).get("post")] if thread else sc          # まとめ風: キャラの掛け合いのセリフは数えない(レスの数で判定)
     if not (8 <= len(posts) <= 40 and len(sc) <= 70 if thread else 5 <= len(sc) <= 16): errs.append(f"scenes数が不正({len(posts) if thread else len(sc)}{'レス' if thread else ''})")
     text = "".join(x.get("narration", "") for x in sc if not thread or (x.get("on_screen") or {}).get("post")); n = len(text)       # まとめ風はレス本文だけで数える
-    want = target_sec * (THREAD_CHARS_PER_SEC if thread else CHARS_PER_SEC)
+    from . import lang as L
+    want = target_sec * ((THREAD_CHARS_PER_SEC if thread else CHARS_PER_SEC) if code == "ja" else L.cps(code))
     lo, hi = (0.75, 1.3) if thread else (0.8, 1.2)
     if not lo * want <= n <= hi * want: errs.append(f"文字数が目標外({n}字/目標{int(want)}字)")
     if not s.get("title") or len(s["title"]) > 60: errs.append("タイトルが不正")
@@ -201,9 +204,14 @@ def validate(s: dict, target_sec: int) -> list[str]:
 def _sentences(t: str) -> list[str]:
     return [x for x in re.split(r"(?<=[。！？!?])", t or "") if x.strip()]
 
-def tempo_issues(s: dict, speech: str = "desu") -> list[str]:
+def tempo_issues(s: dict, speech: str = "desu", code: str = "ja") -> list[str]:
     """テンポの悪さを機械的に検出(長すぎる文・長すぎるシーン・つなぎ言葉・同じ語尾の連続・言い直し・弱い冒頭)。品質条件ではなく、直せる時だけ直す。"""
     sc = s.get("scenes") or []; thread = s.get("format") == "thread"; out = []
+    if code != "ja":                                                           # 外国語: 日本語向けの文の長さ・語尾の検査はしない(フックだけ確認)
+        hk = (s.get("hook") or "").strip()
+        if not hk: out.append("hook(0秒目に読み上げる短い一言)が無い")
+        elif len(hk.split()) > 9: out.append(f"hookが長い({len(hk.split())}語。1.5秒で言い切れる7語以内に)")
+        return out
     texts = [x.get("narration", "") for x in sc if not thread or (x.get("on_screen") or {}).get("post")]
     sents = [y.strip() for t in texts for y in _sentences(t)]
     lim = 60 if thread else 40
@@ -254,6 +262,7 @@ def normalize_dialogue(s: dict, roles: list[str]) -> list[str]:
 def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material: str, sources: list[dict], structure: str, tries: int = 3, character: dict | None = None, cast: list[dict] | None = None,
              feedback: str = "", relation: dict | None = None, polish: bool = True) -> dict:
     """feedback: やり直しの原因(前回の確認待ち理由・品質検査の不合格項目)。同じ問題を繰り返さないよう最初から修正指示として渡す。"""
+    from . import lang as L
     base_fix = f"前回の制作で次の問題がありました。原因を踏まえて、同じ問題が起きないように書き直してください: {feedback}" if feedback else ""
     try:
         from .growth import prompt_hint
@@ -271,10 +280,10 @@ def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material:
         if not isinstance(s, dict): s = {"scenes": []}
         roles = [m["role"] for m in cast] if cast else (["A"] if character else None)
         errs = thread_to_scenes(s, roles) if thread else (normalize_dialogue(s, [m["role"] for m in cast]) if cast else [])
-        errs += validate(s, target_sec)
+        errs += validate(s, target_sec, L.of(genre))
         if not errs:
             s["structure"] = structure; s["narration"] = "".join(x["narration"] for x in s["scenes"]); s["_provider"] = meta["provider"]
-            tem = tempo_issues(s, speech_of(genre)); s["tempo_issues"] = tem
+            tem = tempo_issues(s, speech_of(genre), L.of(genre)); s["tempo_issues"] = tem
             if best is None or len(tem) < len(best["tempo_issues"]): best = s
             if not tem or polished: return best                     # テンポの問題が無い/1回直した後は、良い方を採用(テンポだけで保留はしない)
             polished = True; revise = (base_fix + " / " if base_fix else "") + "内容はそのままで、テンポを良くして書き直してください: " + " / ".join(tem); continue
