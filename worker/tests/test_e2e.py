@@ -352,7 +352,7 @@ def test_cross_promo_between_youtube_and_tiktok(ctx):
     yt = db.one("select description from metadata where project_id=%s and platform='youtube'", [p["id"]])["description"]
     tt = db.one("select caption, description from metadata where project_id=%s and platform='tiktok'", [p["id"]])
     assert "https://www.tiktok.com/@tt_user" in yt and "TikTokでも" in yt                     # YouTube → TikTok
-    assert "@yt_ch" in tt["caption"] and "YouTube" in tt["description"]                          # TikTok → YouTube
+    assert "YouTube「youtube」" in tt["caption"] and "プロフィールのリンク" in tt["caption"] and "@yt_ch" not in tt["caption"]   # TikTok → YouTube(チャンネル名+プロフィールへ案内)
     db.set_setting("growth", {**db.setting("growth"), "cross_promo": False})
     from factory import crosspromo
     assert crosspromo.youtube_block(db, db.where("genres", slug="genre-a")[0]["id"]) == ""        # 設定で止められる

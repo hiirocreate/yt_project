@@ -29,8 +29,8 @@ def tiktok_line(db, genre_id, long_enabled: bool = False) -> str:
     if not enabled(db): return ""
     yts = accounts(db, genre_id, "youtube")
     if not yts: return ""
-    a = yts[0]; name = a["handle"] or a["display_name"]
-    return f"▶YouTube「{name}」では{'長編・総集編も' if long_enabled else '他の動画も'}公開中！"
+    a = yts[0]; name = a["display_name"] or a["handle"]                       # IDではなくチャンネル名(覚えやすい・検索しやすい)
+    return f"▶YouTube「{name}」で{'長編・総集編も' if long_enabled else '他の動画も'}公開中！プロフィールのリンクから見られます"
 
 def apply(db, genre: dict, meta: dict) -> dict:
     """投稿メタデータ(媒体別)に相互紹介を足す。"""
