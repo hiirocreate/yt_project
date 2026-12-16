@@ -283,3 +283,13 @@ def test_tiktok_status_notes_explain_where_and_why():
     s = TikTok("k", "s", "r", H("SEND_TO_USER_INBOX")).status("p"); assert s["state"] == "tiktok_confirm_wait" and "受信箱" in s["note"] and "Target users" in s["note"]
     f = TikTok("k", "s", "r", H("FAILED", "frame_rate_check_failed")).status("p"); assert f["state"] == "failed" and "フレームレート" in f["note"]
     u = TikTok("k", "s", "r", H("WEIRD_NEW")).status("p"); assert u["state"] == "tiktok_transferring" and "WEIRD_NEW" in u["note"]
+
+
+def test_quota_exhausted_jobs_wait_for_reset():
+    from factory import runner
+    from factory.errors import RateLimited
+    assert runner.quota_out(RateLimited("gemini quota exhausted: 429 ...; groq:x: groq 400 json_validate_failed"))
+    assert not runner.quota_out(ValueError("quota")) and not runner.quota_out(RateLimited("invalid JSON from LLM: x"))
+    now = dt.datetime(2026, 12, 16, 3, 0, tzinfo=dt.timezone.utc)
+    assert runner.quota_reset(now) == dt.datetime(2026, 12, 16, 8, 10, tzinfo=dt.timezone.utc)
+    assert runner.quota_reset(now.replace(hour=9)) == dt.datetime(2026, 12, 17, 8, 10, tzinfo=dt.timezone.utc)

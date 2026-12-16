@@ -98,6 +98,10 @@ class Repo:
         else:
             self.q("update video_jobs set status='FAILED', error=%s, locked_by=null where id=%s", [err[:2000], job["id"]])
 
+    def defer_job(self, job: dict, reason: str, until):
+        """待てば直る失敗(AIの枠切れなど): 再試行回数に数えずに、指定時刻まで待つ。"""
+        self.q("update video_jobs set status='RETRYING', error=%s, run_after=%s, attempts=greatest(attempts-1,0), locked_by=null where id=%s", [reason[:2000], until, job["id"]])
+
     def hold_job(self, job: dict, reason: str):
         self.q("update video_jobs set status='HOLD', error=%s, locked_by=null where id=%s", [reason[:2000], job["id"]])
 

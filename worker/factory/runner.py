@@ -1,5 +1,6 @@
 """ジョブランナー: ワークフローごとの種別を取り出して順次実行。失敗した工程から再開（成功済み工程は再実行しない）。"""
 from __future__ import annotations
+from .config import JST
 import os, time, traceback, requests
 from . import stages, publishing
 from .character.service import h_character_model, h_character_preview
@@ -20,6 +21,17 @@ HANDLERS = {"plan": stages.h_plan, "script": stages.h_script, "assets": stages.h
 WORKFLOWS = {"daily-planning.yml": ["plan"], "script-generation.yml": ["script"], "video-generation.yml": ["assets"], "voice-generation.yml": ["voice"], "video-rendering.yml": ["render", "compile_request", "compile"],
              "quality-check.yml": ["qc"], "drive-upload.yml": ["drive_upload"], "publish-scheduler.yml": ["publish_youtube", "tiktok_upload", "tiktok_status", "yt_thumbnail"], "daily-report.yml": ["report"], "character-model.yml": ["character_model", "character_preview"]}
 
+def quota_out(e: Exception) -> bool:
+    """全部のAIが「枠切れ・利用制限」で失敗した(待てば戻る)。"""
+    m = str(e).lower()
+    return type(e).__name__ == "RateLimited" and ("quota" in m or "429" in m) and "invalid json" not in m
+
+def quota_reset(now):
+    """Geminiの無料枠は米国太平洋時間の0時に戻る(UTC 8時。夏時間は7時)。余裕を見てUTC 8:10。"""
+    import datetime as _dt
+    t = now.astimezone(_dt.timezone.utc).replace(hour=8, minute=10, second=0, microsecond=0)
+    return t if t > now else t + _dt.timedelta(days=1)
+
 def run(ctx: Ctx, kinds: list[str], max_jobs: int = 10, max_seconds: int = 3000, worker: str | None = None) -> dict:
     db = ctx.db; worker = worker or f"gha-{os.environ.get('GITHUB_RUN_ID', 'local')}"; t0 = time.time(); done = {"ok": 0, "failed": 0, "hold": 0}
     while done["ok"] + done["failed"] + done["hold"] < max_jobs and time.time() - t0 < max_seconds:
@@ -33,7 +45,11 @@ def run(ctx: Ctx, kinds: list[str], max_jobs: int = 10, max_seconds: int = 3000,
                 p = db.get("video_projects", job["project_id"]); db.update("video_projects", job["project_id"], {"stage": p["stage"] or p["status"], "status": "hold", "hold_reason": e.reason, "hold_detail": e.detail})
             db.log_error(job["kind"], e.reason, job["project_id"], job["id"], e.detail)
         except Exception as e:
-            msg = redact(f"{type(e).__name__}: {e}"); db.fail_job(job, msg, getattr(e, "retryable", True)); done["failed"] += 1
+            msg = redact(f"{type(e).__name__}: {e}")
+            if quota_out(e):                                    # AIの1日の無料枠切れ: 再試行回数を使わず、枠が戻る時刻まで待って自動で再開
+                until = quota_reset(ctx.now()); db.defer_job(job, f"AIの無料枠を今日は使い切りました。{until.astimezone(JST):%m/%d %H:%M}ごろ自動で再開します（{msg[:300]}）", until)
+                print(f"[WAIT] {job['kind']} {job.get('project_id')}: quota exhausted, resume at {until.isoformat()}", flush=True); done["failed"] += 1; continue
+            db.fail_job(job, msg, getattr(e, "retryable", True)); done["failed"] += 1
             print(f"[FAILED] {job['kind']} {job.get('project_id')} (attempt {job.get('attempts')}): {msg[:400]}", flush=True)             # Actionsのログで原因が分かるように
             db.log_error(job["kind"], msg, job["project_id"], job["id"], {"trace": redact(traceback.format_exc()[-1500:])})
             if job["kind"] in ("character_model", "character_preview") and db.get("video_jobs", job["id"])["status"] == "FAILED":      # モデル化の失敗は無制限に再試行せず、管理画面に通知

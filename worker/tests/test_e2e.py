@@ -398,3 +398,14 @@ def test_english_channel_video(ctx):
     m = db.one("select description, caption from metadata where project_id=%s and platform='youtube'", [p["id"]])
     assert "VOICEVOX" not in m["description"] and "Gemini TTS" in m["description"] and "【" not in m["description"]
     assert FakeYT.uploads and FakeYT.uploads[0][0] == "The secret height of Mount Fuji"
+
+
+def test_ai_quota_exhausted_job_waits_without_using_attempts(ctx):
+    from factory.errors import RateLimited
+    db = ctx.db; ctx.drive.init_tree([])
+    def boom(*a, **k): raise RateLimited("gemini quota exhausted: You exceeded your current quota")
+    ctx.llm.json = boom
+    stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9))))
+    db.q("update video_jobs set run_after=now()"); runner.run(ctx, ALL, max_jobs=1)
+    j = db.where("video_jobs", kind="plan")[0]
+    assert j["status"] == "RETRYING" and j["attempts"] == 0 and "自動で再開" in j["error"] and j["run_after"] > ctx.now()
