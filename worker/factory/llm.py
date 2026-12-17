@@ -15,11 +15,34 @@ def extract_json(text: str):
         s, e = min([i for i in (t.find("{"), t.find("[")) if i >= 0] or [0]), max(t.rfind("}"), t.rfind("]"))
         return json.loads(t[s:e + 1])
 
-class GeminiText:
-    def __init__(self, key: str, model: str, http: Http | None = None, paid: bool = False):
-        self.key, self.model, self.http, self.paid = key, model, http or Http(), paid; self.name = f"gemini:{model}"
+_EXHAUSTED: set = set()          # (キーの末尾, モデル): 今日の枠を使い切ったもの(この実行中は使わない)
 
-    def complete(self, prompt: str, system: str = "", json_mode: bool = False, grounded: bool = False, temperature: float = 0.8) -> dict:
+class GeminiText:
+    """free: 1日の無料枠を使い切ったら、同じキーで使える別のFlash系モデル(枠は別)へ順に切り替える。
+    guard: 有料キーで使う前に呼ぶ(AI予算の残りが無ければ例外)。"""
+    def __init__(self, key: str, model: str, http: Http | None = None, paid: bool = False, guard=None):
+        self.key, self.model, self.http, self.paid, self.guard = key, model, http or Http(), paid, guard; self.name = f"gemini:{model}"
+
+    def complete(self, prompt: str, **kw) -> dict:
+        if self.guard: self.guard()
+        tried = 0
+        while True:
+            if (self.key[-6:], self.model) in _EXHAUSTED and not self._next_model(): raise RateLimited(f"gemini quota exhausted (all models): {self.model}")
+            try: return self._complete(prompt, **kw)
+            except RateLimited as e:
+                if "quota exhausted" not in str(e) or self.paid: raise
+                _EXHAUSTED.add((self.key[-6:], self.model)); tried += 1
+                if tried > 4 or not self._next_model(): raise
+
+    def _next_model(self) -> bool:
+        try:
+            from .character.vision import vision_candidates
+            alt = [m for m in vision_candidates([self.key], []) if (self.key[-6:], m) not in _EXHAUSTED and "pro" not in m]
+        except Exception: alt = []
+        if not alt: return False
+        self.model = alt[0]; self.name = f"gemini:{self.model}"; return True
+
+    def _complete(self, prompt: str, system: str = "", json_mode: bool = False, grounded: bool = False, temperature: float = 0.8) -> dict:
         body: dict = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": {"temperature": temperature}}
         if system: body["systemInstruction"] = {"parts": [{"text": system}]}
         if json_mode and not grounded: body["generationConfig"]["responseMimeType"] = "application/json"
@@ -84,6 +107,8 @@ class GroqText:
                     if self.model != self.models[-1]: self.model = self.models[self.models.index(self.model) + 1]; self.name = f"groq:{self.model}"; json_off = False; continue
                 if ("model_not_found" in msg or "decommissioned" in msg or "404" in msg) and self.model != self.models[-1]:
                     self.model = self.models[self.models.index(self.model) + 1]; self.name = f"groq:{self.model}"; continue
+                if isinstance(e, RateLimited) and ("429" in msg or "quota" in msg or "rate limit" in msg.lower()) and self.model != self.models[-1]:   # 枠切れ: モデルごとに枠が別なので次のモデルへ
+                    self.model = self.models[self.models.index(self.model) + 1]; self.name = f"groq:{self.model}"; json_off = False; continue
                 raise
         u = r.get("usage", {})
         return {"text": r["choices"][0]["message"]["content"], "sources": [], "tokens_in": u.get("prompt_tokens", 0), "tokens_out": u.get("completion_tokens", 0), "provider": self.name}

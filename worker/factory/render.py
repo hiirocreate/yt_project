@@ -62,9 +62,33 @@ def pick_transitions(n: int, seed: int, template: str = "standard") -> list[str]
         c = r.choice([t for t in pool if not out or t != out[-1]] or pool); out.append(c)
     return out
 
+CHUNK = 20
+
+def _prerender(clips: list[Path], durs: list[float], transitions: list[str], xf: float, dest: Path, fps: int) -> Path:
+    """クリップを20本ずつ場面転換(xfade)つきでつなぎ、最後に1本へ連結する(映像だけ)。かたまりの境目は切り替え(長さは台本どおり)。"""
+    parts = []; n = len(clips)
+    for c, a in enumerate(range(0, n, CHUNK)):
+        b = min(a + CHUNK, n); seg = dest.with_name(f"{dest.stem}_{c:03d}.mp4"); args = ["ffmpeg", "-y", "-v", "error"]
+        for p in clips[a:b]: args += ["-i", str(p)]
+        f: list[str] = []; last = "0:v"; cum = 0.0
+        for i in range(a, b - 1):
+            cum += durs[i]; lab = f"x{i}"; f.append(f"[{last}][{i - a + 1}:v]xfade=transition={transitions[i]}:duration={xf}:offset={cum:.3f}[{lab}]"); last = lab
+        f.append(f"[{last}]null[v]")
+        args += ["-filter_complex", ";".join(f), "-map", "[v]", "-t", f"{sum(durs[a:b]):.3f}", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-r", str(fps), "-pix_fmt", "yuv420p", str(seg)]
+        run(args, "prerender"); parts.append(seg)
+    lst = dest.with_suffix(".txt"); lst.write_text("".join(f"file '{p.resolve()}'\n" for p in parts))
+    run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(dest)], "concat")
+    for p in parts: p.unlink(missing_ok=True)
+    return dest
+
 def assemble(clips: list[Path], durs: list[float], transitions: list[str], xf: float, ass: Path, narration: Path, out: Path,
              bgm: Path | None = None, bgm_volume: float = 0.14, sfx: Path | None = None, sfx_events: list | None = None, fontsdir: str | None = None, fps: int = FPS, crf: int = 18, preset: str = "medium", overlay=None, title_png: Path | None = None, title_dur: float = 1.8):
-    """clips[i]の長さ = durs[i] + xf(最後を除く)。xfadeのoffsetは累積durs。"""
+    """clips[i]の長さ = durs[i] + xf(最後を除く)。xfadeのoffsetは累積durs。
+    クリップが多い(横長の長い動画で数百本)時は、先に20本ずつつないだ映像を作ってから合成する(1回のFFmpegで全部を開くとメモリが足りず止まる)。"""
+    if len(clips) > CHUNK:
+        body = _prerender(clips, durs, transitions, xf, out.parent / f"{out.stem}_body.mp4", fps)
+        return assemble([body], [sum(durs)], [], xf, ass, narration, out, bgm=bgm, bgm_volume=bgm_volume, sfx=sfx, sfx_events=sfx_events, fontsdir=fontsdir, fps=fps, crf=crf, preset=preset,
+                        overlay=overlay, title_png=title_png, title_dur=title_dur)
     n = len(clips); args = ["ffmpeg", "-y", "-v", "error"]
     for c in clips: args += ["-i", str(c)]
     args += ["-i", str(narration)]; ai = n
@@ -100,11 +124,10 @@ def assemble(clips: list[Path], durs: list[float], transitions: list[str], xf: f
     else:
         f.append(f"[{src}]ass='{str(ass).replace(chr(92), '/').replace(':', chr(92) + ':')}'{fd}[va]")
         f.append(f"[{ti}:v]format=rgba,fade=t=out:st={max(title_dur - 0.3, 0):.2f}:d=0.3:alpha=1[tt]; [va][tt]overlay=0:0:eof_action=pass:format=auto[vout]")
-    total = sum(durs); mix = [f"[{ai}:a]aresample=44100,aformat=channel_layouts=stereo,apad,asplit=2[nar][narsc]"]       # apad: 読み上げの後(エンドカード)もBGMを流す
+    total = sum(durs); mix = [f"[{ai}:a]aresample=44100,aformat=channel_layouts=stereo,apad=whole_dur={total:.3f},asplit=2[nar][narsc]" if bgm else f"[{ai}:a]aresample=44100,aformat=channel_layouts=stereo,apad=whole_dur={total:.3f}[nar]"]       # apad: 読み上げの後(エンドカード)も音を続ける(動画の長さまで)
     labels = ["[nar]"]; idx = ai + 1
     if bgm:
         mix.append(f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume={bgm_volume}[bg0]; [bg0][narsc]sidechaincompress=threshold=0.04:ratio=10:attack=15:release=400[bgd]"); labels.append("[bgd]"); idx += 1
-    else: mix.append("[narsc]anullsink")
     for gi, pth in enumerate(sfx_inputs):                          # 効果音: 種類ごとに分岐→時刻へ遅延→音量
         evs = groups[pth]; outs = "".join(f"[g{gi}s{i}]" for i in range(len(evs)))
         mix.append(f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo,asplit={len(evs)}{outs}" if len(evs) > 1 else f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo[g{gi}s0]")

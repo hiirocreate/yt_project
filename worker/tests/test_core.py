@@ -293,3 +293,47 @@ def test_quota_exhausted_jobs_wait_for_reset():
     now = dt.datetime(2026, 12, 16, 3, 0, tzinfo=dt.timezone.utc)
     assert runner.quota_reset(now) == dt.datetime(2026, 12, 16, 8, 10, tzinfo=dt.timezone.utc)
     assert runner.quota_reset(now.replace(hour=9)) == dt.datetime(2026, 12, 17, 8, 10, tzinfo=dt.timezone.utc)
+
+
+def test_llm_falls_back_across_free_models_then_paid():
+    from factory import llm as L
+    from factory.errors import RateLimited
+    L._EXHAUSTED.clear()
+    class H:
+        calls = []
+        def json(self, m, u, **kw):
+            H.calls.append(u)
+            if "gemini-free-a" in u: raise RateLimited("gemini quota exhausted: 429")
+            return {"candidates": [{"content": {"parts": [{"text": '{"ok":1}'}]}}], "usageMetadata": {}}
+    import factory.character.vision as V
+    orig = V.vision_candidates; V.vision_candidates = lambda keys, pref, http=None: ["gemini-free-a", "gemini-free-b"]
+    try:
+        g = L.GeminiText("keyAAAAAA", "gemini-free-a", H()); r = g.complete("x")
+        assert r["provider"] == "gemini:gemini-free-b" and ("keyAAAAAA"[-6:], "gemini-free-a") in L._EXHAUSTED     # 枠切れは別のモデルへ
+        blocked = L.GeminiText("paidkey", "m", H(), paid=True, guard=lambda: (_ for _ in ()).throw(RateLimited("AI予算の残りが少ない")))
+        with pytest.raises(RateLimited): blocked.complete("x")                                                   # 予算が無ければ有料キーは使わない
+    finally: V.vision_candidates = orig; L._EXHAUSTED.clear()
+    class G:
+        seen = []
+        def json(self, m, u, **kw):
+            G.seen.append(kw["json"]["model"])
+            if kw["json"]["model"] == "openai/gpt-oss-120b": raise RateLimited("groq unavailable after retries: 429: Rate limit reached")
+            return {"choices": [{"message": {"content": "{}"}}], "usage": {}}
+    r = L.GroqText("k", "openai/gpt-oss-120b", G()).complete("x"); assert G.seen == ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+
+
+def test_assemble_many_clips_in_chunks(tmp_path, monkeypatch):
+    """クリップが多い時は20本ずつ先につなぐ(長い横長動画でメモリ不足にならない)。長さは台本どおり。"""
+    import subprocess, wave
+    from factory import render
+    monkeypatch.setattr(render, "CHUNK", 4)
+    clips, durs = [], []
+    for i in range(11):
+        d = 0.6; p = tmp_path / f"c{i}.mp4"; extra = 0.2 if i < 10 else 0
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"color=c=0x{(i * 20):02x}3355:s=320x568:r=30:d={d + extra}", "-pix_fmt", "yuv420p", str(p)], check=True)
+        clips.append(p); durs.append(d)
+    nar = tmp_path / "n.wav"
+    with wave.open(str(nar), "wb") as w: w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000); w.writeframes(b"\x00\x00" * 24000 * 7)
+    ass = tmp_path / "s.ass"; ass.write_text("[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,Arial,40\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+    out = render.assemble(clips, durs, ["fade"] * 10, 0.2, ass, nar, tmp_path / "out.mp4", preset="ultrafast")
+    d = float(render.probe(out)["format"]["duration"]); assert abs(d - sum(durs)) < 0.25, d

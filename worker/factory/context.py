@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from .config import Env
 from .db import Repo
+from .errors import RateLimited
 
 @dataclass
 class Ctx:
@@ -29,11 +30,22 @@ def build(env: Env | None = None) -> Ctx:
     from .publish_youtube import YouTube
     from .publish_tiktok import TikTok
     env = env or Env.load(); db = connect(env.database_url); http = Http(); models = db.setting("models")
-    def usage(p, r):   # テキスト利用ログ（無料枠は0ドル）
+    def usage(p, r):   # テキスト利用ログ（無料枠は0ドル。有料キーで台本などを作った時は概算の料金をAI予算に計上）
         from . import budget
-        budget.log_usage(db, provider=p.name.split(":")[0], model=p.name, kind="text", units=r.get("tokens_in", 0) + r.get("tokens_out", 0), unit_label="tokens", cost_usd=0.0, billed=getattr(p, "paid", False),
+        paid = getattr(p, "paid", False); cost = 0.0
+        if paid and getattr(p, "guard", None):
+            pr = db.setting("models").get("paid_text_price") or {"in": 0.10, "out": 0.40}       # 1Mトークンあたり(USD)の目安。設定で変えられる
+            cost = round((r.get("tokens_in") or 0) * pr["in"] / 1e6 + (r.get("tokens_out") or 0) * pr["out"] / 1e6, 5)
+            try: budget.commit(db, budget.ensure_month(db), "reserve", 0.0, cost)
+            except Exception: pass
+        budget.log_usage(db, provider=p.name.split(":")[0], model=p.name, kind="text", units=r.get("tokens_in", 0) + r.get("tokens_out", 0), unit_label="tokens", cost_usd=cost, billed=paid,
                          tokens_in=r.get("tokens_in"), tokens_out=r.get("tokens_out"), category="reserve")
-    llm = LLMRouter([GeminiText(env.gemini_key, models["text"], http) if env.gemini_key else None, GroqText(env.groq_key, models["groq"], http) if env.groq_key else None], on_usage=usage)
+    def paid_guard():   # 無料のAIが全部枠切れの時だけ、有料キーでテキストを作る(AI予算の残りが少なければ使わない)
+        from . import budget
+        if not db.setting("models").get("paid_text_fallback", True): raise RateLimited("paid text fallback disabled")
+        if budget.status(db)["remaining"] < 0.5: raise RateLimited("AI予算の残りが少ないため有料キーは使いません")
+    llm = LLMRouter([GeminiText(env.gemini_key, models["text"], http) if env.gemini_key else None, GroqText(env.groq_key, models["groq"], http) if env.groq_key else None,
+                     GeminiText(env.gemini_paid_key, models.get("text_paid") or models.get("grounded") or "gemini-3.5-flash-lite", http, paid=True, guard=paid_guard) if env.gemini_paid_key else None], on_usage=usage)
     grounded = LLMRouter([GeminiText(env.gemini_paid_key, models["grounded"], http, paid=True)], on_usage=usage) if env.gemini_paid_key else None
     work = Path(env.work_dir); work.mkdir(parents=True, exist_ok=True)
     def yt(refresh): return YouTube(env.google_client_id, env.google_client_secret, refresh, http)
