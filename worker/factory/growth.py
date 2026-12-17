@@ -6,6 +6,7 @@
 投稿時の処理(再生リスト追加・最初のコメント・説明欄の関連動画)は publishing から on_published / enrich_description を呼ぶ。"""
 from __future__ import annotations
 import datetime as dt, statistics
+from psycopg.types.json import Jsonb
 from .config import JST
 from .crypto import decrypt_json
 
@@ -189,13 +190,19 @@ def insights(db, now: dt.datetime) -> dict:
                     "structure_score": {k: round(statistics.mean(v) / med, 2) for k, v in st.items()},
                     "bgm_score": {k: round(statistics.mean(v) / med, 2) for k, v in bm.items() if len(v) >= 2}, "best_hours": [h for h, _ in sorted(hours.items(), key=lambda kv: -statistics.mean(kv[1]))[:3]],
                     "avg_view_pct": round(statistics.mean(ret), 1) if ret else None, "updated_at": now.isoformat()}
+    for gid, rv in retention_insights(db).items(): out.setdefault(gid, {"videos": rv["videos"], "updated_at": now.isoformat()})["retention"] = rv
     db.set_setting("growth_insights", out); return out
 
 def prompt_hint(db, genre_id) -> str:
     """企画・台本のプロンプトに足す一文(伸びた傾向)。データが無ければ空。"""
     if not db.setting("growth").get("use_insights", True): return ""
     g = (db.setting("growth_insights") or {}).get(str(genre_id)) or {}
-    if not g.get("top_titles"): return ""
+    rv = g.get("retention") or {}; rh = ""
+    if rv:                                                                          # 視聴維持: どの場面で見続けられ、どこで離脱したか(過去の動画の実データ)
+        if rv.get("hook_keep") is not None: rh += f"\n【視聴維持の実績】冒頭3秒の時点で残っている視聴者は平均{rv['hook_keep']}%。" + ("冒頭で離脱が多いので、最初の一言をさらに強く・短く。" if rv["hook_keep"] < 70 else "")
+        if rv.get("strong"): rh += f"\n見続けられた場面の例(こういう展開を増やす。真似しすぎない): {rv['strong'][:3]}" + (f" 傾向: {rv.get('strong_kinds')}" if rv.get("strong_kinds") else "")
+        if rv.get("weak"): rh += f"\n離脱が多かった場面の例(こういう流れは短くするか避ける): {rv['weak'][:3]}" + (f" 傾向: {rv.get('weak_kinds')}" if rv.get("weak_kinds") else "")
+    if not g.get("top_titles"): return rh
     s = f"\n【このチャンネルで伸びた動画のタイトル(傾向を参考に。真似しない)】{g['top_titles'][:5]}"
     if g.get("low_titles"): s += f"\n【伸びなかったタイトル(この方向は避ける)】{g['low_titles'][:3]}"
     if g.get("avg_view_pct") is not None and g["avg_view_pct"] < 60: s += "\n平均視聴率が低めなので、冒頭の引きと途中の離脱対策を特に強くする。"
@@ -203,7 +210,7 @@ def prompt_hint(db, genre_id) -> str:
     if len(bs) >= 2:
         best = max(bs, key=bs.get); worst = min(bs, key=bs.get)
         if bs[best] >= bs[worst] * 1.2: s += f"\nBGMは「{best}」の動画が伸びやすい(「{worst}」は伸びにくい)。内容に合う範囲で bgm_mood は {best} を優先する。"
-    return s
+    return s + rh
 
 # ------------------------------------------------------------------ 投稿時
 PL_LABEL = {"short": "ショート", "short_compilation": "ショート総集編", "long": "横長", "long_compilation": "横長総集編"}
@@ -261,10 +268,77 @@ def on_published(ctx, ch: dict, project: dict, yt, video_id: str, script: dict |
     return out
 
 # ------------------------------------------------------------------ 1日1回
+# ------------------------------------------------------------------ 視聴維持(どの場面で見続けられたか)
+def _keep_at(curve: list, r: float) -> float:
+    """経過割合 r の時点の視聴維持率(前後の点で補間)。"""
+    if not curve: return 0.0
+    if r <= curve[0][0]: return curve[0][1]
+    for (a, ka, _), (b, kb, _) in zip(curve, curve[1:]):
+        if a <= r <= b: return ka + (kb - ka) * ((r - a) / (b - a) if b > a else 0)
+    return curve[-1][1]
+
+def scene_retention(curve: list, scenes: list[dict], durs: list[float], total: float) -> list[dict]:
+    """視聴維持率のグラフを台本のシーンに重ねる: シーンの始め/終わりに残っていた割合、1秒あたりの離脱、同じ長さの動画と比べた良さ。"""
+    out, t = [], 0.0
+    for i, (sc, d) in enumerate(zip(scenes, durs)):
+        a, b = t / total, min((t + d) / total, 1.0); t += d
+        ka, kb = _keep_at(curve, a), _keep_at(curve, b); rel = [x[2] for x in curve if a <= x[0] <= b]
+        on = sc.get("on_screen") or {}; post = on.get("post") or {}
+        kind = ("冒頭" if i == 0 else "終盤" if i >= len(scenes) - 2 else "中盤") + (f"・{sc.get('emotion')}" if sc.get("emotion") not in (None, "neutral") else "") + \
+               ("・数字" if on.get("number") else "") + ("・オチ" if post.get("ochi") in ("small", "big") else "") + ("・相づち" if post.get("kind") == "aizuchi" else "")
+        out.append({"idx": i, "start": round(a * total, 2), "end": round(b * total, 2), "keep_start": round(ka, 3), "keep_end": round(kb, 3),
+                    "drop_per_sec": round((ka - kb) / max(d, 0.5), 4), "rel": round(sum(rel) / len(rel), 3) if rel else None, "text": (sc.get("narration") or "")[:60], "kind": kind})
+    return out
+
+def analyse_retention(ctx, ch: dict, yt, limit: int = 10) -> int:
+    """投稿から2日以上たった動画の視聴維持率を取り、シーンごとに「見続けられた/離脱した」を記録(1週間ごとに更新、投稿後30日まで)。"""
+    db = ctx.db; n = 0
+    if not hasattr(yt, "retention"): return 0
+    rows = db.q("""select pj.external_id vid, pj.project_id, pj.published_at, p.duration_sec from publishing_jobs pj join video_projects p on p.id = pj.project_id
+                   where pj.channel_id=%s and pj.platform='youtube' and pj.status='published' and pj.external_id is not null
+                   and pj.published_at < %s and pj.published_at > %s
+                   and not exists (select 1 from video_retention r where r.video_id = pj.external_id and r.analysed_at > %s)
+                   order by pj.published_at desc limit %s""", [ch["id"], ctx.now() - dt.timedelta(days=2), ctx.now() - dt.timedelta(days=30), ctx.now() - dt.timedelta(days=7), limit])
+    for r in rows:
+        try: curve = yt.retention(r["vid"], r["published_at"].astimezone(JST).date().isoformat(), ctx.now().astimezone(JST).date().isoformat())
+        except Exception as e:
+            if _perm(e): db.update("channels", ch["id"], {"growth_note": GROWTH_SCOPES_NOTE})
+            continue
+        if len(curve) < 10: continue
+        nar = db.one("select meta from generated_files where project_id=%s and kind='narration' order by created_at desc limit 1", [r["project_id"]])
+        scenes = sorted(db.where("video_scenes", project_id=r["project_id"]), key=lambda x: x["idx"]); durs = ((nar or {}).get("meta") or {}).get("scene_durs") or []
+        total = float(r["duration_sec"] or 0) or sum(durs)
+        if not scenes or len(durs) != len(scenes) or total <= 0: continue
+        per = scene_retention(curve, [dict(s) for s in scenes], durs, total)
+        db.q("""insert into video_retention(video_id, project_id, curve, scenes, hook_keep, analysed_at) values(%s,%s,%s,%s,%s,now())
+                on conflict (video_id) do update set curve=excluded.curve, scenes=excluded.scenes, hook_keep=excluded.hook_keep, analysed_at=now()""",
+             [r["vid"], r["project_id"], Jsonb([list(x) for x in curve]), Jsonb(per), _keep_at(curve, min(3.0 / total, 1.0))]); n += 1
+    return n
+
+def retention_insights(db) -> dict:
+    """ジャンルごと: 冒頭3秒で残る割合・見続けられた場面/離脱が多かった場面の例(台本づくりに反映する)。"""
+    try: rows = db.q("""select p.genre_id, r.scenes, r.hook_keep from video_retention r join video_projects p on p.id = r.project_id order by r.analysed_at desc limit 300""")
+    except Exception: return {}
+    out: dict = {}
+    for gid in {str(r["genre_id"]) for r in rows}:
+        rs = [r for r in rows if str(r["genre_id"]) == gid]
+        sc = [s for r in rs for s in (r["scenes"] or []) if s.get("idx", 0) > 0 and s.get("text")]
+        if len(rs) < 2 or len(sc) < 6: continue
+        sc.sort(key=lambda s: s["drop_per_sec"]); k = max(len(sc) // 8, 2)
+        kinds_good = [s["kind"] for s in sc[:k]]; kinds_bad = [s["kind"] for s in sc[-k:]]
+        out[gid] = {"videos": len(rs), "hook_keep": round(statistics.mean(r["hook_keep"] for r in rs if r["hook_keep"] is not None) * 100) if any(r["hook_keep"] is not None for r in rs) else None,
+                    "strong": [s["text"] for s in sc[:k]][:4], "weak": [s["text"] for s in sc[-k:]][::-1][:4],
+                    "strong_kinds": [x for x, _ in __import__("collections").Counter(kinds_good).most_common(3)], "weak_kinds": [x for x, _ in __import__("collections").Counter(kinds_bad).most_common(3)]}
+    return out
+
 def daily(ctx) -> dict:
     db = ctx.db; cfg = db.setting("growth"); report = {}
     chans = db.q("select * from channels where platform='youtube' and archived_at is null and status in ('connected','expiring') and token_enc is not null")
-    for ch in chans: collect_stats(ctx, ch, _yt(ctx, ch))
+    for ch in chans:
+        yt = _yt(ctx, ch); collect_stats(ctx, ch, yt)
+        if cfg.get("retention", True):
+            try: report.setdefault("retention", 0); report["retention"] += analyse_retention(ctx, ch, yt)
+            except Exception: pass
     ins = insights(db, ctx.now())
     left = int(cfg.get("reply_max_per_day", 40))
     for ch in chans:

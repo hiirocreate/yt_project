@@ -2,7 +2,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 export type VideoRow = { id: string; title: string; genre: string; published: string; keywords: string[]; structure: string; views: number; likes: number; comments: number;
-  retention: number | null; subs: number; series: { day: string; views: number }[]; bgm?: string; bgmMood?: string };
+  retention: number | null; subs: number; series: { day: string; views: number }[]; bgm?: string; bgmMood?: string;
+  keep?: { curve: [number, number][]; scenes: { idx: number; start: number; end: number; keep_start: number; keep_end: number; drop_per_sec: number; text: string; kind: string }[]; hook?: number | null } };
 const MOOD: Record<string, string> = { calm: "落ち着き", upbeat: "明るい", tense: "緊張感", cinematic: "壮大" };
 
 /* 色: カテゴリは固定順(検証済み・暗い背景用)。文字は系列色を使わず文字色で。 */
@@ -89,13 +90,13 @@ export function Analytics({ videos, genres, now }: { videos: VideoRow[]; genres:
 }
 
 function Card({ title, note, right, children }: { title: string; note?: string; right?: ReactNode; children: ReactNode }) {
-  return <section className="card p-4"><div className="flex items-start justify-between gap-2 mb-3"><div><h2 className="font-bold text-[15px]">{title}</h2>{note && <p className="text-xs text-slate-400">{note}</p>}</div>{right}</div>{children}</section>;
+  return <section className="card p-4 min-w-0"><div className="flex flex-wrap items-start justify-between gap-2 mb-3"><div className="min-w-0"><h2 className="font-bold text-[15px]">{title}</h2>{note && <p className="text-xs text-slate-400">{note}</p>}</div>{right}</div>{children}</section>;
 }
 function Seg<T extends string>({ v, set, opts }: { v: T; set: (x: T) => void; opts: [T, string][] }) {
-  return <div className="flex rounded-full bg-[#0d1424] border border-[#1f2a44] p-0.5 text-xs shrink-0">{opts.map(([k, l]) => <button key={k} className={`px-2.5 py-1 rounded-full ${v === k ? "bg-[#2a3658] text-white" : "text-slate-400"}`} aria-pressed={v === k} onClick={() => set(k)}>{l}</button>)}</div>;
+  return <div className="flex max-w-full overflow-x-auto rounded-full bg-[#0d1424] border border-[#1f2a44] p-0.5 text-xs">{opts.map(([k, l]) => <button key={k} className={`shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full ${v === k ? "bg-[#2a3658] text-white" : "text-slate-400"}`} aria-pressed={v === k} onClick={() => set(k)}>{l}</button>)}</div>;
 }
 function Kpi({ label, value, sub, spark }: { label: string; value: string; sub?: string; spark?: number[] }) {
-  return <div className="card p-3.5"><p className="text-xs text-slate-400">{label}</p><p className="text-2xl font-bold tabular-nums mt-0.5">{value}</p>
+  return <div className="card p-3.5 min-w-0"><p className="text-xs text-slate-400">{label}</p><p className="text-2xl font-bold tabular-nums mt-0.5">{value}</p>
     <div className="flex items-end justify-between gap-2"><p className="text-xs text-slate-400">{sub}</p>{spark && spark.length > 1 && <Spark v={spark} />}</div></div>;
 }
 function Spark({ v }: { v: number[] }) {
@@ -104,6 +105,20 @@ function Spark({ v }: { v: number[] }) {
 }
 
 /** 折れ線(1系列)+十字線ツールチップ */
+/** 視聴維持: 線=その時点で見ている割合、背景の帯=台本のシーン(緑=見続けられた・赤=離脱が多い)。シーンを押すと内容が出る。 */
+function KeepChart({ k }: { k: NonNullable<VideoRow["keep"]> }) {
+  const [ref, w] = useWidth<HTMLDivElement>(); const [pick, setPick] = useState<number | null>(null); const H = 120; const W = Math.max(w, 1);
+  const end = Math.max(...k.scenes.map((s) => s.end), 1); const top = Math.max(...k.curve.map((c) => c[1]), 1);
+  const x = (r: number) => r * W; const y = (v: number) => H - 4 - (v / top) * (H - 12);
+  const drops = k.scenes.map((s) => s.drop_per_sec); const lo = Math.min(...drops), hi = Math.max(...drops);
+  const col = (d: number) => { const t = hi > lo ? (d - lo) / (hi - lo) : 0.5; return t < 0.34 ? "rgba(0,168,136,.28)" : t > 0.66 ? "rgba(226,77,90,.30)" : "rgba(147,160,192,.12)"; };
+  const ps = k.scenes.find((s) => s.idx === pick);
+  return <div><div className="flex justify-between text-xs mb-1"><span className="text-slate-400">視聴維持（どの場面で見続けられたか）</span>{k.hook != null && <span className="tabular-nums">3秒後 {Math.round(k.hook * 100)}%</span>}</div>
+    <div ref={ref} className="relative w-full" style={{ height: H }}>{w > 0 && <svg width={W} height={H} className="block" role="img" aria-label="視聴維持率のグラフ">
+      {k.scenes.map((s) => <rect key={s.idx} x={x(s.start / end)} y={0} width={Math.max(x((s.end - s.start) / end) - 1, 1)} height={H} fill={col(s.drop_per_sec)} stroke={pick === s.idx ? "#e8ecf6" : "none"} onClick={() => setPick(pick === s.idx ? null : s.idx)} style={{ cursor: "pointer" }} />)}
+      <polyline fill="none" stroke="#338ced" strokeWidth={2} points={k.curve.map(([r, v]) => `${x(r)},${y(v)}`).join(" ")} /></svg>}</div>
+    <p className="text-[11px] text-slate-400 mt-1">{ps ? <>{Math.round(ps.start)}〜{Math.round(ps.end)}秒（{ps.kind}）: {Math.round(ps.keep_start * 100)}%→{Math.round(ps.keep_end * 100)}%「{ps.text}」</> : "緑=見続けられた場面 / 赤=離脱が多い場面。帯を押すと内容が出ます。結果は次の台本づくりに自動で反映します。"}</p></div>;
+}
 function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
   const ref = useRef<T>(null); const [w, setW] = useState(0);
   useEffect(() => { const el = ref.current; if (!el) return; const ro = new ResizeObserver(([e]) => setW(Math.round(e.contentRect.width))); ro.observe(el); return () => ro.disconnect(); }, []);
@@ -121,7 +136,7 @@ function LineChart({ pts, height = 180 }: { pts: [string, number][]; height?: nu
   return <div ref={ref} className="relative">{cw > 0 && <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="block" role="img" aria-label="再生数の推移"
     onPointerMove={(e) => { const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect(); const px = ((e.clientX - r.left) / r.width) * W; setHi(Math.min(Math.max(Math.round(((px - L) / (W - L - R)) * (pts.length - 1)), 0), pts.length - 1)); }} onPointerLeave={() => setHi(null)}>
     {ticks.map((t) => <g key={t}><line x1={L} x2={W - R} y1={y(t)} y2={y(t)} stroke={GRID} strokeWidth={1} /><text x={L - 6} y={y(t) + 4} fill={INK2} fontSize={11} textAnchor="end">{n(t)}</text></g>)}
-    {pts.map(([d], i) => i % every === 0 && <text key={d} x={x(i)} y={H - 6} fill={INK2} fontSize={11} textAnchor="middle">{md(d)}</text>)}
+    {pts.map(([d], i) => i % every === 0 && <text key={d} x={x(i)} y={H - 6} fill={INK2} fontSize={11} textAnchor={i === 0 ? "start" : i >= pts.length - 1 ? "end" : "middle"}>{md(d)}</text>)}
     <path d={area} fill={SERIES[0]} opacity={0.12} /><path d={path} fill="none" stroke={SERIES[0]} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
     {hi != null && <g><line x1={x(hi)} x2={x(hi)} y1={T} y2={H - B} stroke={INK2} strokeWidth={1} strokeDasharray="3 3" /><circle cx={x(hi)} cy={y(pts[hi][1])} r={5} fill={SERIES[0]} stroke={SURF} strokeWidth={2} /></g>}
   </svg>}{hi != null && cw > 0 && <Tip left={`${(x(hi) / W) * 100}%`}>{md(pts[hi][0])}<b className="ml-2 tabular-nums">{pts[hi][1].toLocaleString()}回</b></Tip>}</div>;
@@ -171,5 +186,6 @@ function Detail({ v, genre }: { v: VideoRow & { gained: number }; genre?: string
     <div className="grid grid-cols-3 gap-2 text-center">{[["再生", n(v.views)], ["高評価", `${like.toFixed(1)}%`], ["コメント", n(v.comments)]].map(([l, x]) => <div key={l} className="rounded-lg bg-[#121a2b] py-2"><p className="text-[11px] text-slate-400">{l}</p><p className="font-bold tabular-nums">{x}</p></div>)}</div>
     <div><div className="flex justify-between text-xs mb-1"><span className="text-slate-400">平均視聴率</span><span className="tabular-nums">{v.retention != null ? `${v.retention.toFixed(1)}%` : "データ待ち"}</span></div>
       <div className="h-2 rounded-full bg-[#1a2440]"><div className="h-full rounded-full" style={{ width: `${Math.min(v.retention ?? 0, 100)}%`, background: SERIES[2] }} /></div></div>
+    {v.keep && <KeepChart k={v.keep} />}
     {v.keywords.length > 0 && <div className="flex flex-wrap gap-1">{v.keywords.map((k) => <span key={k} className="rounded-full bg-[#1a2440] px-2 py-0.5 text-[11px] text-slate-300">{k}</span>)}</div>}</div>;
 }

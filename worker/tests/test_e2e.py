@@ -111,6 +111,7 @@ class FakeYT:
         return [th("t1", "面白かった"), th("t2spam", "儲かる話 http://x"), th("t3own", "固定", "UCme")]
     def reply(self, pid, text): FakeYT.calls.append(("reply", pid, text)); return "r_" + pid
     def analytics(self, ids, start, end): return [{"video": i, "views": FakeYT.views, "likes": 1, "comments": 2, "averageViewPercentage": 55.0, "averageViewDuration": 30, "subscribersGained": 0} for i in ids]
+    def retention(self, vid, start, end): return [(i / 100, max(1.0 - i / 100 * (0.3 if i < 50 else 1.2), 0.05), 0.6 if i < 50 else 0.3) for i in range(0, 101)]
     def video_snippet(self, vid): return {"snippet": {"title": FakeYT.title, "description": "d", "categoryId": "22"}, "statistics": {"viewCount": str(FakeYT.views)}}
     def update_snippet(self, vid, title=None, description=None): FakeYT.calls.append(("update", vid, title)); FakeYT.title = title or FakeYT.title
 
@@ -429,3 +430,22 @@ def test_tiktok_direct_post_from_admin_with_caption(ctx):
     db.q("update publishing_jobs set scheduled_at=now() + interval '3 days' where id=%s", [pj["id"]]); drain(ctx)
     assert FakeTT.directs == [("富士山の秘密 #富士山", "SELF_ONLY", True, True)] and FakeTT.transfers == []
     assert db.get("publishing_jobs", pj["id"])["status"] == "published"
+
+
+def test_retention_is_mapped_to_scenes_and_fed_back(ctx):
+    """どの場面で見続けられたか(視聴維持)をシーンごとに記録し、次の台本づくりのヒントに入れる。"""
+    from factory import growth
+    db = ctx.db; ctx.drive.init_tree([]); stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))); drain(ctx)
+    pj = db.one("select * from publishing_jobs where platform='youtube'"); assert pj["status"] == "published"
+    db.q("update publishing_jobs set published_at=now() - interval '3 days' where id=%s", [pj["id"]])
+    ch = db.get("channels", pj["channel_id"]); assert growth.analyse_retention(ctx, ch, FakeYT("r")) == 1
+    r = db.one("select * from video_retention where video_id=%s", [pj["external_id"]]); sc = r["scenes"]
+    assert len(sc) == len(db.where("video_scenes", project_id=pj["project_id"])) and sc[0]["keep_start"] > sc[-1]["keep_end"] and 0 < r["hook_keep"] <= 1
+    assert sc[1]["drop_per_sec"] < sc[-1]["drop_per_sec"]                                           # 前半は見続けられ、後半で離脱
+    assert growth.analyse_retention(ctx, ch, FakeYT("r")) == 0                                       # 1週間は取り直さない
+    db.q("insert into video_retention(video_id, project_id, curve, scenes, hook_keep) select 'v2', project_id, curve, scenes, hook_keep from video_retention")
+    ri = growth.retention_insights(db); gi = ri[str(db.get("video_projects", pj["project_id"])["genre_id"])]
+    assert gi["videos"] == 2 and gi["strong"] and gi["weak"] and gi["hook_keep"] > 50
+    g = str(db.get("video_projects", pj["project_id"])["genre_id"])
+    db.set_setting("growth_insights", {g: {"retention": {"hook_keep": 62, "strong": ["意外な事実"], "weak": ["長い説明"], "strong_kinds": ["中盤・surprise"], "weak_kinds": ["終盤"]}}})
+    h = growth.prompt_hint(db, g); assert "冒頭3秒" in h and "62%" in h and "意外な事実" in h and "長い説明" in h

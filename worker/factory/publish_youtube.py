@@ -91,6 +91,16 @@ class YouTube:
     def add_to_playlist(self, playlist_id: str, video_id: str) -> None:
         self._api("POST", "playlistItems", params={"part": "snippet"}, json={"snippet": {"playlistId": playlist_id, "resourceId": {"kind": "youtube#video", "videoId": video_id}}})
 
+    def retention(self, video_id: str, start: str, end: str) -> list[tuple[float, float, float]]:
+        """視聴維持率のグラフ: [(経過割合0-1, その時点で見ている割合, 同じ長さの動画と比べた良さ0-1)]。データが無ければ空。"""
+        r = self.http.json("GET", "https://youtubeanalytics.googleapis.com/v2/reports", headers={"Authorization": f"Bearer {self._token()}"}, service="youtube-growth", retries=2,
+                           params={"ids": "channel==MINE", "startDate": start, "endDate": end, "dimensions": "elapsedVideoTimeRatio", "filters": f"video=={video_id}",
+                                   "metrics": "audienceWatchRatio,relativeRetentionPerformance"})
+        cols = [c["name"] for c in r.get("columnHeaders", [])]; out = []
+        for row in r.get("rows") or []:
+            d = dict(zip(cols, row)); out.append((float(d.get("elapsedVideoTimeRatio", 0)), float(d.get("audienceWatchRatio", 0)), float(d.get("relativeRetentionPerformance") or 0.5)))
+        return sorted(out)
+
     def analytics(self, video_ids: list[str], start: str, end: str) -> list[dict]:
         """YouTube Analytics API: 動画ごとの再生数・高評価・コメント・平均視聴率・登録者増。"""
         if not video_ids: return []

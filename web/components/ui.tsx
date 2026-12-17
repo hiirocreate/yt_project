@@ -12,7 +12,7 @@ const friendly = (d: any) => d?.message || (d?.error === "network" ? "通信で�
 export function Spinner({ className = "" }: { className?: string }) { return <svg aria-hidden className={`animate-spin h-4 w-4 ${className}`} viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" opacity=".25" /><path d="M22 12a10 10 0 0 0-10-10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" /></svg>; }
 export function Busy({ on, children }: { on: boolean; children: ReactNode }) { return <>{on && <Spinner />}{on ? "処理中…" : children}</>; }
 
-export function Badge({ s, label }: { s: string; label?: string }) { return <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs ${badge(s)}`}>{label ?? s}</span>; }
+export function Badge({ s, label }: { s: string; label?: string }) { return <span className={`inline-block shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs ${badge(s)}`}>{label ?? s}</span>; }
 
 /** 押すとAPIを呼び、成功したら画面を更新。失敗は平易な文で表示。 */
 export function ActionButton({ url, method = "POST", body, label, done, danger, acc, confirm: ask, to, wide }: { to?: string; wide?: boolean; url: string; method?: string; body?: unknown; label: ReactNode; done?: string; danger?: boolean; acc?: boolean; confirm?: string }) {

@@ -24,6 +24,9 @@ export default async function Growth() {
     <Section title="伸びた傾向（企画・台本に自動で反映）"><div className="space-y-2">{Object.keys(insight).length === 0 && <p className="card p-3 text-sm text-slate-400">動画が3本以上たまると表示されます。</p>}
       {Object.entries(insight).map(([gid, g]) => <div key={gid} className="card p-3 text-sm space-y-1"><b>{gname[gid] ?? "ジャンル"}</b>（{g.videos}本{g.avg_view_pct != null ? `・平均視聴率${g.avg_view_pct}%` : ""}）
         <p className="text-emerald-300">伸びた: {(g.top_titles ?? []).slice(0, 3).join(" ／ ")}</p>{g.low_titles?.length > 0 && <p className="text-slate-400">伸びなかった: {g.low_titles.slice(0, 3).join(" ／ ")}</p>}
+        {g.retention && <div className="text-slate-300 space-y-0.5"><p>視聴維持: {g.retention.hook_keep != null ? `冒頭3秒で${g.retention.hook_keep}%が残る` : ""}（{g.retention.videos}本の分析）</p>
+          {g.retention.strong?.length > 0 && <p className="text-emerald-300">見続けられた場面: {g.retention.strong.slice(0, 2).join(" ／ ")}</p>}
+          {g.retention.weak?.length > 0 && <p className="text-rose-300">離脱が多い場面: {g.retention.weak.slice(0, 2).join(" ／ ")}</p>}</div>}
         {g.best_hours?.length > 0 && <p className="text-slate-300">伸びやすい投稿時刻: {g.best_hours.map((h: number) => `${h}時`).join("・")}（ジャンルの投稿時刻の参考に）</p>}</div>)}</div></Section>
     <Section title="タイトル・サムネの見直し（A/B）"><div className="card divide-y divide-white/5 text-sm">{(tests ?? []).length === 0 && <p className="p-3 text-slate-400">まだありません。伸びていない動画が出ると自動で試します。</p>}
       {(tests ?? []).map((t) => <div key={t.id} className="p-2.5"><div className="flex justify-between gap-2"><span className="text-xs text-slate-400">{fmtDate(t.started_at)}</span><span className="text-xs">{S[t.status] ?? t.status}{t.thumb_changed ? "・サムネも変更" : ""}</span></div>
