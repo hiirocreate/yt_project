@@ -224,7 +224,8 @@ def _has_growth_note(db) -> bool:
 # ---------------------------------------------------------------- TikTok
 def h_tiktok_upload(ctx: Ctx, job: dict) -> dict:
     db = ctx.db; pj = db.get("publishing_jobs", job["payload"]["publishing_job_id"]); p = db.get("video_projects", pj["project_id"]); ch = db.get("channels", pj["channel_id"])
-    if pj["status"] in ("tiktok_confirm_wait", "tiktok_post_wait", "published", "tiktok_transferring") and pj["tiktok_publish_id"]: return {"skipped": "already transferred"}
+    direct = bool(job["payload"].get("direct"))                                  # 管理画面の投稿画面から「直接投稿」(説明文・公開範囲つき)
+    if pj["status"] == "published" or (not direct and pj["status"] in ("tiktok_confirm_wait", "tiktok_post_wait", "tiktok_transferring") and pj["tiktok_publish_id"]): return {"skipped": "already transferred"}
     if db.setting("automation").get("paused"): raise HoldForReview("自動処理が一時停止中です")
     pend = db.one("""select count(*) n from publishing_jobs j where j.channel_id=%s and j.platform='tiktok' and j.status in ('tiktok_transferring','tiktok_confirm_wait') and j.id <> %s
                      and exists (select 1 from publishing_logs l where l.publishing_job_id=j.id and l.event='tiktok_transfer_started' and l.created_at > now() - interval '24 hours')""", [ch["id"], pj["id"]])["n"]
@@ -234,9 +235,10 @@ def h_tiktok_upload(ctx: Ctx, job: dict) -> dict:
     creds = _channel_creds(ctx, ch); tt = ctx.tiktok_factory(creds["refresh_token"]); meta = db.one("select * from metadata where project_id=%s and platform='tiktok'", [p["id"]])
     db.update("publishing_jobs", pj["id"], {"status": "api_transfer_wait", "attempts": pj["attempts"] + 1}); progress(db, pj["id"], 5); work = ctx.tmp(f"tt_{pj['id']}")
     try:
-        if ch["tiktok_mode"] == "direct" and ch["api_audited"] and job["payload"].get("consent"):
-            info = tt.creator_info(); video = ctx.drive.download(p["final_drive_file_id"], work / "v.mp4")
-            publish_id = tt.direct_post(video, meta["caption"], job["payload"].get("privacy", "SELF_ONLY"), bool(p["contains_ai"]), True, True, info.get("privacy_level_options", []))
+        if direct or (ch["tiktok_mode"] == "direct" and ch["api_audited"] and job["payload"].get("consent")):
+            info = tt.creator_info(); video = ctx.drive.download(p["final_drive_file_id"], work / "v.mp4"); pl = job["payload"]
+            cap = (pl.get("caption") or "").strip() or ((meta or {}).get("description") or (meta or {}).get("caption") or "")
+            publish_id = tt.direct_post(video, cap, pl.get("privacy", "SELF_ONLY"), bool(p["contains_ai"]), bool(pl.get("consent")), bool(ch["api_audited"]), info.get("privacy_level_options", []), pl)
         elif ctx.env.pull_base_url and ctx.env.pull_secret:                     # PULL_FROM_URL（検証済みドメイン+期限付き署名URL）
             publish_id = tt.upload_inbox(pull_url=signed_pull_url(ctx.env.pull_base_url, ctx.env.pull_secret, p["final_drive_file_id"]))
         else:                                                                   # FILE_UPLOAD: クラウドからTikTokへ直接転送（端末に保存しない）

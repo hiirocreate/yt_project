@@ -118,6 +118,13 @@ class FakeTT:
     states = ["tiktok_confirm_wait", "published"]; transfers = []; new_refresh = None
     def __init__(self, refresh): pass
     def upload_inbox(self, path=None, pull_url=None): FakeTT.transfers.append("file" if path else "pull"); assert (path is None) or path.exists(); return "v_inbox_file~v2.1"
+    directs = []
+    def creator_info(self): return {"privacy_level_options": ["SELF_ONLY"], "comment_disabled": False}
+    def direct_post(self, path, title, privacy, is_aigc, consent, audited, options, opts=None):
+        from factory.publish_tiktok import TikTok
+        FakeTT.directs.append((title, privacy, consent, (opts or {}).get("allow_comment")))
+        if not consent or privacy not in options: raise AssertionError("bad direct post")
+        return "v_direct~1"
     def status(self, pid): s = FakeTT.states.pop(0) if FakeTT.states else "published"; return {"state": s, "raw": s, "post_id": "7300000001" if s == "published" else None, "fail_reason": None}
 
 @pytest.fixture()
@@ -409,3 +416,16 @@ def test_ai_quota_exhausted_job_waits_without_using_attempts(ctx):
     db.q("update video_jobs set run_after=now()"); runner.run(ctx, ALL, max_jobs=1)
     j = db.where("video_jobs", kind="plan")[0]
     assert j["status"] == "RETRYING" and j["attempts"] == 0 and "自動で再開" in j["error"] and j["run_after"] > ctx.now()
+
+
+def test_tiktok_direct_post_from_admin_with_caption(ctx):
+    """管理画面の「TikTokに直接投稿」: 説明文・公開範囲・同意つきで直接投稿し、投稿完了まで状態を追う。"""
+    db = ctx.db; ctx.drive.init_tree([]); FakeTT.directs = []; stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9))))
+    for _ in range(12):
+        db.q("update video_jobs set run_after=now() where status in ('PENDING','RETRYING')")
+        if runner.run(ctx, ALL, max_jobs=30) == {"ok": 0, "failed": 0, "hold": 0}: break
+    pj = db.one("select * from publishing_jobs where platform='tiktok'"); FakeTT.states = ["tiktok_transferring", "published"]
+    db.enqueue("tiktok_upload", str(pj["project_id"]), {"publishing_job_id": str(pj["id"]), "direct": True, "consent": True, "privacy": "SELF_ONLY", "caption": "富士山の秘密 #富士山", "allow_comment": True}, idem="direct-test")
+    db.q("update publishing_jobs set scheduled_at=now() + interval '3 days' where id=%s", [pj["id"]]); drain(ctx)
+    assert FakeTT.directs == [("富士山の秘密 #富士山", "SELF_ONLY", True, True)] and FakeTT.transfers == []
+    assert db.get("publishing_jobs", pj["id"])["status"] == "published"

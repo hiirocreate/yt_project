@@ -62,13 +62,14 @@ class TikTok:
         if not pull_url: self._put(d["upload_url"], path)
         return d["publish_id"]
 
-    def direct_post(self, path: Path, title: str, privacy: str, is_aigc: bool, consent: bool, audited: bool, creator_options: list[str]) -> str:
-        if not audited: raise HoldForReview("TikTokのAPI審査が未完了のため、Direct Postは実行できません（受信箱への転送を使用してください）")
+    def direct_post(self, path: Path, title: str, privacy: str, is_aigc: bool, consent: bool, audited: bool, creator_options: list[str], opts: dict | None = None) -> str:
+        """直接投稿(管理画面の投稿画面で、ユーザーが公開範囲を選び同意した時だけ)。審査前のアプリはTikTok側で「自分だけ」に制限される。"""
         if not consent: raise HoldForReview("投稿内容へのユーザー同意が必要です")
         if privacy not in creator_options: raise HoldForReview("選択した公開範囲は現在のアカウントでは利用できません", {"options": creator_options})
-        size = path.stat().st_size
+        o = opts or {}; size = path.stat().st_size
         d = self.http.json("POST", f"{BASE}/post/publish/video/init/", headers=self._h(), service="tiktok", json={
-            "post_info": {"title": title[:2200], "privacy_level": privacy, "disable_duet": False, "disable_comment": False, "disable_stitch": False, "is_aigc": is_aigc,
+            "post_info": {"title": title[:2200], "privacy_level": privacy, "disable_duet": not o.get("allow_duet"), "disable_comment": not o.get("allow_comment"), "disable_stitch": not o.get("allow_stitch"),
+                          "is_aigc": is_aigc, "brand_content_toggle": bool(o.get("brand_content")), "brand_organic_toggle": bool(o.get("brand_organic")),
                           "video_cover_timestamp_ms": 1000},          # カバー(サムネ)は冒頭のタイトル画面
             "source_info": {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": size, "total_chunk_count": 1}})["data"]
         self._put(d["upload_url"], path); return d["publish_id"]
