@@ -5,6 +5,7 @@ import { supabaseBrowser } from "@/lib/supabase/client";
 import { Field, SectionNav, StickySave, Spinner } from "./ui";
 import { Icon } from "@/components/Icon";
 import { LANGS, TTS_VOICES } from "@/lib/lang";
+import { TimesPicker } from "./TimesPicker";
 import { VoicePicker } from "./VoicePicker";
 
 export function NewGenre() {
@@ -29,7 +30,7 @@ export function GenreForm({ g, characters, genres = [], channels = [] }: { g: G;
   async function save() { setBusy(true); setMsg(""); try { await save1(); } catch { setMsg("保存できませんでした（通信エラー）"); } setBusy(false); }
   async function save1() {
     const sb = supabaseBrowser(); const { id, created_at, updated_at, ...patch } = f; void created_at; void updated_at;
-    if (!/^(\d{2}:\d{2})$/.test((patch.post_times as string[]).join("") ? (patch.post_times as string[])[0] : "00:00")) return setMsg("投稿時刻は 12:00 の形式で入力してください");
+    if (!(patch.post_times as string[] | undefined)?.length) return setMsg("投稿時刻を1つ以上選んでください");
     const { error } = await sb.from("genres").update(patch).eq("id", id); setMsg(error ? (/long_settings/.test(error.message) ? "保存できませんでした（Supabaseで 0006_long_videos.sql を実行してください）" : "保存できませんでした。入力内容を確認してください。") : "保存しました"); if (!error) r.refresh();
   }
   const archived = !!f.archived_at;
@@ -51,7 +52,7 @@ export function GenreForm({ g, characters, genres = [], channels = [] }: { g: G;
       <Field label={`時事ネタをテーマにする回の割合: ${Math.round((Number(f.style?.news_ratio) || 0) * 100)}%`} hint="ショートのうち、この割合の回はニュースを題材にした企画にします。0%で使いません"><input type="range" min={0} max={0.5} step={0.05} className="w-full accent-[var(--acc)]" value={Number(f.style?.news_ratio) || 0} onChange={(e) => sub("style", "news_ratio", +e.target.value)} /></Field>
       <label className="flex items-center gap-2"><input type="checkbox" checked={!!f.style?.news_weave} onChange={(e) => sub("style", "news_weave", e.target.checked)} /> それ以外の回も、関係する最近のニュースがあれば冒頭か締めで一言触れる</label></div>
     <div className="card p-4 grid grid-cols-2 gap-3"><h3 className="col-span-2 font-bold">本数・投稿時刻・事実確認</h3><Field label="月間の制作本数"><input className="inp" type="number" min={0} value={f.monthly_target} onChange={(e) => set("monthly_target", +e.target.value)} /></Field>
-      <Field label="投稿時刻（カンマ区切り・日本時間）"><ListInput value={f.post_times ?? []} sep="," onList={(v) => set("post_times", v)} /></Field>
+      <TimesPicker label="投稿時刻（日本時間）" value={f.post_times ?? []} onChange={(v) => set("post_times", v)} />
       <label className="flex items-center gap-2 col-span-2"><input type="checkbox" checked={!!f.source_policy?.requires_sources} onChange={(e) => sub("source_policy", "requires_sources", e.target.checked)} /> 情報源が確認できない台本は保留する</label>
       <div className="col-span-2"><Field label="事実確認" hint="自動修正: 出典の無い数値や食い違う主張を自動で直し、直らない時だけ確認待ちにします。創作: 都市伝説・もしも話・まとめ風など作り話の動画向け(事実確認をしない)"><select className="inp" value={f.source_policy?.factcheck ?? (f.style?.format === "thread" ? "fiction" : "auto")} onChange={(e) => sub("source_policy", "factcheck", e.target.value)}>
         <option value="auto">自動修正(おすすめ)</option><option value="strict">厳しく(疑いがあれば確認待ち)</option><option value="fiction">創作・エンタメ(確認しない)</option></select></Field></div></div>
@@ -134,7 +135,7 @@ function LongSettings({ ls, set, foreign = false }: { ls: Record<string, any>; s
       {num("long_per_month", "通常動画（8分以上）の本数／月", 2)}{num("compilations_per_month", "ショートの総集編の本数／月", 1, 0, 4)}
       <Field label="通常動画の長さ（分）・最短"><input className="inp" type="number" min={8} max={20} value={Math.round((ls.min_sec ?? 480) / 60)} onChange={(e) => u("min_sec", Math.max(+e.target.value, 8) * 60)} /></Field>
       <Field label="通常動画の長さ（分）・最長"><input className="inp" type="number" min={8} max={20} value={Math.round((ls.max_sec ?? 660) / 60)} onChange={(e) => u("max_sec", Math.max(+e.target.value, 8) * 60)} /></Field>
-      <Field label="横長の投稿時刻" hint="ショートとは別枠（1日1本まで）"><input className="inp" value={(ls.post_times ?? ["20:00"]).join(",")} onChange={(e) => u("post_times", e.target.value.split(/[,、\s]+/).filter((x) => /^\d{2}:\d{2}$/.test(x)))} /></Field>
+      <TimesPicker label="横長の投稿時刻（日本時間）" hint="ショートとは別枠（1日1本まで）" value={ls.post_times ?? ["20:00"]} onChange={(v) => u("post_times", v)} max={4} />
       <Field label="通常動画の形式"><select className="inp" value={st.format ?? ""} onChange={(e) => us("format", e.target.value || undefined)}><option value="">ショートと同じ</option>{!foreign && <option value="thread">2chまとめ風</option>}<option value="narration">解説（ナレーション）</option></select></Field>
       {!foreign && <Field label="通常動画の口調"><select className="inp" value={st.speech ?? ""} onChange={(e) => us("speech", e.target.value || undefined)}><option value="">ショートと同じ</option><option value="desu">です・ます</option><option value="casual">くだけた話し言葉</option></select></Field>}
       <div className="col-span-2"><Field label="通常動画の文体・雰囲気（任意）"><input className="inp" value={ls.tone ?? ""} onChange={(e) => u("tone", e.target.value)} placeholder="例: じっくり深掘り、最後に意外な結論" /></Field></div></div>
