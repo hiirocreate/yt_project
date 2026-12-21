@@ -138,3 +138,125 @@ def make(ctx, genre: dict, p: dict, mood: str, thumb: dict | None, refs: list[Im
         dest.parent.mkdir(parents=True, exist_ok=True); im.save(dest, quality=93); meta.update({"ai": True, "tries": attempt + 1}); meta.pop("rejected", None)
         return dest, meta
     return None, meta
+
+# ------------------------------------------------------------------ 文字まで含めたサムネ全体をAIに描かせる(最上位の画像AI)
+TYPO = {   # 参考サムネの分析(docs/thumbnail-text-recipes.md)を、画像AIへの文字デザインの指示にしたもの
+    "blood": "flat blood-red (#D61C1C) heavy brush-style Japanese lettering, no outline, subtle dark grunge texture inside the letters, many thin blood drips running down from the bottom of the strokes with teardrop tips",
+    "claw": "massive pure-white extra-bold gothic (sans-serif) lettering with NO outline and a soft dark shadow; on the last character only, three diagonal jagged claw-slash cuts filled with solid red with thin black edges, staying inside the letter",
+    "grunge": "heavy brush-mincho (serif) lettering in off-white with subtle dark cracks and specks, the key word in bright red and slightly larger, tight letter spacing, a red smoky haze behind the text",
+    "metal": "dull brushed-steel lettering with beveled edges and subtle scratches, the key word in rusty red metal",
+    "toxic": "toxic slime-green extra-bold lettering with short dripping slime, a green haze behind",
+    "deep": "deep navy-to-light-blue gradient extra-bold lettering with a soft glow, like light under water",
+    "gloss_black": "glossy black extra-bold lettering with a thin red rim",
+    "default": "extra-bold white gothic lettering with a thin dark outline and soft shadow; the key word much larger in yellow with a red outline",
+}
+
+FULL = ("Create a finished, top-performing YouTube thumbnail ({aspect}) in the style of popular Japanese horror / variety channels.\n"
+        "{base}\n\n"
+        "TEXT (render EXACTLY these characters, no other text anywhere):\n"
+        "- Main text: \"{text}\"{em}\n{sub}"
+        "Typography: {typo}. Slightly vertically stretched letters, strong size contrast (jump rate): the key word biggest, small particles/brackets smaller. "
+        "Every character must stay crisp, fully legible and correctly written — never squash, blur, merge or invent characters. "
+        "{censor}"
+        "Text placement: {place}. Text large: the main line spans about {span} of the width.")
+
+def full_prompt(p: dict, mood: str, thumb: dict, n_chars: int, land: bool, names: list[str], text: str, sub: str | None, em: str | None, fx: str,
+                flip: bool = False, shot: str = "scene", censor: list[str] | None = None) -> str:
+    base = prompt(p, mood, thumb, n_chars, land, names, flip=flip, shot=shot).replace("Absolutely NO text, letters, numbers, captions, speech bubbles, logos or watermarks anywhere.", "")
+    cz = [c for c in (censor or []) if c and c in text]
+    return FULL.format(aspect="16:9 landscape" if land else "9:16 vertical", base=base, text=text,
+                       em=f" (key word: \"{em}\")" if em and em in text else "",
+                       sub=f"- Subtitle below it, smaller (about 60%): \"{sub}\", white bold serif with a red glow, flanked left and right by thin red lines that fade outward\n" if sub else "",
+                       typo=TYPO.get(fx, TYPO["default"]),
+                       censor=(f"Censor the character(s) {', '.join(repr(c) for c in cz)} by scribbling over them with a thick black permanent marker so they cannot be read (the rest stays readable). " if cz else ""),
+                       place=("right side" if flip else "upper-left area") if land else ("lower part" if flip else "upper part"), span="55%" if land else "90%")
+
+READ = ('この画像に描かれている文字をすべて、見えるとおり正確に書き出してください(塗りつぶされて読めない字は書かない)。'
+        'JSONのみ: {"text": ["行ごとの文字列"], "same_character": 参照画像と同じキャラか true/false, "face_cropped": キャラの顔が端で切れているか true/false}')
+
+def _norm(t: str) -> str:
+    import unicodedata
+    t = unicodedata.normalize("NFKC", t or "").upper()
+    return "".join(c for c in t if c.isalnum())
+
+def check_text(read: list[str], text: str, sub: str | None, censor: list[str]) -> tuple[bool, str]:
+    """AIが描いた文字が指定どおりか。伏字の字は読めないこと。余計な文字はほぼ無いこと。"""
+    got = _norm("".join(read)); want = text
+    for c in censor or []:
+        if c in want: want = want.replace(c, "")
+    w1, w2 = _norm(want), _norm(sub or "")
+    if w1 and w1 not in got.replace(w2, "", 1) and w1 not in got: return False, f"本題の文字が違う: {''.join(read)[:40]}"
+    if w2 and w2 not in got: return False, f"副題の文字が違う: {''.join(read)[:40]}"
+    for c in censor or []:
+        if c in text and _norm(c) and _norm(c) in got: return False, "伏字の字が読めてしまう"
+    extra = len(got) - len(w1) - len(w2)
+    if extra > 3: return False, f"余計な文字がある: {''.join(read)[:40]}"
+    return True, ""
+
+def best_models(key: str, preferred: str, http) -> list[str]:
+    """連携先(Gemini)で最も画像生成が得意なモデルから順に: Pro > Flash、新しい版ほど先。"""
+    from .character import vision
+    found = [n for n in vision.list_models(key, http) if "image" in n and "gemini" in n]
+    found.sort(key=lambda n: ("pro" not in n, "lite" in n, -vision._ver(n), "preview" in n))
+    return [m for m in dict.fromkeys([preferred, *found]) if m]
+
+def read_back(ctx, refs, im) -> dict | None:
+    from .character import vision
+    from .http import Http
+    keys = [k for k in (ctx.env.gemini_key, ctx.env.gemini_paid_key) if k]
+    if not keys: return None
+    http = Http()
+    for m in vision.vision_candidates(keys[:1], [], http)[:2]:
+        try:
+            r = http.json("POST", vision.API.format(model=m), params={"key": keys[0]}, service="gemini-vision", timeout=90, retries=1,
+                          json={"contents": [{"parts": [*_parts(refs), *_parts([im]), {"text": READ}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0}})
+            txt = "".join(x.get("text", "") for x in r.get("candidates", [{}])[0].get("content", {}).get("parts", []))
+            v = json.loads(re.search(r"\{.*\}", txt, re.S).group(0)); v["text"] = [str(x) for x in (v.get("text") or [])]; return v
+        except Exception: continue
+    return None
+
+def make_full(ctx, genre: dict, p: dict, mood: str, thumb: dict | None, refs: list[Image.Image], size: tuple[int, int], dest: Path, text: str,
+              sub: str | None = None, em: str | None = None, fx: str = "default", names: list[str] | None = None, long: bool = False,
+              variant: str = "classic", shot: str = "scene", censor: list[str] | None = None) -> tuple[Path | None, dict]:
+    """文字まで含めて完成サムネを描かせる。文字を読み取って一字一句確認し、違えば1回だけ描き直す。だめなら None(従来の合成へ)。"""
+    meta: dict = {"ai_full": False}
+    refs = [r for r in refs if r is not None][:2]
+    if not refs or not text or not enabled(genre, long) or (genre.get("style") or {}).get("ai_thumb_text") is False: return None, meta
+    key = ctx.env.gemini_paid_key or ctx.env.gemini_key
+    if not key: return None, meta
+    from . import budget
+    from .character import vision
+    from .http import Http
+    cfg = ctx.db.setting("ai_image"); cost = float(cfg.get("usd_per_image_best", 0.14)); land = size[0] >= size[1]; http = Http()
+    models = best_models(key, cfg.get("best_model") or "", http)[:3]; cz = [c for c in (censor or []) if c in text]
+    pr = full_prompt(p, mood, thumb or {}, len(refs), land, names or [], text, sub, em, fx, flip=variant == "flip", shot=shot, censor=cz); meta["shot"] = shot
+    for attempt in range(2):
+        try: mo, cat = budget.reserve(ctx.db, cost, "regen", allow_reserve_fund=True)
+        except Exception: meta["skip"] = "AI予算なし"; return None, meta
+        used = 0.0; im = None
+        try:
+            for model in models:
+                try:
+                    r = http.json("POST", vision.API.format(model=model), params={"key": key}, service="gemini-image", timeout=240,
+                                  json={"contents": [{"parts": [*_parts(refs), {"text": pr + ("" if not attempt else f"\nIMPORTANT: the text must read exactly \"{text}\"" + (f" and \"{sub}\"" if sub else "") + ", character by character.")}]}],
+                                        "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": "16:9" if land else "9:16"}}})
+                except Exception: continue
+                for part in r.get("candidates", [{}])[0].get("content", {}).get("parts", []):
+                    d = part.get("inlineData") or part.get("inline_data")
+                    if d and d.get("data"):
+                        used = cost; im = Image.open(io.BytesIO(base64.b64decode(d["data"]))).convert("RGB")
+                        budget.log_usage(ctx.db, kind="image", model=model, units=1, cost_usd=cost, category=cat); meta["model"] = model; break
+                if im is not None: break
+        finally:
+            if used: budget.commit(ctx.db, mo, cat, cost, used)
+            else: budget.release(ctx.db, mo, cat, cost)
+        if im is None: return None, meta
+        if not _ok_image(im): meta["rejected"] = "画像が単調/真っ黒"; continue
+        v = read_back(ctx, refs, im); meta["read"] = v
+        if v is None: meta["rejected"] = "文字を確認できない"; continue                 # 確認できないものは使わない(誤字のサムネを出さない)
+        ok, why = check_text(v.get("text") or [], text, sub, cz)
+        if not ok or v.get("same_character") is False or v.get("face_cropped"): meta["rejected"] = why or "キャラ違い/顔が切れている"; continue
+        from .thumbstyle import _cover
+        dest.parent.mkdir(parents=True, exist_ok=True); _cover(im, size).save(dest, quality=93)
+        meta.update({"ai_full": True, "tries": attempt + 1}); meta.pop("rejected", None); return dest, meta
+    return None, meta

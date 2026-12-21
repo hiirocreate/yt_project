@@ -322,3 +322,31 @@ def test_censor_scribble_and_flat_fx():
     assert len(xs) > 500 and tb[0] <= xs.min() and xs.max() <= tb[2] and (xs.max() - xs.min()) < (tb[2] - tb[0]) * 0.45
     for fx in ("blood", "claw", "grunge", "toxic"):
         im = TS.compose((1080, 1920), "赤い部屋", "horror", art_chars=True, emphasis="部屋", fx=fx); assert TS.check_thumb(im)["checks"][1]["passed"], fx
+
+def test_ai_full_thumbnail_text_is_read_back_and_checked(monkeypatch, tmp_path):
+    """文字まで含めた完成サムネ: 最上位の画像AI(Pro)を先に使い、描かれた文字を読み取って一字一句確認。違えば描き直し、だめなら使わない。"""
+    from factory import thumbart, budget as B
+    from factory.character import vision
+    import factory.http as FH, base64, io, json, numpy as np
+    vision._MODELS.clear()
+    buf = io.BytesIO(); Image.fromarray((np.indices((720, 1280))[1] % 160 * 1.5).astype(np.uint8)).convert("RGB").save(buf, "PNG"); png = base64.b64encode(buf.getvalue()).decode()
+    reads = iter([{"text": ["存在しない駄", "きさらぎ駅"], "same_character": True, "face_cropped": False}, {"text": ["存在しない駅", "きさらぎ駅"], "same_character": True, "face_cropped": False}])
+    used = []
+    class H:
+        def json(self, m, u, **kw):
+            if u.endswith("/models"): return {"models": [{"name": f"models/{n}", "supportedGenerationMethods": ["generateContent"]} for n in ("gemini-3.1-flash-image", "gemini-3-pro-image", "gemini-3.6-flash")]}
+            if "image" in u: used.append((u, kw["json"])); return {"candidates": [{"content": {"parts": [{"inlineData": {"data": png}}]}}]}
+            return {"candidates": [{"content": {"parts": [{"text": json.dumps(next(reads))}]}}]}
+    monkeypatch.setattr(FH, "Http", H)
+    for n, f in (("reserve", lambda *a, **k: ("2026-12", "regen")), ("commit", lambda *a, **k: None), ("release", lambda *a, **k: None), ("log_usage", lambda *a, **k: None)): monkeypatch.setattr(B, n, f)
+    class Env: gemini_key = "k"; gemini_paid_key = ""
+    class DB:
+        def setting(self, k): return {}
+    class Ctx: env = Env(); db = DB()
+    out, meta = thumbart.make_full(Ctx(), {}, {"title": "t", "topic": {"theme": "きさらぎ駅"}}, "horror", {}, [Image.new("RGBA", (100, 200), (255, 0, 0, 255))], (1280, 720),
+                                   tmp_path / "f.jpg", "存在しない駅", sub="きさらぎ駅", em="駅", fx="grunge")
+    assert out and meta["ai_full"] and meta["tries"] == 2 and "pro-image" in used[0][0]
+    pr = used[0][1]["contents"][0]["parts"][-1]["text"]; assert "存在しない駅" in pr and "きさらぎ駅" in pr and "mincho" in pr and "no other text" in pr
+    assert Image.open(out).size == (1280, 720)
+    assert thumbart.check_text(["一家", "害事件"], "一家殺害事件", None, ["殺"])[0] and not thumbart.check_text(["一家殺害事件"], "一家殺害事件", None, ["殺"])[0]
+    assert not thumbart.check_text(["存在しない駅", "おまけの文字いっぱい"], "存在しない駅", None, [])[0]
