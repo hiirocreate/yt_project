@@ -297,3 +297,15 @@ def test_thumbnail_variants_differ_and_avoid_recent():
             assert rep["checks"][1]["passed"] and rep["checks"][2]["passed"] and im.info["variant"] == v, (v, size, rep)
             seen.add(im.info["title_bbox"])
     assert len(seen) >= 6
+
+def test_thumbnail_text_fx_by_content_and_shots():
+    """文字の質感: 毒・植物=緑、海・空=青黒、ホラーは光沢黒+爪痕/溶ける文字などを直近と被らないように。絵の撮り方も変える。"""
+    from factory import thumbstyle as TS, thumbart
+    assert TS.pick_fx("horror", "猛毒キノコの森") == "toxic" and TS.pick_fx("info", "深海に沈んだ村") == "deep" and TS.pick_fx("horror", "x", hint="melt") == "melt"
+    assert TS.pick_fx("horror", "存在しない駅", "s", ["gloss_claw", "melt"]) in ("gloss_black", "default") and TS.pick_fx("funny", "爆笑") == "default"
+    for fx in TS.FX:
+        for size in ((1280, 720), (1080, 1920)):
+            im = TS.compose(size, "存在しない駅", "horror", art_chars=True, emphasis="駅", sub="きさらぎ駅", fx=fx); rep = TS.check_thumb(im)
+            assert im.info["fx"] == fx and rep["checks"][1]["passed"] and rep["checks"][4]["passed"], (fx, size, rep)
+    assert thumbart.pick_shot("a", ["immersive"]) in ("scene", "closeup") and thumbart.pick_shot("a", hint="closeup") == "closeup"
+    assert "IMMERSIVE" in thumbart.prompt({"title": "t"}, "horror", {}, 1, True, [], shot="immersive")
