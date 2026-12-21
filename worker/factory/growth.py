@@ -16,8 +16,17 @@ def _yt(ctx, ch):
     if not ch.get("token_enc"): return None
     return ctx.youtube_factory(decrypt_json(ch["token_enc"], ctx.env.token_key)["refresh_token"])
 
-def _perm(e: Exception) -> bool:
-    t = str(e).lower(); return "insufficient" in t or "forbidden" in t or "403" in t or "scope" in t
+def _perm_note(e: Exception) -> str | None:
+    """本当に設定の見直しが必要なエラーだけ、管理画面に出す文を返す。1日の上限・コメント無効の動画などの一時的/個別のエラーは None(出さない)。"""
+    t = str(e).lower()
+    if "accessnotconfigured" in t or "has not been used in project" in t or "it is disabled" in t:
+        return "Google CloudでYouTube Analytics API(またはYouTube Data API v3)が有効になっていません。Google Cloud Console →「APIとサービス」→「ライブラリ」で有効にしてください"
+    if "insufficientpermissions" in t or "insufficient authentication scopes" in t or "access_token_scope_insufficient" in t or "insufficient permission" in t: return GROWTH_SCOPES_NOTE
+    if "invalid_grant" in t or type(e).__name__ == "AuthExpired":
+        return "YouTubeの認証が切れています。Google Cloudの「OAuth同意画面」が「テスト」のままだと7日で切れます(「本番環境」に変更してください)。設定から連携し直してください"
+    return None
+
+def _perm(e: Exception) -> bool: return _perm_note(e) is not None
 
 def _videos(db, ch_id, days: int | None = None) -> list[dict]:
     q = """select pj.external_id video_id, pj.project_id, pj.published_at, p.genre_id, p.title, p.thumbnail_drive_file_id, p.final_drive_file_id from publishing_jobs pj
@@ -37,7 +46,7 @@ def collect_stats(ctx, ch, yt) -> int:
             rows[r["video"]] = {"views": int(r.get("views") or 0), "likes": int(r.get("likes") or 0), "comments": int(r.get("comments") or 0),
                                 "avg_view_pct": r.get("averageViewPercentage"), "avg_view_sec": r.get("averageViewDuration"), "subs_gained": int(r.get("subscribersGained") or 0)}
     except Exception as e:
-        if _perm(e): db.update("channels", ch["id"], {"growth_note": GROWTH_SCOPES_NOTE})
+        if _perm(e): db.update("channels", ch["id"], {"growth_note": _perm_note(e)})
     for vid in ids:                                   # Analyticsに出ない(公開直後など)ものは videos.list の統計で補う
         if vid in rows: continue
         try: st = (yt.video_snippet(vid).get("statistics") or {})
@@ -69,7 +78,7 @@ def reply_comments(ctx, ch, yt, cfg: dict, budget_left: int) -> dict:
     for v in vids:
         try: threads = yt.comment_threads(v["video_id"])
         except Exception as e:
-            if _perm(e): db.update("channels", ch["id"], {"growth_note": GROWTH_SCOPES_NOTE}); return got
+            if _perm(e): db.update("channels", ch["id"], {"growth_note": _perm_note(e)}); return got
             continue
         for t in threads:
             top = t["snippet"]["topLevelComment"]; sn = top["snippet"]; author = (sn.get("authorChannelId") or {}).get("value", "")
@@ -94,7 +103,7 @@ def reply_comments(ctx, ch, yt, cfg: dict, budget_left: int) -> dict:
                 db.q("update yt_comments set status='skipped', skip_reason=%s, handled_at=now() where id=%s", [d.get("reason") or "判断できず", b["id"]]); got["skipped"] += 1; continue
             try: rid = yt.reply(b["id"], text[:120])
             except Exception as e:
-                if _perm(e): db.update("channels", ch["id"], {"growth_note": GROWTH_SCOPES_NOTE}); return got
+                if _perm(e): db.update("channels", ch["id"], {"growth_note": _perm_note(e)}); return got
                 db.q("update yt_comments set status='failed', skip_reason=%s, handled_at=now() where id=%s", [str(e)[:200], b["id"]]); continue
             db.q("update yt_comments set status='replied', reply_text=%s, reply_id=%s, handled_at=now() where id=%s", [text[:120], rid, b["id"]]); got["replied"] += 1
     return got
@@ -157,7 +166,7 @@ def ab_titles(ctx, ch, yt, cfg: dict, insights: dict) -> dict:
             if not new: continue
             cur = (yt.video_snippet(v["video_id"]).get("snippet") or {}); yt.update_snippet(v["video_id"], new["title"])
         except Exception as e:
-            if _perm(e): db.update("channels", ch["id"], {"growth_note": GROWTH_SCOPES_NOTE}); return out
+            if _perm(e): db.update("channels", ch["id"], {"growth_note": _perm_note(e)}); return out
             continue
         thumb = bool(cfg.get("ab_thumbnail", True) and _thumb(ctx, yt, v, new["title"], db.get("genres", v["genre_id"]) or {}))
         db.insert("title_tests", {"video_id": v["video_id"], "project_id": v["project_id"], "channel_id": ch["id"], "old_title": cur.get("title") or v["title"], "new_title": new["title"],
@@ -254,7 +263,7 @@ def on_published(ctx, ch: dict, project: dict, yt, video_id: str, script: dict |
             if pls.get(key) != pid: pls[key] = pid; db.update("channels", ch["id"], {"playlists": pls}); ch["playlists"] = pls
             yt.add_to_playlist(pid, video_id); out["playlist"] = pid
         except Exception as e:
-            if _perm(e): db.update("channels", ch["id"], {"growth_note": GROWTH_SCOPES_NOTE})
+            if _perm(e): db.update("channels", ch["id"], {"growth_note": _perm_note(e)})
     if cfg.get("first_comment", True):
         try:
             r, _ = ctx.llm.json(f"""YouTubeショート動画の投稿者として、動画の下に最初のコメントを1つ書いてください。視聴者が答えたくなる問いかけ(二択・体験・予想など)を40字以内で。
@@ -264,7 +273,7 @@ def on_published(ctx, ch: dict, project: dict, yt, video_id: str, script: dict |
             c = (r.get("comment") or "").strip()
             if c and "http" not in c: out["comment_id"] = yt.post_comment(video_id, c[:120])
         except Exception as e:
-            if _perm(e): db.update("channels", ch["id"], {"growth_note": GROWTH_SCOPES_NOTE})
+            if _perm(e): db.update("channels", ch["id"], {"growth_note": _perm_note(e)})
     return out
 
 # ------------------------------------------------------------------ 1日1回
@@ -302,7 +311,7 @@ def analyse_retention(ctx, ch: dict, yt, limit: int = 10) -> int:
     for r in rows:
         try: curve = yt.retention(r["vid"], r["published_at"].astimezone(JST).date().isoformat(), ctx.now().astimezone(JST).date().isoformat())
         except Exception as e:
-            if _perm(e): db.update("channels", ch["id"], {"growth_note": GROWTH_SCOPES_NOTE})
+            if _perm(e): db.update("channels", ch["id"], {"growth_note": _perm_note(e)})
             continue
         if len(curve) < 10: continue
         nar = db.one("select meta from generated_files where project_id=%s and kind='narration' order by created_at desc limit 1", [r["project_id"]])
@@ -335,6 +344,7 @@ def daily(ctx) -> dict:
     db = ctx.db; cfg = db.setting("growth"); report = {}
     chans = db.q("select * from channels where platform='youtube' and archived_at is null and status in ('connected','expiring') and token_enc is not null")
     for ch in chans:
+        if ch.get("growth_note"): db.update("channels", ch["id"], {"growth_note": None}); ch["growth_note"] = None   # 直っていれば消える(また失敗した時だけ出し直す)
         yt = _yt(ctx, ch); collect_stats(ctx, ch, yt)
         if cfg.get("retention", True):
             try: report.setdefault("retention", 0); report["retention"] += analyse_retention(ctx, ch, yt)

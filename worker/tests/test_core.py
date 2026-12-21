@@ -337,3 +337,28 @@ def test_assemble_many_clips_in_chunks(tmp_path, monkeypatch):
     ass = tmp_path / "s.ass"; ass.write_text("[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,Arial,40\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
     out = render.assemble(clips, durs, ["fade"] * 10, 0.2, ass, nar, tmp_path / "out.mp4", preset="ultrafast")
     d = float(render.probe(out)["format"]["duration"]); assert abs(d - sum(durs)) < 0.25, d
+
+
+def test_tiktok_rotated_refresh_token_is_reported_and_transient_errors_are_not_disconnects():
+    from factory.publish_tiktok import TikTok
+    from factory.errors import AuthExpired, RateLimited
+    class H:
+        def __init__(self, mode): self.mode = mode
+        def json(self, m, u, **kw):
+            if "oauth" in u:
+                if self.mode == "busy": raise RateLimited("tiktok-auth unavailable after retries: 503")
+                if self.mode == "dead": return {"error": "invalid_grant"}
+                return {"access_token": "a", "refresh_token": "r2"}
+            return {"data": {"status": "SEND_TO_USER_INBOX"}}
+    saved = []; t = TikTok("k", "s", "r1", H("ok")); t.on_refresh = saved.append; t.status("p"); assert saved == ["r2"]
+    with pytest.raises(RateLimited): TikTok("k", "s", "r1", H("busy")).status("p")          # 一時的な障害は接続切れにしない
+    with pytest.raises(AuthExpired): TikTok("k", "s", "r1", H("dead")).status("p")
+
+
+def test_growth_note_only_for_real_permission_problems():
+    from factory import growth
+    from factory.errors import PermanentError
+    assert growth._perm_note(PermanentError('youtube-growth 403: {"reason": "quotaExceeded"}')) is None                 # 1日の上限は再連携不要
+    assert growth._perm_note(PermanentError('youtube-growth 403: {"reason": "commentsDisabled"}')) is None
+    assert "追加の権限" in growth._perm_note(PermanentError('403: {"reason": "insufficientPermissions"}'))
+    assert "有効" in growth._perm_note(PermanentError('403 accessNotConfigured: YouTube Analytics API has not been used in project'))

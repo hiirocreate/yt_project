@@ -7,7 +7,7 @@ from __future__ import annotations
 import hashlib, hmac, time
 from pathlib import Path
 from .http import Http
-from .errors import AuthExpired, FactoryError, HoldForReview
+from .errors import AuthExpired, FactoryError, HoldForReview, RateLimited
 
 BASE = "https://open.tiktokapis.com/v2"
 MAX_SINGLE = 64 * 1024 * 1024
@@ -37,9 +37,15 @@ class TikTok:
         if self._t: return self._t
         try:
             r = self.http.json("POST", f"{BASE}/oauth/token/", data={"client_key": self.ck, "client_secret": self.cs, "grant_type": "refresh_token", "refresh_token": self.refresh}, service="tiktok-auth")
+        except RateLimited: raise                                                 # 一時的な混雑・障害: 接続切れ扱いにしない(あとで再試行)
         except FactoryError as e: raise AuthExpired("TikTok") from e
-        if "access_token" not in r: raise AuthExpired("TikTok")
-        self._t = r["access_token"]; self.new_refresh = r.get("refresh_token"); return self._t
+        if "access_token" not in r:
+            if str(r.get("error", "")).lower() in ("", "invalid_grant", "invalid_request", "access_token_invalid", "refresh_token_invalid"): raise AuthExpired("TikTok")
+            raise RateLimited(f"tiktok token: {r.get('error')}")
+        self._t = r["access_token"]; self.new_refresh = r.get("refresh_token")
+        if self.new_refresh and self.new_refresh != self.refresh and callable(getattr(self, "on_refresh", None)):
+            self.on_refresh(self.new_refresh)                                       # TikTokは更新のたびに新しい鍵を出す。すぐ保存しないと次回から接続切れになる
+        return self._t
 
     def _h(self) -> dict: return {"Authorization": f"Bearer {self._token()}", "Content-Type": "application/json; charset=UTF-8"}
 

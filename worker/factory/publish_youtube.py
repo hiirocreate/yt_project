@@ -3,7 +3,7 @@
 from __future__ import annotations
 from pathlib import Path
 from .http import Http
-from .errors import AuthExpired, FactoryError
+from .errors import AuthExpired, FactoryError, RateLimited
 
 UPLOAD = "https://www.googleapis.com/upload/youtube/v3/videos"
 DAILY_INSERT_LIMIT = 100
@@ -16,6 +16,7 @@ class YouTube:
         if self._t: return self._t
         try:
             r = self.http.json("POST", "https://oauth2.googleapis.com/token", data={"client_id": self.cid, "client_secret": self.secret, "refresh_token": self.refresh, "grant_type": "refresh_token"}, service="youtube-auth")
+        except RateLimited: raise                                                 # 一時的な混雑・障害は接続切れ扱いにしない
         except FactoryError as e: raise AuthExpired("YouTube") from e
         self._t = r["access_token"]; return self._t
 

@@ -15,7 +15,11 @@ export async function driveToken(): Promise<string> {
   }
   const r = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: process.env.GOOGLE_CLIENT_ID!, client_secret: process.env.GOOGLE_CLIENT_SECRET!, refresh_token: refresh, grant_type: "refresh_token" }) });
-  if (!r.ok) throw new Error("Googleの認証が切れています。設定から再接続してください");
+  if (!r.ok) {
+    const e = (await r.json().catch(() => ({}))) as { error?: string; error_description?: string };
+    if (e.error === "invalid_grant") throw new Error("Googleの認証が切れています。Google Cloudの「OAuth同意画面(Google Auth Platform → 対象)」が「テスト」のままだと7日で切れるので、「本番環境」に変更してから、設定で再接続してください");
+    throw new Error(`Googleに一時的に接続できませんでした（${e.error ?? r.status}）。少し待ってからもう一度お試しください`);
+  }
   const j = (await r.json()) as { access_token: string; expires_in: number }; cache = { token: j.access_token, exp: Date.now() + j.expires_in * 1000 }; return j.access_token;
 }
 

@@ -135,6 +135,15 @@ def _channel_creds(ctx: Ctx, ch: dict) -> dict:
     if not ch.get("token_enc"): raise AuthExpired(ch["platform"])
     return decrypt_json(ch["token_enc"], ctx.env.token_key)
 
+def _tiktok(ctx: Ctx, ch: dict):
+    """TikTokのクライアント。鍵(refresh token)が更新されたら、その場で保存する(使い捨てで、古い鍵はすぐ使えなくなるため)。"""
+    creds = _channel_creds(ctx, ch); tt = ctx.tiktok_factory(creds["refresh_token"])
+    def save(new: str):
+        nonlocal creds; creds = {**creds, "refresh_token": new}
+        ctx.db.update("channels", ch["id"], {"token_enc": encrypt_json(creds, ctx.env.token_key)})
+    tt.on_refresh = save
+    return tt, creds
+
 def _mark_auth(ctx: Ctx, ch: dict, pj: dict):
     ctx.db.update("channels", ch["id"], {"status": "expired"}); ctx.db.update("publishing_jobs", pj["id"], {"status": "needs_human", "error": "認証が切れています"})
 
@@ -232,7 +241,7 @@ def h_tiktok_upload(ctx: Ctx, job: dict) -> dict:
     if pend >= 5 and not job["payload"].get("now"):                              # TikTokの上限: 未投稿の下書きは24時間で5本まで。超えると失敗するので後回し
         db.update("publishing_jobs", pj["id"], {"status": "queued", "scheduled_at": ctx.now() + dt.timedelta(hours=6), "error": "未投稿のTikTok下書きが5本あるため、6時間後に転送します(アプリで投稿・破棄すると早まります)"})
         return {"deferred": "too many pending drafts"}
-    creds = _channel_creds(ctx, ch); tt = ctx.tiktok_factory(creds["refresh_token"]); meta = db.one("select * from metadata where project_id=%s and platform='tiktok'", [p["id"]])
+    tt, creds = _tiktok(ctx, ch); meta = db.one("select * from metadata where project_id=%s and platform='tiktok'", [p["id"]])
     db.update("publishing_jobs", pj["id"], {"status": "api_transfer_wait", "attempts": pj["attempts"] + 1}); progress(db, pj["id"], 5); work = ctx.tmp(f"tt_{pj['id']}")
     try:
         if direct or (ch["tiktok_mode"] == "direct" and ch["api_audited"] and job["payload"].get("consent")):
@@ -251,7 +260,6 @@ def h_tiktok_upload(ctx: Ctx, job: dict) -> dict:
             db.update("publishing_jobs", pj["id"], {"status": "needs_human", "error": FAIL[code]}); return {"blocked": code}
         raise
     finally: shutil.rmtree(work, ignore_errors=True)
-    if tt.new_refresh: db.update("channels", ch["id"], {"token_enc": encrypt_json({**creds, "refresh_token": tt.new_refresh}, ctx.env.token_key)})
     db.update("publishing_jobs", pj["id"], {"status": "tiktok_transferring", "tiktok_publish_id": publish_id, "error": None}); progress(db, pj["id"], 60); log(db, pj["id"], "tiktok_transfer_started", publish_id=publish_id)
     db.enqueue("tiktok_status", str(p["id"]), {"publishing_job_id": str(pj["id"]), "n": 0}, idem=f"tiktok_status:{pj['id']}:0", run_after=ctx.now() + dt.timedelta(minutes=3))
     return {"publish_id": publish_id}
@@ -260,7 +268,9 @@ def h_tiktok_status(ctx: Ctx, job: dict) -> dict:
     """「投稿済み」にするのはTikTok側がPUBLISH_COMPLETEを返した時だけ。それまでは確定待ちとして管理画面に表示。"""
     db = ctx.db; pj = db.get("publishing_jobs", job["payload"]["publishing_job_id"]); ch = db.get("channels", pj["channel_id"]); n = int(job["payload"].get("n", 0))
     if pj["status"] == "published": return {"state": "published"}
-    tt = ctx.tiktok_factory(_channel_creds(ctx, ch)["refresh_token"]); st = tt.status(pj["tiktok_publish_id"])
+    tt, _ = _tiktok(ctx, ch)
+    try: st = tt.status(pj["tiktok_publish_id"])
+    except AuthExpired: _mark_auth(ctx, ch, pj); raise
     patch: dict = {"status": st["state"]}
     if st["state"] == "published":
         patch |= {"external_id": st["post_id"], "published_at": ctx.now(), "external_url": f"https://www.tiktok.com/@/video/{st['post_id']}" if st["post_id"] else None}; set_project(db, pj["project_id"], status="published")
