@@ -114,7 +114,7 @@ def units(tokens: list[tuple[str, bool]]) -> list[list[tuple[str, bool]]]:
         out.append(u); i += 1
     return out
 
-def layout(tokens: list[tuple[str, bool]], mood: dict, box_w: int, box_h: int, max_lines: int = 3, start: int = 220):
+def layout(tokens: list[tuple[str, bool]], mood: dict, box_w: int, box_h: int, max_lines: int = 3, start: int = 220, em_line: bool = False):
     """かたまり単位で折り返し、枠に収まる最大の文字サイズを探す(大きく・余白を少なく)。戻り値: (行=[(text,is_em,font)], 行の高さ)"""
     d = ImageDraw.Draw(Image.new("RGBA", (8, 8))); us = units(tokens)
     ks = sorted({mood["em_k"], min(mood["em_k"], 1.12), 1.0}, reverse=True)       # 強調語が長くて全体が小さくなる時は、強調語の拡大を控えめにする
@@ -123,13 +123,15 @@ def layout(tokens: list[tuple[str, bool]], mood: dict, box_w: int, box_h: int, m
         lines: list[list] = [[]]; w = 0
         for u in us:
             seg = [(t, e, fe if e else fb) for t, e in u]; uw = sum(d.textlength(t, font=f) for t, _, f in seg)
-            if w + uw > box_w and lines[-1]: lines.append([]); w = 0
+            brk = em_line and lines[-1] and (any(e for _, e in u) != any(e for _, e, _ in lines[-1]))     # 特大パターン: 強調語だけで1行
+            if (w + uw > box_w or brk) and lines[-1]: lines.append([]); w = 0
             lines[-1] += seg; w += uw
         lh = [max(f.size for _, _, f in ln) * 1.14 for ln in lines]
         if len(lines) <= max_lines and sum(lh) <= box_h and all(sum(d.textlength(t, font=f) for t, _, f in ln) <= box_w * 1.02 for ln in lines): return lines, lh
     return lines, lh
 
-def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, int, int, int], emphasis: str | None = None, align: str = "left", accent=None, max_lines: int = 3) -> Image.Image:
+def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, int, int, int], emphasis: str | None = None, align: str = "left", accent=None, max_lines: int = 3,
+               em_line: bool = False) -> Image.Image:
     """box(x0,y0,x1,y1)の中にタイトルを組む。ラベル(【悲報】)は上に色箱で。"""
     mood = MOODS.get(mood_name, MOODS["info"]); x0, y0, x1, y1 = box; bw, bh = x1 - x0, y1 - y0
     tags, body = split_title(title); em = pick_emphasis(body, emphasis)
@@ -137,6 +139,8 @@ def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, 
     latin = is_latin(body)
     if latin:                                                                   # 外国語: 大文字の極太(Anton)。強調語は色だけ変えて少し大きく
         body, em = body.upper(), (em or "").upper(); mood = {**mood, "base": "latin", "em": "latin", "em_k": min(mood["em_k"], 1.15)}
+    em_line = em_line and bool(em) and em != body
+    if em_line: mood = {**mood, "em_k": 1.9 if not latin else 1.5}
     layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0)); d = ImageDraw.Draw(layer); y = y0
     for tg in tags[:2]:                                                         # ラベル: 色付きの箱に白文字
         tf = font("impact", max(int(bh * 0.09), 28)); tw = d.textlength(tg, font=tf); pad = tf.size * 0.35
@@ -144,8 +148,8 @@ def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, 
         d.rounded_rectangle([tx, y, tx + tw + pad * 2, y + tf.size * 1.45], radius=int(tf.size * 0.2), fill=col + (255,), outline=(255, 255, 255, 255), width=max(tf.size // 12, 3))
         d.text((tx + pad, y + tf.size * 0.72), tg, font=tf, fill=(255, 255, 255, 255), anchor="lm"); y += tf.size * 1.75
     toks = _latin_tokens(body, em) if latin else _tokens(body, em)
-    lines, lh = layout(toks, mood, bw, int(y1 - y), max_lines=max_lines)
-    big = min((f.size for ln in lines for _, _, f in ln), default=0)                # 本文(強調語以外)の大きさで比べる
+    lines, lh = layout(toks, mood, bw, int(y1 - y), max_lines=max_lines, em_line=em_line)
+    big = 10 ** 6 if em_line else min((f.size for ln in lines for _, _, f in ln), default=0)                # 本文(強調語以外)の大きさで比べる
     for m in range(1, len(lines)):                                              # 少し小さくなるだけなら行数が少ない方(一行で読める方が強い)
         l2, h2 = layout(toks, mood, bw, int(y1 - y), max_lines=m)
         if len(l2) <= m and sum(h2) <= (y1 - y) and min((f.size for ln in l2 for _, _, f in ln), default=0) >= big * 0.74: lines, lh = l2, h2; break
@@ -175,7 +179,7 @@ def distress(layer: Image.Image, amount: float = 0.22, seed: int = 7) -> Image.I
     cut = int(255 - 255 * amount * 0.9); m = n.point(lambda v: 0 if v > cut else 255)
     a = layer.getchannel("A"); layer = layer.copy(); layer.putalpha(Image.composite(a, Image.new("L", (W, H), 0), m)); return layer
 
-def draw_sub(canvas: Image.Image, sub: str, mood_name: str, box: tuple[int, int, int, int]) -> tuple[int, int, int, int] | None:
+def draw_sub(canvas: Image.Image, sub: str, mood_name: str, box: tuple[int, int, int, int], style: str = "lines") -> tuple[int, int, int, int] | None:
     """サブ見出し(例: ―― きさらぎ駅 ――): 中央に文字、左右に色の線。"""
     from .subtitles import is_latin
     sub = (sub or "").strip()
@@ -187,8 +191,11 @@ def draw_sub(canvas: Image.Image, sub: str, mood_name: str, box: tuple[int, int,
     while size > 18 and d.textlength(sub, font=font(kind, size)) > bw * 0.74: size -= 2
     f = font(kind, size); tw = d.textlength(sub, font=f); cx = (x0 + x1) / 2; cy = (y0 + y1) / 2; sw = max(size // 9, 3)
     col = mood["em_fill"]; gap = size * 0.4; lw = max(size // 9, 4)
-    for a, b in ((x0, cx - tw / 2 - gap), (cx + tw / 2 + gap, x1)):
-        if b - a > size * 0.5: d.line([(a, cy), (b, cy)], fill=col + (255,), width=lw)
+    if style == "label":                                                        # 色の帯に白文字(ラベル風)
+        pad = size * 0.45; d.rectangle([cx - tw / 2 - pad, cy - size * 0.62, cx + tw / 2 + pad, cy + size * 0.62], fill=col + (240,), outline=(10, 10, 14, 255), width=max(size // 14, 3))
+    else:
+        for a, b in ((x0, cx - tw / 2 - gap), (cx + tw / 2 + gap, x1)):
+            if b - a > size * 0.5: d.line([(a, cy), (b, cy)], fill=col + (255,), width=lw)
     d.text((cx + sw * 0.6, cy + sw * 0.8), sub, font=f, anchor="mm", fill=(0, 0, 0, 190), stroke_width=int(sw * 1.6), stroke_fill=(0, 0, 0, 190))
     d.text((cx, cy), sub, font=f, anchor="mm", fill=(255, 255, 255, 255), stroke_width=sw, stroke_fill=(10, 10, 14, 255))
     if mood.get("glow"):
@@ -285,11 +292,14 @@ def _bang(img: Image.Image, x: int, y: int, size: int, mood_name: str):
     d.text((x, y), t, font=f, fill=col + (255,), stroke_width=max(size // 9, 4), stroke_fill=(255, 255, 255, 255), anchor="mm")
 
 def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image | None = None, char=None, emphasis: str | None = None,
-            palette: list[str] | None = None, seed: str = "", art: bool = False, art_chars: bool = False, sub: str | None = None) -> Image.Image:
+            palette: list[str] | None = None, seed: str = "", art: bool = False, art_chars: bool = False, sub: str | None = None, variant: str = "classic") -> Image.Image:
     """サムネ/タイトル画面を1枚に。横長: 左に文字・右にキャラ。縦長: 上に文字・下にキャラ。
     char: 1枚か、2キャラなら[メイン, サブ]。bg: art=True(AIイラストなど)はそのまま主役に、それ以外(動画の1コマ)は模様の背景に薄く混ぜるだけ。"""
     W, H = size; land = W >= H; chars = [c for c in (char if isinstance(char, (list, tuple)) else [char]) if c is not None][:2]
-    focus = (0.74, 0.55) if land else (0.5, 0.74)
+    variant = variant if variant in VARIANTS else "classic"
+    if variant == "flip" and not land and chars: variant = "box"                 # 縦長で登録キャラを上に置くと宙に浮くので、反転はAIイラストの時だけ
+    flip = variant == "flip"
+    focus = ((0.26 if flip else 0.74), 0.55) if land else (0.5, 0.3 if flip else 0.74)
     deco = backdrop((W, H), mood_name, seed, focus)
     if bg is not None and art: img = grade(_cover(bg.convert("RGB"), (W, H)), mood_name, seed)
     elif bg is not None: img = Image.blend(deco, grade(_cover(bg.convert("RGB"), (W, H)), mood_name, seed), 0.28)
@@ -297,9 +307,9 @@ def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image |
     img = img.convert("RGBA"); m = int(min(W, H) * 0.03)
     if chars:
         sts = [sticker(c, max(int(H * 0.012), 6)) for c in chars]
-        if land: area = (int(W * 0.5), int(H * 0.04), W - m, H)
-        else: area = (m, int(H * 0.46), W - m, H)
-        aw, ah = area[2] - area[0], area[3] - area[1]
+        if land: area = (m, int(H * 0.04), int(W * 0.5), H) if flip else (int(W * 0.5), int(H * 0.04), W - m, H)
+        else: area = (m, int(H * 0.04), W - m, int(H * 0.56)) if flip else (m, int(H * 0.46), W - m, H)
+        aw, ah = area[2] - area[0], area[3] - area[1]; H0 = H; H = area[3] if (flip and not land) else H        # 縦長の反転: キャラは上半分(下端を文字の上に)
         if len(sts) == 1:
             st = _fit_char(sts[0], int(aw * 0.95), ah, bust=True); x = (area[0] + area[2] - st.width) // 2
             x = max(m, min(x, W - st.width - m)); img.alpha_composite(st, (x, H - st.height)); heads = [(x + st.width // 2, H - st.height)]
@@ -310,27 +320,54 @@ def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image |
             bx, ax = max(m, bx), max(m, ax); img.alpha_composite(b, (bx, H - b.height)); img.alpha_composite(a, (ax, H - a.height))
             rects = [(ax, H - a.height, ax + a.width, H), (bx, H - b.height, bx + b.width, H)]
             heads = [(ax + a.width // 2, H - a.height), (bx + b.width // 2, H - b.height)]
-        hx, hy = heads[0]; _bang(img, int(min(max(hx + W * 0.14, m * 4), W - m * 4)), int(max(hy + H * 0.06, H * 0.08)), int(min(W, H) * 0.13), mood_name)
+        H = H0; hx, hy = heads[0]; _bang(img, int(min(max(hx + W * 0.14, m * 4), W - m * 4)), int(max(hy + H * 0.06, H * 0.08)), int(min(W, H) * 0.13), mood_name)
     sh = Image.new("RGBA", (W, H), (0, 0, 0, 0)); sd = ImageDraw.Draw(sh)     # 文字側を少し暗く(読みやすく)
     if land:
-        for x in range(int(W * 0.6)): sd.line([(x, 0), (x, H)], fill=(0, 0, 0, int(130 * (1 - x / (W * 0.6)) ** 1.4)))
+        for x in range(int(W * 0.6)): xx = W - 1 - x if flip else x; sd.line([(xx, 0), (xx, H)], fill=(0, 0, 0, int(130 * (1 - x / (W * 0.6)) ** 1.4)))
     else:
-        for y in range(int(H * 0.5)): sd.line([(0, y), (W, y)], fill=(0, 0, 0, int(130 * (1 - y / (H * 0.5)) ** 1.4)))
+        for y in range(int(H * 0.5)): yy = H - 1 - y if flip else y; sd.line([(0, yy), (W, yy)], fill=(0, 0, 0, int(130 * (1 - y / (H * 0.5)) ** 1.4)))
     img.alpha_composite(sh)
-    box = (int(W * 0.04), int(H * 0.08), int(W * (0.56 if chars or art_chars else 0.94)), int(H * 0.92)) if land else (int(W * 0.05), int(H * 0.06), int(W * 0.95), int(H * 0.45))
+    narrow = chars or art_chars
+    if land: box = (int(W * (0.44 if narrow else 0.06)), int(H * 0.08), int(W * 0.96), int(H * 0.92)) if flip else (int(W * 0.04), int(H * 0.08), int(W * (0.56 if narrow else 0.94)), int(H * 0.92))
+    else: box = (int(W * 0.05), int(H * 0.58), int(W * 0.95), int(H * 0.95)) if flip else (int(W * 0.05), int(H * 0.06), int(W * 0.95), int(H * 0.45))
     plain = float(__import__("numpy").asarray(img.convert("L").resize((64, 64))).std())         # 背景(キャラ込み・文字前)の変化の大きさ
     sub_h = int((box[3] - box[1]) * (0.2 if land else 0.22)) if (sub or "").strip() else 0
     tbox = (box[0], box[1], box[2], box[3] - sub_h)
-    out = draw_title(img, title, mood_name, tbox, emphasis, align="left" if land else "center", max_lines=3 if land else 4)
+    if variant in ("band", "box"):                                              # 文字を別の層に組んで、後ろに帯/箱を敷く
+        tl = draw_title(Image.new("RGBA", (W, H), (0, 0, 0, 0)), title, mood_name, tbox, emphasis, align="left" if land else "center", max_lines=3 if land else 4)
+        tb = tl.info.get("title_bbox"); out = img
+        if tb:
+            mood = MOODS.get(mood_name, MOODS["info"]); pad = int(min(W, H) * 0.035); bk = Image.new("RGBA", (W, H), (0, 0, 0, 0)); bd = ImageDraw.Draw(bk)
+            if variant == "band":                                               # 斜めの色帯(勢い)
+                sk = (tb[3] - tb[1]) * 0.12
+                bd.polygon([(tb[0] - pad * 2, tb[1] - pad + sk), (tb[2] + pad * 2, tb[1] - pad - sk), (tb[2] + pad * 2, tb[3] + pad - sk), (tb[0] - pad * 2, tb[3] + pad + sk)],
+                           fill=(mood["tag"] if mood_name != "horror" else (110, 0, 8)) + (225,))
+            else:                                                               # 黒い箱 + 色の枠(落ち着いた・ニュース風)
+                bd.rounded_rectangle([tb[0] - pad, tb[1] - pad, tb[2] + pad, tb[3] + pad], radius=pad, fill=(8, 8, 12, 185), outline=mood["em_fill"] + (255,), width=max(pad // 4, 4))
+            out.alpha_composite(bk)
+        out.alpha_composite(tl); out.info["title_bbox"] = tl.info.get("title_bbox"); out.info["min_font"] = tl.info.get("min_font")
+    else:
+        out = draw_title(img, title, mood_name, tbox, emphasis, align="left" if land else "center", max_lines=3 if land else 4, em_line=variant == "giant")
     if sub_h:                                                                   # サブ見出しはタイトルのすぐ下(タイトルの幅にそろえる)
-        tb = out.info.get("title_bbox") or tbox; sy = tb[3] + int(sub_h * 0.12)
-        sb = draw_sub(out, sub, mood_name, (tb[0] if land else box[0], sy, max(tb[2], tb[0] + int((box[2] - box[0]) * 0.6)) if land else box[2], sy + sub_h))
+        tb = out.info.get("title_bbox") or tbox; sy = tb[3] + int(sub_h * (0.45 if variant in ("band", "box") else 0.12))
+        sb = draw_sub(out, sub, mood_name, (tb[0] if land else box[0], sy, max(tb[2], tb[0] + int((box[2] - box[0]) * 0.6)) if land else box[2], sy + sub_h),
+                      style="label" if variant in ("band", "box", "flip") else "lines")
         if sb and out.info.get("title_bbox"): t0 = out.info["title_bbox"]; out.info["title_bbox"] = (min(t0[0], sb[0]), min(t0[1], sb[1]), max(t0[2], sb[2]), max(t0[3], sb[3]))
-    if art_chars and not chars: rects = [(int(W * 0.5), int(H * 0.08), W, H)] if land else [(0, int(H * 0.47), W, H)]       # AIイラストのキャラ位置(右/下に描かせている)
+    if art_chars and not chars:                                                 # AIイラストのキャラ位置(パターンに合わせて描かせている)
+        rects = ([(0, int(H * 0.08), int(W * 0.5), H)] if flip else [(int(W * 0.5), int(H * 0.08), W, H)]) if land else ([(0, 0, W, int(H * 0.53))] if flip else [(0, int(H * 0.47), W, H)])
     out.info.update({"char_rects": rects if chars or art_chars else [], "plain_std": plain, "size": (W, H)})
     fr = ImageDraw.Draw(out); bw = max(int(min(W, H) * 0.012), 5)                # 外枠(サムネらしい締まり)
     fr.rectangle([bw // 2, bw // 2, W - bw // 2 - 1, H - bw // 2 - 1], outline=MOODS.get(mood_name, MOODS["info"])["em_fill"] + (255,), width=bw)
-    res = out.convert("RGB"); res.info.update({k: out.info.get(k) for k in ("char_rects", "plain_std", "size", "title_bbox", "min_font")}); return res
+    out.info["variant"] = variant
+    res = out.convert("RGB"); res.info.update({k: out.info.get(k) for k in ("char_rects", "plain_std", "size", "title_bbox", "min_font", "variant")}); return res
+
+VARIANTS = ["classic", "giant", "band", "box", "flip"]                           # 毎回同じ見た目にしない(どの動画か見分けやすく)
+VARIANT_JA = {"classic": "標準", "giant": "強調語を特大", "band": "斜めの帯", "box": "黒い箱", "flip": "左右(上下)反転"}
+
+def pick_variant(seed: str, recent: list[str] | None = None) -> str:
+    """直近の同じジャンルの動画と被らないパターンを選ぶ。"""
+    pool = [v for v in VARIANTS if v not in (recent or [])[:3]] or VARIANTS
+    return random.Random(f"variant:{seed}").choice(pool)
 
 def check_thumb(img: Image.Image) -> dict:
     """サムネの品質確認: ①キャラが見切れていない(下以外) ②文字が小さすぎない ③文字とキャラの顔が重ならない ④背景が単調でない ⑤タイトルが入っている。"""
@@ -357,7 +394,7 @@ def compose_checked(size, title: str, mood_name: str, chars=None, tries: int = 4
     plans = [(chars, seed, kw.get("emphasis")), (chars[:1], seed, kw.get("emphasis")), (chars[:1], seed + "b", kw.get("emphasis")), (chars, seed + "c", None)][:tries]
     best = None
     for k, (ch, sd, em) in enumerate(plans):
-        im = compose(size, title, mood_name, char=ch or None, seed=sd, **{**kw, "emphasis": em}); rep = check_thumb(im); rep["try"] = k + 1
+        im = compose(size, title, mood_name, char=ch or None, seed=sd, **{**kw, "emphasis": em}); rep = check_thumb(im); rep["try"] = k + 1; rep["variant"] = im.info.get("variant")
         if best is None or rep["score"] > best[1]["score"] + 0.5: best = (im, rep)        # 文字の大きさの差だけなら最初の案(強調語つき)を優先
         if rep["passed"]: break
     return best

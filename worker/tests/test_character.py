@@ -285,3 +285,15 @@ def test_thumbnail_short_text_sub_and_latin():
     assert len(TS._latin_tokens("THIS STATION DOESN'T EXIST", "DOESN'T EXIST")) == 4 and TS._latin_tokens("A B", "B")[1] == ("B", True)
     en = TS.compose((1080, 1920), "This station doesn't exist", "horror", art_chars=True, emphasis="doesn't exist")
     assert en.info["min_font"] >= 1080 * 0.06
+
+def test_thumbnail_variants_differ_and_avoid_recent():
+    """サムネの見た目のパターン: 直近と被らない。どのパターンでも品質確認(文字の大きさ・顔と重ならない)を満たす。"""
+    from factory import thumbstyle as TS
+    assert TS.pick_variant("x", ["classic", "giant", "band"]) in ("box", "flip")
+    seen = set()
+    for v in TS.VARIANTS:
+        for size in ((1080, 1920), (1280, 720)):
+            im = TS.compose(size, "存在しない駅", "horror", art_chars=True, emphasis="駅", sub="きさらぎ駅", variant=v); rep = TS.check_thumb(im)
+            assert rep["checks"][1]["passed"] and rep["checks"][2]["passed"] and im.info["variant"] == v, (v, size, rep)
+            seen.add(im.info["title_bbox"])
+    assert len(seen) >= 6

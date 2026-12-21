@@ -581,15 +581,20 @@ def _render(ctx: Ctx, job: dict) -> dict:
     cast_imgs = TS.character_images(ctx, p, mood, tmeta)                                   # サムネ: 2キャラの回は2人並べることもある(毎回ではない)
     two = len(cast_imgs) >= 2 and random.Random(f"thumb2:{pid}").random() < 0.6
     from . import thumbart                                  # 登録キャラを参照に、内容に合う表情・ポーズ・背景をAIで描く(確認つき・予算内のみ)
+    try:                                                    # サムネの見た目のパターン: 同じジャンルの直近の動画と被らないように
+        recent = [((r.get("meta") or {}).get("qc") or {}).get("variant") for r in db.q("select gf.meta from generated_files gf join video_projects vp on vp.id = gf.project_id "
+                  "where gf.kind = 'thumbnail' and vp.genre_id = %s and vp.id <> %s order by gf.created_at desc limit 3", [p["genre_id"], pid])]
+    except Exception: recent = []
+    variant = TS.pick_variant(f"{pid}:{p['version']}", [v for v in recent if v])
     art, art_meta = thumbart.make(ctx, g, p, mood, tmeta, cast_imgs[:2] if two else (cast_imgs[:1] or [chimg]), tsize, work / "thumb_art.jpg",
-                                  names=[m.get("name") for m in (p.get("cast_members") or []) if m.get("name")][: 2 if two else 1], long=is_long(p))
+                                  names=[m.get("name") for m in (p.get("cast_members") or []) if m.get("name")][: 2 if two else 1], long=is_long(p), variant=variant)
     if is_long(p) and not art:                              # 通常動画: キャラ絵が作れない時はテーマのAIイラスト(タイトル画面とサムネに同じ絵)
         from . import longform
         ill = longform.illustration(ctx, g, (p["topic"] or {}).get("theme") or ttl, work / "illustration.jpg")
     title_png = None
     if ttl and style.get("title_intro", True):              # 冒頭のタイトル画面(SEは冒頭のドン)
         tb = art or ill
-        TS.compose((cards.W, cards.H), ttl, mood, bg=_Im.open(tb) if tb else None, char=None if art else chimg, emphasis=emph, art=bool(tb), art_chars=bool(art),
+        TS.compose((cards.W, cards.H), ttl, mood, bg=_Im.open(tb) if tb else None, char=None if art else chimg, emphasis=emph, art=bool(tb), art_chars=bool(art), variant=(variant if art else "classic"),
                    palette=style.get("thread_bg") or style.get("bg"), seed=pid).save(work / "title.png"); title_png = work / "title.png"
     lap("合成開始")
     render.assemble(clips, rdurs, tr, xf, work / "subtitles.ass", work / "narration.wav", out, title_png=title_png, title_dur=float(nar["meta"].get("title_dur") or 1.8), bgm=bgm_path, bgm_volume=float((g.get("bgm") or {}).get("volume", 0.12)), sfx_events=sfx_events, fontsdir=ctx.fontsdir, overlay=overlay, preset=("veryfast" if is_long(p) else "medium"))
@@ -602,12 +607,12 @@ def _render(ctx: Ctx, job: dict) -> dict:
     if art:
         tt = str(tmeta.get("text") or "").strip(); short = tt if 2 <= len(tt) <= 40 else ""                     # サムネは短い一言(+小見出し)。無ければタイトル
         timg, thumb_qc = TS.compose_checked(tsize, short or ttl, mood, chars=None, bg=_Im.open(art), emphasis=(tmeta.get("em") if short else emph), seed=pid, art=True, art_chars=True,
-                                            sub=(str(tmeta.get("sub") or "")[:30] if short else None))
+                                            sub=(str(tmeta.get("sub") or "")[:30] if short else None), variant=variant)
     else:
         tbg = None if ill else _thumb_asset(ctx, mood, pid, work, g.get("slug") or "")                   # 登録したサムネ素材(背景画像)があれば使う
         tt = str(tmeta.get("text") or "").strip(); short = tt if 2 <= len(tt) <= 40 else ""
         timg, thumb_qc = TS.compose_checked(tsize, short or ttl, mood, chars=thumb_chars, bg=_Im.open(tbg) if tbg else bgimg, emphasis=(tmeta.get("em") if short else emph), seed=pid,
-                                            art=bool(ill or tbg), sub=(str(tmeta.get("sub") or "")[:30] if short else None))
+                                            art=bool(ill or tbg), sub=(str(tmeta.get("sub") or "")[:30] if short else None), variant=variant)
     thumb_qc["ai_art"] = art_meta
     timg.save(work / "thumbnail.jpg", quality=90); print(f"[render] {pid} サムネ品質: {'合格' if thumb_qc['passed'] else '一部不合格'} {thumb_qc}", flush=True); thumb = work / "thumbnail.jpg"
     fu = ctx.drive.upload(out, folders["Final"], out.name, "video/mp4"); tu = ctx.drive.upload(thumb, folders["Final"], "thumbnail.jpg", "image/jpeg")

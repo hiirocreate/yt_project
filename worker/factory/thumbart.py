@@ -49,7 +49,7 @@ def _parts(refs: list[Image.Image]) -> list[dict]:
     from .character import vision
     return [{"inlineData": {"mimeType": "image/png", "data": vision._png_b64(r, 768)[0]}} for r in refs]
 
-def prompt(p: dict, mood: str, thumb: dict, n_chars: int, land: bool, names: list[str]) -> str:
+def prompt(p: dict, mood: str, thumb: dict, n_chars: int, land: bool, names: list[str], flip: bool = False) -> str:
     t = thumb or {}; topic = (p.get("topic") or {}).get("theme") or p.get("title") or ""
     second = ""
     if n_chars >= 2: second = f"\nSecond character: {EXPR_EN.get(t.get('expr_b'), 'surprised')} reaction, {t.get('pose_b') or 'reacting to the main character'}, slightly behind and smaller."
@@ -57,7 +57,8 @@ def prompt(p: dict, mood: str, thumb: dict, n_chars: int, land: bool, names: lis
                          expr=EXPR_EN.get(t.get("expr"), "expressive"), pose=t.get("pose") or "a dynamic pose that fits the topic (pointing, leaning in, or reacting)",
                          second=second, scene=t.get("scene") or f"a detailed, dramatic scene that shows the topic \"{topic}\" at a glance",
                          topic=topic, look=MOOD_LOOK.get(mood, MOOD_LOOK["info"]), compose=COMPOSE.get(mood, COMPOSE["_"]),
-                         side="right half" if land else "lower half", free="left half" if land else "upper 45%")
+                         side=("left half" if flip else "right half") if land else ("upper half" if flip else "lower half"),
+                         free=("right half" if flip else "left half") if land else ("lower 45%" if flip else "upper 45%"))
 
 def _ok_image(im: Image.Image) -> bool:
     st = ImageStat.Stat(im.convert("L").resize((64, 64))); return st.stddev[0] >= 18 and 15 <= st.mean[0] <= 245
@@ -80,7 +81,7 @@ def verify(ctx, refs: list[Image.Image], art: Image.Image) -> dict | None:
     return None
 
 def make(ctx, genre: dict, p: dict, mood: str, thumb: dict | None, refs: list[Image.Image], size: tuple[int, int], dest: Path,
-         names: list[str] | None = None, long: bool = False) -> tuple[Path | None, dict]:
+         names: list[str] | None = None, long: bool = False, variant: str = "classic") -> tuple[Path | None, dict]:
     """戻り値: (画像パス or None, 記録用メタ)。"""
     meta: dict = {"ai": False}
     refs = [r for r in refs if r is not None][:2]
@@ -91,7 +92,7 @@ def make(ctx, genre: dict, p: dict, mood: str, thumb: dict | None, refs: list[Im
     from .character import vision
     from .http import Http
     cfg = ctx.db.setting("ai_image"); cost = float(cfg.get("usd_per_image", 0.04)); land = size[0] >= size[1]
-    text = prompt(p, mood, thumb or {}, len(refs), land, names or [])
+    text = prompt(p, mood, thumb or {}, len(refs), land, names or [], flip=variant == "flip")
     http = Http(); models = vision.image_candidates(key, cfg.get("model") or "", http)[:3]
     for attempt in range(2):                                                    # 確認で不合格なら1回だけ描き直す
         try: m, cat = budget.reserve(ctx.db, cost, "regen", allow_reserve_fund=True)
