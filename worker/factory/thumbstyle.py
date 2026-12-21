@@ -262,7 +262,7 @@ FX = {   # fill/line/em_*: 色(グラデの時は代表色), grad: 塗りのグ�
     "toxic": {"flat": True, "fill": (120, 230, 60), "line": (10, 40, 10), "em_fill": (220, 255, 60), "em_line": (20, 50, 0), "glow": None, "base": "impact", "em": "impact",
               "grad": ((190, 255, 90), (60, 170, 30)), "em_grad": ((240, 255, 120), (140, 210, 0)), "drip": True, "grunge": 0.1, "mist": (30, 110, 20)},
     "deep": {"fill": (20, 40, 90), "line_k": 0.7, "line": (4, 12, 34), "em_fill": (120, 220, 255), "em_line": (4, 12, 34), "glow": None,
-             "grad": ((60, 100, 170), (4, 10, 30)), "em_grad": ((220, 250, 255), (40, 150, 230)), "gloss": True},
+             "grad": ((120, 165, 225), (18, 40, 95)), "em_grad": ((220, 250, 255), (40, 150, 230)), "gloss": True},
 }
 FX_JA = {"default": "標準", "metal": "鈍い光沢の金属", "blood": "血の色で垂れる文字", "claw": "白文字に赤い爪痕", "grunge": "かすれた白＋赤", "gloss_claw": "光沢の黒文字＋赤縁＋爪痕", "gloss_black": "光沢の黒文字＋赤縁", "melt": "溶ける文字", "toxic": "毒・植物の緑", "deep": "海・空の青黒"}
 _FX_KW = {"toxic": ["毒", "植物", "草木", "菌", "キノコ", "きのこ", "カビ", "樹海", "森", "薬", "寄生", "胞子", "ウイルス", "poison", "toxic", "plant", "forest", "venom", "fung", "virus"],
