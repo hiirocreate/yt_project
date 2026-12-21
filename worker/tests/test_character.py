@@ -240,3 +240,38 @@ def test_white_eyes_with_pupils_are_not_background():
     d.ellipse([235, 450, 335, 610], fill=(255, 255, 255, 255), outline=(40, 30, 30, 255), width=3)     # 本物のすき間(白く塗られた背景)
     out, rep = imaging.matte(im); a = np.asarray(out.getchannel("A"))
     assert a[290, 380] == 255 and a[530, 285] == 0 and rep["enclosed_bg"] == 1
+
+def test_ai_thumbnail_art_uses_reference_character_and_is_verified(monkeypatch, tmp_path):
+    """サムネのAIイラスト: 登録キャラを参照画像で渡し、表情・ポーズ・背景を指示。確認で文字入りなら描き直す。"""
+    from factory import thumbart, thumbstyle as TS, budget as B
+    from factory.character import vision
+    import factory.http as FH, base64, io, json, numpy as np
+    vision._MODELS.clear()
+    rng = np.random.default_rng(0); buf = io.BytesIO(); Image.fromarray((np.indices((360, 640))[1] % 160 * 1.5).astype(np.uint8)).convert("RGB").save(buf, "PNG"); png = base64.b64encode(buf.getvalue()).decode()
+    sent = []; verdicts = iter([{"same_character": True, "has_text": True, "face_cropped": False}, {"same_character": True, "has_text": False, "face_cropped": False}])
+    class H:
+        def json(self, m, u, **kw):
+            if u.endswith("/models"): return {"models": [{"name": f"models/{n}", "supportedGenerationMethods": ["generateContent"]} for n in ("gemini-3.1-flash-image", "gemini-3.6-flash")]}
+            sent.append((u, kw.get("json")))
+            if "image" in u: return {"candidates": [{"content": {"parts": [{"inlineData": {"data": png}}]}}]}
+            return {"candidates": [{"content": {"parts": [{"text": json.dumps(next(verdicts))}]}}]}
+    monkeypatch.setattr(FH, "Http", H)
+    monkeypatch.setattr(B, "reserve", lambda *a, **k: ("2026-12", "regen")); monkeypatch.setattr(B, "commit", lambda *a, **k: None)
+    monkeypatch.setattr(B, "release", lambda *a, **k: None); monkeypatch.setattr(B, "log_usage", lambda *a, **k: None)
+    class Env: gemini_key = "k"; gemini_paid_key = ""
+    class DB:
+        def setting(self, k): return {}
+    class Ctx: env = Env(); db = DB()
+    ref = Image.new("RGBA", (200, 400), (255, 80, 80, 255))
+    p = {"title": "【悲報】冷蔵庫が爆発", "topic": {"theme": "冷蔵庫の事故"}}
+    th = {"expr": "panic", "pose": "running away from an exploding fridge", "scene": "a kitchen with a smoking fridge"}
+    out, meta = thumbart.make(Ctx(), {}, p, "funny", th, [ref], (1280, 720), tmp_path / "a.jpg", names=["ずんだ"])
+    gens = [j for u, j in sent if "image" in u]
+    assert out, (meta, [u for u, _ in sent])
+    assert meta["ai"] and meta["tries"] == 2 and len(gens) == 2
+    parts = gens[0]["contents"][0]["parts"]; txt = parts[-1]["text"]
+    assert parts[0].get("inlineData") and "panicking" in txt and "exploding fridge" in txt and "smoking fridge" in txt and "NO text" in txt and "ずんだ" in txt
+    assert gens[0]["generationConfig"]["imageConfig"]["aspectRatio"] == "16:9"
+    im = TS.compose((1280, 720), p["title"], "funny", bg=Image.open(out), art=True, art_chars=True)
+    assert im.info["title_bbox"][2] <= 1280 * 0.6 and TS.check_thumb(im)["checks"][2]["passed"]
+    assert thumbart.make(Ctx(), {"style": {"ai_thumb": False}}, p, "funny", th, [ref], (1280, 720), tmp_path / "b.jpg")[0] is None

@@ -136,7 +136,9 @@ def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, 
         for t, e, f in ln:
             sw = max(f.size // 10, 4); fill, line = (mood["em_fill"], mood["em_line"]) if e else (mood["fill"], mood["line"])
             by = y + h * 0.82                                                   # ベースラインをそろえる(強調語だけ大きくても行がそろう)
-            d.text((x + sw * 0.7, by + sw), t, font=f, fill=(0, 0, 0, 170), anchor="ls", stroke_width=sw, stroke_fill=(0, 0, 0, 170))
+            ow = int(sw * 1.9); dep = max(int(f.size * 0.06), 3)                 # プロのサムネ風: 立体の押し出し + 二重フチ(外側は黒の太フチ)
+            for k in range(dep, 0, -1): d.text((x + k * 0.6, by + k), t, font=f, fill=(0, 0, 0, 200), anchor="ls", stroke_width=ow, stroke_fill=(0, 0, 0, 200))
+            d.text((x, by), t, font=f, fill=(10, 10, 14, 255), anchor="ls", stroke_width=ow, stroke_fill=(10, 10, 14, 255))
             d.text((x, by), t, font=f, fill=fill + (255,), anchor="ls", stroke_width=sw, stroke_fill=line + (255,))
             x += d.textlength(t, font=f)
         y += h
@@ -235,7 +237,7 @@ def _bang(img: Image.Image, x: int, y: int, size: int, mood_name: str):
     d.text((x, y), t, font=f, fill=col + (255,), stroke_width=max(size // 9, 4), stroke_fill=(255, 255, 255, 255), anchor="mm")
 
 def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image | None = None, char=None, emphasis: str | None = None,
-            palette: list[str] | None = None, seed: str = "", art: bool = False) -> Image.Image:
+            palette: list[str] | None = None, seed: str = "", art: bool = False, art_chars: bool = False) -> Image.Image:
     """サムネ/タイトル画面を1枚に。横長: 左に文字・右にキャラ。縦長: 上に文字・下にキャラ。
     char: 1枚か、2キャラなら[メイン, サブ]。bg: art=True(AIイラストなど)はそのまま主役に、それ以外(動画の1コマ)は模様の背景に薄く混ぜるだけ。"""
     W, H = size; land = W >= H; chars = [c for c in (char if isinstance(char, (list, tuple)) else [char]) if c is not None][:2]
@@ -267,10 +269,11 @@ def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image |
     else:
         for y in range(int(H * 0.5)): sd.line([(0, y), (W, y)], fill=(0, 0, 0, int(130 * (1 - y / (H * 0.5)) ** 1.4)))
     img.alpha_composite(sh)
-    box = (int(W * 0.04), int(H * 0.08), int(W * (0.56 if chars else 0.94)), int(H * 0.92)) if land else (int(W * 0.05), int(H * 0.06), int(W * 0.95), int(H * 0.45))
+    box = (int(W * 0.04), int(H * 0.08), int(W * (0.56 if chars or art_chars else 0.94)), int(H * 0.92)) if land else (int(W * 0.05), int(H * 0.06), int(W * 0.95), int(H * 0.45))
     plain = float(__import__("numpy").asarray(img.convert("L").resize((64, 64))).std())         # 背景(キャラ込み・文字前)の変化の大きさ
     out = draw_title(img, title, mood_name, box, emphasis, align="left" if land else "center", max_lines=3 if land else 4)
-    out.info.update({"char_rects": rects if chars else [], "plain_std": plain, "size": (W, H)})
+    if art_chars and not chars: rects = [(int(W * 0.5), int(H * 0.08), W, H)] if land else [(0, int(H * 0.47), W, H)]       # AIイラストのキャラ位置(右/下に描かせている)
+    out.info.update({"char_rects": rects if chars or art_chars else [], "plain_std": plain, "size": (W, H)})
     fr = ImageDraw.Draw(out); bw = max(int(min(W, H) * 0.012), 5)                # 外枠(サムネらしい締まり)
     fr.rectangle([bw // 2, bw // 2, W - bw // 2 - 1, H - bw // 2 - 1], outline=MOODS.get(mood_name, MOODS["info"])["em_fill"] + (255,), width=bw)
     res = out.convert("RGB"); res.info.update({k: out.info.get(k) for k in ("char_rects", "plain_std", "size", "title_bbox", "min_font")}); return res
