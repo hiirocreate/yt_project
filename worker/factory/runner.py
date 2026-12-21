@@ -69,3 +69,21 @@ def dispatch_pending(ctx: Ctx, ref: str = "main") -> list[str]:
             r = requests.post(f"https://api.github.com/repos/{ctx.env.github_repo}/actions/workflows/{wf}/dispatches", headers={"Authorization": f"Bearer {ctx.env.github_token}", "Accept": "application/vnd.github+json"}, json={"ref": ref}, timeout=20)
             if r.status_code == 204: fired.append(wf)
     return fired
+
+def h_tts_preview(ctx, job: dict) -> dict:
+    """外国語の声(Gemini TTS)の試聴サンプルを作ってDriveへ。管理画面で再生する。同じ声・言語・話し方は使い回す。"""
+    from . import lang as L
+    from .voice import GeminiTTS
+    import hashlib, tempfile
+    from pathlib import Path
+    pl = job.get("payload") or {}; voice = pl.get("voice") if pl.get("voice") in L.TTS_VOICES else "Kore"; code = pl.get("lang") if pl.get("lang") in L.LANGS and pl.get("lang") != "ja" else "en"
+    style = (pl.get("style") or "").strip()[:200]; key = pl.get("key") or f"{voice}:{code}:{hashlib.sha1(style.encode()).hexdigest()[:8]}"
+    engine = getattr(ctx, "tts", None) or GeminiTTS(ctx.env.gemini_key or ctx.env.gemini_paid_key)
+    wav = engine.synth(L.sample_text(code), {"tts_voice": voice, **({"style": style} if style else {})})
+    f = Path(tempfile.mkdtemp()) / f"tts_{voice}_{code}.wav"; f.write_bytes(wav)
+    up = ctx.drive.upload(f, ctx.drive.ensure_path("System/VoiceSamples"), f.name, "audio/wav")
+    cur = ctx.db.setting("tts_samples") or {}; cur[key] = {"file_id": up["id"], "at": ctx.now().isoformat()}
+    ctx.db.set_setting("tts_samples", cur); return {"key": key, "file_id": up["id"]}
+
+HANDLERS["tts_preview"] = h_tts_preview
+WORKFLOWS["character-model.yml"] = WORKFLOWS["character-model.yml"] + ["tts_preview"]

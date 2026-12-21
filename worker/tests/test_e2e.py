@@ -449,3 +449,12 @@ def test_retention_is_mapped_to_scenes_and_fed_back(ctx):
     g = str(db.get("video_projects", pj["project_id"])["genre_id"])
     db.set_setting("growth_insights", {g: {"retention": {"hook_keep": 62, "strong": ["意外な事実"], "weak": ["長い説明"], "strong_kinds": ["中盤・surprise"], "weak_kinds": ["終盤"]}}})
     h = growth.prompt_hint(db, g); assert "冒頭3秒" in h and "62%" in h and "意外な事実" in h and "長い説明" in h
+
+def test_tts_preview_job_makes_sample_and_character_style(ctx):
+    """外国語の声の試聴: ジョブで見本音声を作りDriveへ、管理画面用に記録。キャラの話し方は感情の指示と合わせて渡す。"""
+    from factory import runner, lang as L
+    FakeTTS.calls.clear(); ctx.tts = FakeTTS(); ctx.drive.init_tree([])
+    res = runner.h_tts_preview(ctx, {"payload": {"voice": "Leda", "lang": "en", "style": "shy girl", "key": "Leda:en:x"}})
+    assert ctx.db.setting("tts_samples")["Leda:en:x"]["file_id"] == res["file_id"] and FakeTTS.calls[-1][1] == "Leda" and "creepy" in FakeTTS.calls[-1][0]
+    v = L.voice_for({"language": "en"}, {"tts_voice": "Leda", "tts_style": "shy girl"}, "surprise")
+    assert v["style"].startswith("shy girl") and "surprised" in v["style"] and "tts_preview" in runner.HANDLERS

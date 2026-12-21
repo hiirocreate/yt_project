@@ -12,7 +12,8 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 from . import cards
 
 FONTS = {"brush": "YujiBoku-Regular.ttf", "mincho": "ShipporiMinchoB1-ExtraBold.ttf", "pop": "PottaOne-Regular.ttf", "reggae": "ReggaeOne-Regular.ttf",
-         "impact": "DelaGothicOne-Regular.ttf", "round": "MPLUSRounded1c-ExtraBold.ttf"}
+         "impact": "DelaGothicOne-Regular.ttf", "round": "MPLUSRounded1c-ExtraBold.ttf",
+         "latin": "Anton-Regular.ttf"}                                          # 英語などの外国語サムネ: 縦長の極太(海外サムネの定番)
 
 MOODS = {
     "horror":    {"base": "mincho", "em": "mincho", "fill": (236, 232, 228), "line": (8, 0, 0),    "em_fill": (215, 20, 30),  "em_line": (0, 0, 0),     "glow": (190, 0, 0),     "em_k": 1.45,
@@ -66,7 +67,8 @@ def pick_emphasis(body: str, given: str | None = None) -> str:
         if w in body: return w
     from .subtitles import phrases
     ps = [p for p in (phrases(body) or [body]) if len(p.strip("、。！？!?ｗw")) >= 2]
-    return max(ps[-2:] or [body], key=len).strip("、。！？!? ") if ps else body
+    w = max(ps[-2:] or [body], key=len).strip("、。！？!? ") if ps else body
+    return "" if w == body.strip("、。！？!? ") else w                          # 全部を強調すると強調にならない
 
 # ------------------------------------------------------------------ 文字組み
 OPEN = "「『（(【〔［[“‘"                                                   # 行末に来てはいけない
@@ -80,6 +82,14 @@ def _tokens(body: str, em: str) -> list[tuple[str, bool]]:
         if not t: continue
         if e: out.append((t, True)); continue                                 # 強調語は途中で改行しない
         out += [(p, e) for p in (phrases(t) or [t])]
+    return out
+
+def _latin_tokens(body: str, em: str) -> list[tuple[str, bool]]:
+    """英語など: 単語ごと(後ろの空白込み)。強調語の範囲の単語は強調。"""
+    i = body.find(em) if em else -1; out = []; pos = 0
+    for w in body.split():
+        j = body.find(w, pos); pos = j + len(w); out.append((w + " ", i >= 0 and j < i + len(em) and pos > i))
+    if out: out[-1] = (out[-1][0].rstrip(), out[-1][1])
     return out
 
 def units(tokens: list[tuple[str, bool]]) -> list[list[tuple[str, bool]]]:
@@ -123,13 +133,22 @@ def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, 
     """box(x0,y0,x1,y1)の中にタイトルを組む。ラベル(【悲報】)は上に色箱で。"""
     mood = MOODS.get(mood_name, MOODS["info"]); x0, y0, x1, y1 = box; bw, bh = x1 - x0, y1 - y0
     tags, body = split_title(title); em = pick_emphasis(body, emphasis)
+    from .subtitles import is_latin
+    latin = is_latin(body)
+    if latin:                                                                   # 外国語: 大文字の極太(Anton)。強調語は色だけ変えて少し大きく
+        body, em = body.upper(), (em or "").upper(); mood = {**mood, "base": "latin", "em": "latin", "em_k": min(mood["em_k"], 1.15)}
     layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0)); d = ImageDraw.Draw(layer); y = y0
     for tg in tags[:2]:                                                         # ラベル: 色付きの箱に白文字
         tf = font("impact", max(int(bh * 0.09), 28)); tw = d.textlength(tg, font=tf); pad = tf.size * 0.35
         col = next((c for k, c in TAG_COLORS.items() if k in tg), mood["tag"]); tx = x0 if align == "left" else (x0 + x1 - tw - pad * 2) / 2
         d.rounded_rectangle([tx, y, tx + tw + pad * 2, y + tf.size * 1.45], radius=int(tf.size * 0.2), fill=col + (255,), outline=(255, 255, 255, 255), width=max(tf.size // 12, 3))
         d.text((tx + pad, y + tf.size * 0.72), tg, font=tf, fill=(255, 255, 255, 255), anchor="lm"); y += tf.size * 1.75
-    lines, lh = layout(_tokens(body, em), mood, bw, int(y1 - y), max_lines=max_lines)
+    toks = _latin_tokens(body, em) if latin else _tokens(body, em)
+    lines, lh = layout(toks, mood, bw, int(y1 - y), max_lines=max_lines)
+    big = min((f.size for ln in lines for _, _, f in ln), default=0)                # 本文(強調語以外)の大きさで比べる
+    for m in range(1, len(lines)):                                              # 少し小さくなるだけなら行数が少ない方(一行で読める方が強い)
+        l2, h2 = layout(toks, mood, bw, int(y1 - y), max_lines=m)
+        if len(l2) <= m and sum(h2) <= (y1 - y) and min((f.size for ln in l2 for _, _, f in ln), default=0) >= big * 0.74: lines, lh = l2, h2; break
     y += max((y1 - y) - sum(lh), 0) / 2                                         # 上下の真ん中に(余白を偏らせない)
     for ln, h in zip(lines, lh):
         lw = sum(d.textlength(t, font=f) for t, _, f in ln); x = x0 if align == "left" else (x0 + x1 - lw) / 2
@@ -142,11 +161,40 @@ def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, 
             d.text((x, by), t, font=f, fill=fill + (255,), anchor="ls", stroke_width=sw, stroke_fill=line + (255,))
             x += d.textlength(t, font=f)
         y += h
+    if mood_name == "horror": layer = distress(layer)                           # ホラー: かすれた質感(印刷がはがれたような)
     canvas.info["title_bbox"] = layer.getchannel("A").getbbox(); canvas.info["min_font"] = min((f.size for ln in lines for _, _, f in ln), default=0)
     if mood.get("glow"):                                                        # ホラー・感動: 文字のまわりに色の光
         g = Image.new("RGBA", canvas.size, mood["glow"] + (0,)); g.putalpha(layer.getchannel("A").filter(ImageFilter.GaussianBlur(14)).point(lambda v: int(v * 0.8)))
         canvas.alpha_composite(g)
     canvas.alpha_composite(layer); return canvas
+
+def distress(layer: Image.Image, amount: float = 0.22, seed: int = 7) -> Image.Image:
+    """文字をかすれさせる(ホラーの定番)。細かい斑点状に透明にする。"""
+    W, H = layer.size
+    n = Image.effect_noise((W // 3 + 1, H // 3 + 1), 90).resize((W, H), Image.BICUBIC).filter(ImageFilter.GaussianBlur(1))
+    cut = int(255 - 255 * amount * 0.9); m = n.point(lambda v: 0 if v > cut else 255)
+    a = layer.getchannel("A"); layer = layer.copy(); layer.putalpha(Image.composite(a, Image.new("L", (W, H), 0), m)); return layer
+
+def draw_sub(canvas: Image.Image, sub: str, mood_name: str, box: tuple[int, int, int, int]) -> tuple[int, int, int, int] | None:
+    """サブ見出し(例: ―― きさらぎ駅 ――): 中央に文字、左右に色の線。"""
+    from .subtitles import is_latin
+    sub = (sub or "").strip()
+    if not sub: return None
+    mood = MOODS.get(mood_name, MOODS["info"]); x0, y0, x1, y1 = box; bw, bh = x1 - x0, y1 - y0; lat = is_latin(sub)
+    if lat: sub = sub.upper()
+    kind = "latin" if lat else mood["base"]; d = ImageDraw.Draw(layer := Image.new("RGBA", canvas.size, (0, 0, 0, 0)))
+    size = int(bh * 0.86)
+    while size > 18 and d.textlength(sub, font=font(kind, size)) > bw * 0.74: size -= 2
+    f = font(kind, size); tw = d.textlength(sub, font=f); cx = (x0 + x1) / 2; cy = (y0 + y1) / 2; sw = max(size // 9, 3)
+    col = mood["em_fill"]; gap = size * 0.4; lw = max(size // 9, 4)
+    for a, b in ((x0, cx - tw / 2 - gap), (cx + tw / 2 + gap, x1)):
+        if b - a > size * 0.5: d.line([(a, cy), (b, cy)], fill=col + (255,), width=lw)
+    d.text((cx + sw * 0.6, cy + sw * 0.8), sub, font=f, anchor="mm", fill=(0, 0, 0, 190), stroke_width=int(sw * 1.6), stroke_fill=(0, 0, 0, 190))
+    d.text((cx, cy), sub, font=f, anchor="mm", fill=(255, 255, 255, 255), stroke_width=sw, stroke_fill=(10, 10, 14, 255))
+    if mood.get("glow"):
+        g = Image.new("RGBA", canvas.size, mood["glow"] + (0,)); g.putalpha(layer.getchannel("A").filter(ImageFilter.GaussianBlur(12)).point(lambda v: int(v * 0.7))); canvas.alpha_composite(g)
+    if mood_name == "horror": layer = distress(layer, 0.15, 3)
+    canvas.alpha_composite(layer); return layer.getchannel("A").getbbox()
 
 # ------------------------------------------------------------------ 背景・キャラ
 def _cover(im: Image.Image, size) -> Image.Image:
@@ -237,7 +285,7 @@ def _bang(img: Image.Image, x: int, y: int, size: int, mood_name: str):
     d.text((x, y), t, font=f, fill=col + (255,), stroke_width=max(size // 9, 4), stroke_fill=(255, 255, 255, 255), anchor="mm")
 
 def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image | None = None, char=None, emphasis: str | None = None,
-            palette: list[str] | None = None, seed: str = "", art: bool = False, art_chars: bool = False) -> Image.Image:
+            palette: list[str] | None = None, seed: str = "", art: bool = False, art_chars: bool = False, sub: str | None = None) -> Image.Image:
     """サムネ/タイトル画面を1枚に。横長: 左に文字・右にキャラ。縦長: 上に文字・下にキャラ。
     char: 1枚か、2キャラなら[メイン, サブ]。bg: art=True(AIイラストなど)はそのまま主役に、それ以外(動画の1コマ)は模様の背景に薄く混ぜるだけ。"""
     W, H = size; land = W >= H; chars = [c for c in (char if isinstance(char, (list, tuple)) else [char]) if c is not None][:2]
@@ -271,7 +319,13 @@ def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image |
     img.alpha_composite(sh)
     box = (int(W * 0.04), int(H * 0.08), int(W * (0.56 if chars or art_chars else 0.94)), int(H * 0.92)) if land else (int(W * 0.05), int(H * 0.06), int(W * 0.95), int(H * 0.45))
     plain = float(__import__("numpy").asarray(img.convert("L").resize((64, 64))).std())         # 背景(キャラ込み・文字前)の変化の大きさ
-    out = draw_title(img, title, mood_name, box, emphasis, align="left" if land else "center", max_lines=3 if land else 4)
+    sub_h = int((box[3] - box[1]) * (0.2 if land else 0.22)) if (sub or "").strip() else 0
+    tbox = (box[0], box[1], box[2], box[3] - sub_h)
+    out = draw_title(img, title, mood_name, tbox, emphasis, align="left" if land else "center", max_lines=3 if land else 4)
+    if sub_h:                                                                   # サブ見出しはタイトルのすぐ下(タイトルの幅にそろえる)
+        tb = out.info.get("title_bbox") or tbox; sy = tb[3] + int(sub_h * 0.12)
+        sb = draw_sub(out, sub, mood_name, (tb[0] if land else box[0], sy, max(tb[2], tb[0] + int((box[2] - box[0]) * 0.6)) if land else box[2], sy + sub_h))
+        if sb and out.info.get("title_bbox"): t0 = out.info["title_bbox"]; out.info["title_bbox"] = (min(t0[0], sb[0]), min(t0[1], sb[1]), max(t0[2], sb[2]), max(t0[3], sb[3]))
     if art_chars and not chars: rects = [(int(W * 0.5), int(H * 0.08), W, H)] if land else [(0, int(H * 0.47), W, H)]       # AIイラストのキャラ位置(右/下に描かせている)
     out.info.update({"char_rects": rects if chars or art_chars else [], "plain_std": plain, "size": (W, H)})
     fr = ImageDraw.Draw(out); bw = max(int(min(W, H) * 0.012), 5)                # 外枠(サムネらしい締まり)
@@ -300,11 +354,11 @@ def check_thumb(img: Image.Image) -> dict:
 def compose_checked(size, title: str, mood_name: str, chars=None, tries: int = 4, **kw) -> tuple[Image.Image, dict]:
     """品質確認つき: 合格するまで配置を変えて作り直し(2人→1人、背景の模様、強調語なし)、一番良いものを返す。"""
     chars = [c for c in (chars if isinstance(chars, (list, tuple)) else [chars]) if c is not None]; seed = kw.pop("seed", "") or "s"
-    plans = [(chars, seed, kw.get("emphasis")), (chars[:1], seed, kw.get("emphasis")), (chars[:1], seed + "b", None), (chars, seed + "c", None)][:tries]
+    plans = [(chars, seed, kw.get("emphasis")), (chars[:1], seed, kw.get("emphasis")), (chars[:1], seed + "b", kw.get("emphasis")), (chars, seed + "c", None)][:tries]
     best = None
     for k, (ch, sd, em) in enumerate(plans):
         im = compose(size, title, mood_name, char=ch or None, seed=sd, **{**kw, "emphasis": em}); rep = check_thumb(im); rep["try"] = k + 1
-        if best is None or rep["score"] > best[1]["score"]: best = (im, rep)
+        if best is None or rep["score"] > best[1]["score"] + 0.5: best = (im, rep)        # 文字の大きさの差だけなら最初の案(強調語つき)を優先
         if rep["passed"]: break
     return best
 

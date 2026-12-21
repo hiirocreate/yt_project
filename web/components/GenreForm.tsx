@@ -4,7 +4,8 @@ import { useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import { Field, SectionNav, StickySave, Spinner } from "./ui";
 import { Icon } from "@/components/Icon";
-import { LANGS, TTS_VOICES } from "@/lib/lang";
+import { LANGS } from "@/lib/lang";
+import { TtsVoicePicker } from "./TtsVoicePicker";
 import { TimesPicker } from "./TimesPicker";
 import { VoicePicker } from "./VoicePicker";
 
@@ -65,7 +66,7 @@ export function GenreForm({ g, characters, genres = [], channels = [] }: { g: G;
       <p className="text-xs text-slate-500">設定 →「伸ばす機能」の「ジャンルごとの再生リストに自動で追加」がオフのときは、ここをオンにしても追加されません。</p></>}
     </div>
     {foreign ? <div className="card p-4 grid grid-cols-2 gap-3"><h3 className="col-span-2 font-bold">ナレーション（Gemini TTS・{LANGS[f.language] ?? f.language}）</h3>
-      <div className="col-span-2"><Field label="読み上げの声" hint="Googleの Gemini 3.8 Flash TTS で読み上げます(30種類の声・どの言語でも使えます)。キャラごとの声はキャラクター画面で選べます"><select className="inp" value={f.voice?.tts_voice ?? ""} onChange={(e) => sub("voice", "tts_voice", e.target.value || undefined)}><option value="">おまかせ(言語ごとの標準)</option>{TTS_VOICES.map(([k, d]) => <option key={k} value={k}>{k}（{d}）</option>)}</select></Field></div>
+      <div className="col-span-2"><span className="lbl">読み上げの声（Gemini TTS）</span><p className="text-xs text-slate-500 mb-1">キャラがいない動画のナレーションの声です。キャラごとの声はキャラクター画面で選べます。</p><TtsVoicePicker voice={f.voice?.tts_voice} style={f.voice?.tts_style} lang={f.language} onChange={(tv, ts) => setF((x) => ({ ...x, voice: { ...x.voice, tts_voice: tv, tts_style: ts } }))} /></div>
       {([["speed", "話速"], ["volume", "音量"], ["pause", "文の間(秒)"]] as const).map(([k, l]) => <Field key={k} label={l}><input className="inp" type="number" step="0.05" value={f.voice?.[k] ?? (k === "pause" ? 0.35 : 1)} onChange={(e) => sub("voice", k, +e.target.value)} /></Field>)}
       <p className="col-span-2 text-xs text-slate-400">概要欄には「Voice: AI (Google Gemini TTS)」と自動で入ります（VOICEVOXのクレジットは入りません）。</p></div>
     : <div className="card p-4 grid grid-cols-2 gap-3"><h3 className="col-span-2 font-bold">ナレーション（VOICEVOX）</h3>

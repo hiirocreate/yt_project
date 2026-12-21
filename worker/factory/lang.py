@@ -80,5 +80,16 @@ def voice_for(genre: dict, v: dict | None = None, emotion: str | None = None) ->
     code = of(genre); v = dict(v or {}); tv = v.get("tts_voice")
     if tv not in TTS_VOICES: tv = LANGS[code]["voice"] or "Kore"
     out = {**v, "tts_voice": tv, "lang": code}
-    if emotion in EMOTION_STYLE: out["style"] = EMOTION_STYLE[emotion]
+    persona = (v.get("tts_style") or "").strip()[:200]                         # キャラごとの話し方(例: shy young girl, soft voice)
+    st = "; ".join(x for x in (persona, EMOTION_STYLE.get(emotion or "")) if x)
+    if st: out["style"] = st
     return out
+
+SAMPLE = {"en": "Hey everyone! Today's story is a little bit creepy... are you ready?", "en-gb": "Hello there! Today's story is rather unsettling... shall we begin?",
+          "es": "¡Hola a todos! La historia de hoy da un poco de miedo... ¿están listos?", "pt": "Olá, pessoal! A história de hoje é um pouco assustadora... vamos lá?",
+          "fr": "Salut tout le monde ! L'histoire d'aujourd'hui fait un peu peur... vous êtes prêts ?", "de": "Hallo zusammen! Die heutige Geschichte ist ein bisschen gruselig... seid ihr bereit?",
+          "ko": "안녕하세요 여러분! 오늘 이야기는 조금 무서워요... 준비됐나요?", "zh": "大家好！今天的故事有点吓人……准备好了吗？", "id": "Halo semuanya! Cerita hari ini agak seram... sudah siap?",
+          "it": "Ciao a tutti! La storia di oggi fa un po' paura... siete pronti?"}
+
+def sample_text(code: str) -> str:
+    return SAMPLE.get(code) or SAMPLE.get(code.split("-")[0]) or SAMPLE["en"]

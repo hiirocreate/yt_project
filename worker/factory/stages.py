@@ -600,10 +600,14 @@ def _render(ctx: Ctx, job: dict) -> dict:
     bgimg = _Im.open(ill) if ill else _Im.open(frame).filter(__import__("PIL.ImageFilter", fromlist=["x"]).GaussianBlur(6))
     thumb_chars = cast_imgs if two else (cast_imgs[:1] or chimg)
     if art:
-        timg, thumb_qc = TS.compose_checked(tsize, ttl, mood, chars=None, bg=_Im.open(art), emphasis=emph, seed=pid, art=True, art_chars=True)
+        tt = str(tmeta.get("text") or "").strip(); short = tt if 2 <= len(tt) <= 40 else ""                     # サムネは短い一言(+小見出し)。無ければタイトル
+        timg, thumb_qc = TS.compose_checked(tsize, short or ttl, mood, chars=None, bg=_Im.open(art), emphasis=(tmeta.get("em") if short else emph), seed=pid, art=True, art_chars=True,
+                                            sub=(str(tmeta.get("sub") or "")[:30] if short else None))
     else:
         tbg = None if ill else _thumb_asset(ctx, mood, pid, work, g.get("slug") or "")                   # 登録したサムネ素材(背景画像)があれば使う
-        timg, thumb_qc = TS.compose_checked(tsize, ttl, mood, chars=thumb_chars, bg=_Im.open(tbg) if tbg else bgimg, emphasis=emph, seed=pid, art=bool(ill or tbg))
+        tt = str(tmeta.get("text") or "").strip(); short = tt if 2 <= len(tt) <= 40 else ""
+        timg, thumb_qc = TS.compose_checked(tsize, short or ttl, mood, chars=thumb_chars, bg=_Im.open(tbg) if tbg else bgimg, emphasis=(tmeta.get("em") if short else emph), seed=pid,
+                                            art=bool(ill or tbg), sub=(str(tmeta.get("sub") or "")[:30] if short else None))
     thumb_qc["ai_art"] = art_meta
     timg.save(work / "thumbnail.jpg", quality=90); print(f"[render] {pid} サムネ品質: {'合格' if thumb_qc['passed'] else '一部不合格'} {thumb_qc}", flush=True); thumb = work / "thumbnail.jpg"
     fu = ctx.drive.upload(out, folders["Final"], out.name, "video/mp4"); tu = ctx.drive.upload(thumb, folders["Final"], "thumbnail.jpg", "image/jpeg")

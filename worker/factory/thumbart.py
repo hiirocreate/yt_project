@@ -11,7 +11,14 @@ MOOD_LOOK = {"funny": "bright comedic manga energy, bold saturated colors, sunbu
              "thread": "loud internet-meme energy, bold saturated colors, comic impact effects",
              "info": "clean, curious and exciting, cool blue/teal accents, sharp lighting",
              "emotional": "warm cinematic light, soft bokeh, sentimental atmosphere",
-             "horror": "dark eerie horror atmosphere, deep shadows, red rim light, fog"}
+             "horror": "dark eerie Japanese urban-legend horror: night, moonlight through clouds, fog or rain, wet reflective surfaces, deep blue-purple shadows with eerie red light sources"}
+COMPOSE = {"horror": ("Composition like a top-performing horror / urban-legend YouTube thumbnail: a richly detailed, cinematic, full-bleed background of the story's actual location "
+                      "(for example a deserted rural train station at night in the rain, a tunnel, an abandoned house), with a strong focal point that hints at the mystery "
+                      "(a distant red-lit train, a glowing window, a silhouette, a red torii) and leading lines toward it. "
+                      "The character(s) stand in the foreground, cute but scared or uneasy (wide eyes, sweat drop, hands near the face), lit by a red rim light, "
+                      "with a thin glowing red outline so they pop from the dark background. Red mist at the bottom edge."),
+           "_": ("Composition like a top-performing YouTube thumbnail: a richly detailed, cinematic, full-bleed background that shows the story's actual place or key object, "
+                 "with a clear focal point and depth. The character(s) in the foreground with big readable expressions and a thin bright outline so they pop from the background.")}
 EXPR_EN = {"neutral": "calm", "smile": "big happy smile", "surprise": "shocked, wide eyes and open mouth", "confused": "confused, puzzled",
            "serious": "serious, determined", "sad": "sad", "angry": "angry, furious", "cry": "crying with tears", "depressed": "gloomy, depressed",
            "panic": "panicking, sweating", "smug": "smug grin", "mock": "teasing, mocking grin"}
@@ -21,7 +28,7 @@ PROMPT = ("Create a high-impact YouTube thumbnail illustration ({aspect}). The r
           "— only the pose, expression and camera angle change. Do not add other people.\n"
           "Main character: {expr} expression, {pose}.{second}\n"
           "Background scene: {scene}. The video is about: {topic}.\n"
-          "Look: {look}. Dynamic composition, dramatic lighting, strong contrast, depth, crisp clean line art, professional thumbnail quality.\n"
+          "{compose}\nLook: {look}. Dynamic composition, dramatic lighting, strong contrast, depth, crisp clean line art, professional thumbnail quality.\n"
           "Placement: the character(s) large on the {side}, faces and hands fully inside the frame (never cropped at the top or sides). "
           "Keep the {free} visually simpler (background only) so big title text can be placed there later.\n"
           "Absolutely NO text, letters, numbers, captions, speech bubbles, logos or watermarks anywhere.")
@@ -49,7 +56,7 @@ def prompt(p: dict, mood: str, thumb: dict, n_chars: int, land: bool, names: lis
     return PROMPT.format(aspect="16:9 landscape" if land else "9:16 vertical", names=f" ({', '.join(names)})" if names else "",
                          expr=EXPR_EN.get(t.get("expr"), "expressive"), pose=t.get("pose") or "a dynamic pose that fits the topic (pointing, leaning in, or reacting)",
                          second=second, scene=t.get("scene") or f"a detailed, dramatic scene that shows the topic \"{topic}\" at a glance",
-                         topic=topic, look=MOOD_LOOK.get(mood, MOOD_LOOK["info"]),
+                         topic=topic, look=MOOD_LOOK.get(mood, MOOD_LOOK["info"]), compose=COMPOSE.get(mood, COMPOSE["_"]),
                          side="right half" if land else "lower half", free="left half" if land else "upper 45%")
 
 def _ok_image(im: Image.Image) -> bool:

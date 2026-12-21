@@ -5,4 +5,6 @@ export const TTS_VOICES: [string, string][] = [["Puck", "元気"], ["Kore", "し
   ["Callirrhoe", "気さく"], ["Autonoe", "明るい"], ["Enceladus", "息まじり"], ["Iapetus", "はっきり"], ["Umbriel", "気さく"], ["Algieba", "なめらか"], ["Despina", "なめらか"], ["Erinome", "はっきり"],
   ["Algenib", "しゃがれ声"], ["Rasalgethi", "解説向き"], ["Laomedeia", "元気"], ["Achernar", "やわらか"], ["Alnilam", "しっかり"], ["Schedar", "落ち着き"], ["Gacrux", "大人っぽい"],
   ["Pulcherrima", "前向き"], ["Achird", "親しみやすい"], ["Zubenelgenubi", "カジュアル"], ["Vindemiatrix", "やさしい"], ["Sadachbia", "生き生き"], ["Sadaltager", "物知り"], ["Sulafat", "あたたかい"]];
+/** 声の性別の目安(Googleの声一覧より)。 */
+export const TTS_FEMALE = new Set(["Zephyr", "Kore", "Leda", "Aoede", "Callirrhoe", "Autonoe", "Despina", "Erinome", "Laomedeia", "Achernar", "Gacrux", "Pulcherrima", "Vindemiatrix", "Sulafat"]);
 export const langOf = (g: any): string => (g && typeof g.language === "string" && g.language) || "ja";

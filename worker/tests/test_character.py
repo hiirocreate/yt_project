@@ -275,3 +275,13 @@ def test_ai_thumbnail_art_uses_reference_character_and_is_verified(monkeypatch, 
     im = TS.compose((1280, 720), p["title"], "funny", bg=Image.open(out), art=True, art_chars=True)
     assert im.info["title_bbox"][2] <= 1280 * 0.6 and TS.check_thumb(im)["checks"][2]["passed"]
     assert thumbart.make(Ctx(), {"style": {"ai_thumb": False}}, p, "funny", th, [ref], (1280, 720), tmp_path / "b.jpg")[0] is None
+
+def test_thumbnail_short_text_sub_and_latin():
+    """サムネ: 短い一言は1行に(強調語だけ赤)、小見出しは左右に線。英語は大文字の極太。全文を強調にはしない。"""
+    from factory import thumbstyle as TS
+    assert TS.pick_emphasis("存在しない駅") == ""
+    im = TS.compose((1080, 1920), "存在しない駅", "horror", art_chars=True, emphasis="駅", sub="きさらぎ駅")
+    tb = im.info["title_bbox"]; assert tb[3] < 1920 * 0.5 and TS.check_thumb(im)["checks"][1]["passed"]
+    assert len(TS._latin_tokens("THIS STATION DOESN'T EXIST", "DOESN'T EXIST")) == 4 and TS._latin_tokens("A B", "B")[1] == ("B", True)
+    en = TS.compose((1080, 1920), "This station doesn't exist", "horror", art_chars=True, emphasis="doesn't exist")
+    assert en.info["min_font"] >= 1080 * 0.06
