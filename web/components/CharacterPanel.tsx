@@ -14,18 +14,17 @@ const GenrePicker = ({ genres, sel, setSel }: { genres: { id: string; name: stri
 /** 1画面でキャラクターを登録: 名前・使うチャンネル(ジャンル)・声・基本イラスト(・口を開けた差分)・権利確認 → 保存と同時にモデル化を開始。 */
 export function NewCharacter({ genres }: { genres: { id: string; name: string }[] }) {
   const r = useRouter(); const [name, setName] = useState(""); const [yomi, setYomi] = useState(""); const [sel, setSel] = useState<string[]>([]); const [per, setPer] = useState(""); const [speaker, setSpeaker] = useState(3); const [credit, setCredit] = useState("VOICEVOX:ずんだもん");
-  const [base, setBase] = useState<File | null>(null); const [vars, setVars] = useState<Record<string, File | null>>({}); const [ok, setOk] = useState(false); const [auto, setAuto] = useState(true);
+  const [files, setFiles] = useState<Record<string, File>>({}); const base = files.base ?? null; const [ok, setOk] = useState(false); const [auto, setAuto] = useState(true);
   const [busy, setBusy] = useState(false); const [step, setStep] = useState(""); const [msg, setMsg] = useState("");
-  const prev = (f: File | null) => f ? <img src={URL.createObjectURL(f)} alt="" className="h-24 w-24 object-contain rounded bg-[repeating-conic-gradient(#222_0_25%,#2c2c2c_0_50%)_50%/16px_16px]" /> : null;
   async function submit(e: React.FormEvent) {
     e.preventDefault(); if (!base) return setMsg("基本イラストを選んでください"); if (!ok) return setMsg("権利の確認にチェックしてください"); setBusy(true); setMsg("");
     try {
       setStep("キャラクターを登録中…"); const c = await api("/api/characters", "POST", { name, genre_ids: sel }); if (!c.ok) throw new Error(c.data?.message ?? "登録できませんでした"); const id = c.data.id as string;
       const sb = supabaseBrowser(); const { data: ch } = await sb.from("characters").select("code,voice").eq("id", id).single();
       await sb.from("characters").update({ personality: per, voice: { ...(ch?.voice ?? {}), speaker, credit, ...(yomi.trim() ? { reading: yomi.trim() } : {}) } }).eq("id", id);
-      const todo = [[base, "base"], ...QUICK_VARIANTS.map(([k]) => [vars[k] ?? null, k])] as [File | null, string][]; let n = 0; const tot = todo.filter((x) => x[0]).length;
+      const todo = [["base", base], ...Object.entries(files).filter(([k]) => k !== "base")].map(([k, f]) => [f, k]) as [File | null, string][]; let n = 0; const tot = todo.filter((x) => x[0]).length;
       for (const [f, label] of todo) { if (!f) continue; n++;
-        setStep(`画像をアップロード中…（${n}/${tot}：${label === "base" ? "基本" : QUICK_VARIANTS.find((q) => q[0] === label)?.[1]}）`); const u = await uploadToDrive(f, `06_Characters/${id}`);
+        setStep(`画像をアップロード中…（${n}/${tot}：${LABELS.find((q) => q[0] === label)?.[1] ?? label}）`); const u = await uploadToDrive(f, `06_Characters/${id}`);
         if (u.width && Math.min(u.width, u.height ?? 0) < 640) throw new Error("解像度が低すぎます（短辺640px以上の画像にしてください）");
         const { error } = await sb.from("character_assets").insert({ character_id: id, kind: label === "base" ? "original" : "variant", name: u.name, label, drive_file_id: u.id, sha256: u.sha256, width: u.width, height: u.height, source: "chatgpt", meta: { code: ch?.code } }); if (error) throw new Error("画像を登録できませんでした"); }
       await sb.from("character_rights").insert({ character_id: id, kind: "illustration", holder: "自作（ChatGPT生成）", license: "ChatGPT生成画像・商用利用可の範囲で使用", commercial_ok: true, originality_checked: true });
@@ -37,11 +36,7 @@ export function NewCharacter({ genres }: { genres: { id: string; name: string }[
     <Field label="名前"><input className="inp" value={name} onChange={(e) => setName(e.target.value)} required maxLength={40} /></Field>
     <Field label="名前の読み（ひらがな・任意）" hint="漢字の名前を正しく読み上げるために使います。例: 紫苑 → しおん"><input className="inp" value={yomi} onChange={(e) => setYomi(e.target.value)} maxLength={60} placeholder="しおん" /></Field>
     <div><span className="lbl">使うチャンネル（ジャンル）。複数選べます</span><GenrePicker genres={genres} sel={sel} setSel={setSel} /></div>
-    <div className="grid sm:grid-cols-2 gap-3">
-      <div><span className="lbl">基本イラスト（必須・正面・口を閉じた状態）</span><input type="file" accept="image/png,image/webp,image/jpeg" className="inp" onChange={(e) => setBase(e.target.files?.[0] ?? null)} />{prev(base)}</div>
-    </div>
-    <details className="card p-3" open><summary className="cursor-pointer text-sm font-medium">差分イラスト（任意・あとから追加も可）</summary><p className="text-xs text-slate-500 mt-1">基本イラストと同じデザイン・同じ構図で生成してください。口の差分が無い場合は自動合成、表情が無い場合は近い表情か通常顔で代用します。</p>
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-2">{QUICK_VARIANTS.map(([k, label]) => <div key={k}><span className="lbl">{label}</span><input type="file" accept="image/png,image/webp,image/jpeg" className="inp text-xs" onChange={(e) => setVars((v) => ({ ...v, [k]: e.target.files?.[0] ?? null }))} />{prev(vars[k] ?? null)}</div>)}</div></details>
+    <div><span className="lbl">イラスト（基本イラストは必須・正面・口を閉じた状態。差分は任意・あとから追加も可）</span><LocalSlots files={files} setFiles={setFiles} /></div>
     <VoicePicker value={speaker} onChange={(id, cr) => { setSpeaker(id); setCredit(cr); }} />
     <Field label="口調・性格（台本に反映・任意）"><textarea className="inp" rows={2} value={per} onChange={(e) => setPer(e.target.value)} /></Field>
     <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={ok} onChange={(e) => setOk(e.target.checked)} /> 自作（ChatGPT生成）の画像で、既存キャラクター・著名人に似ておらず、商用利用できることを確認した</label>
@@ -81,6 +76,45 @@ const GUESS: [string, RegExp][] = [
   ["expr_depressed", /depress|落ち込/i], ["expr_smug", /smug|ドヤ|得意/i], ["expr_mock", /mock|嘲|あざけ|煽/i], ["expr_confused", /confus|困惑/i], ["expr_serious", /serious|真剣/i],
   ["base", /base|基本|original/i]];
 export const guessLabel = (name: string) => GUESS.find(([, re]) => re.test(name))?.[0] ?? "";
+
+/** 登録前の画像の置き場(編集画面と同じ操作): まとめてドロップ→ファイル名で種類を自動判定、分からない物は種類を選ぶ。各枠にも直接ドロップ・タップ可。 */
+function LocalSlots({ files, setFiles }: { files: Record<string, File>; setFiles: (fn: (f: Record<string, File>) => Record<string, File>) => void }) {
+  const [over, setOver] = useState(""); const [pending, setPending] = useState<{ f: File; label: string }[]>([]); const [msg, setMsg] = useState("");
+  const put = (label: string, f: File) => setFiles((x) => ({ ...x, [label]: f }));
+  function dropMany(list0: FileList | File[]) {
+    const list = Array.from(list0).filter((f) => f.type.startsWith("image/")); const auto = list.map((f) => ({ f, label: guessLabel(f.name) }));
+    const known = auto.filter((x) => x.label); const rest = auto.filter((x) => !x.label);
+    if (known.length) setFiles((x) => { const n = { ...x }; for (const k of known) n[k.label] = k.f; return n; });
+    if (rest.length && !files.base && !known.some((k) => k.label === "base")) { const first = rest.shift()!; put("base", first.f); }   // 種類が分からない1枚目は基本イラストに(あとで変更可)
+    setPending((p) => [...p, ...rest]); setMsg(rest.length ? `${rest.length}枚は種類が分からなかったので、下で選んでください` : `${list.length}枚を置きました（「登録する」でアップロードします）`);
+  }
+  const slot = (v: string, l: string) => {
+    const f = files[v];
+    return <label key={v} onDragOver={(e) => { e.preventDefault(); setOver(v); }} onDragLeave={() => setOver("")} onDrop={(e) => { e.preventDefault(); setOver(""); const x = e.dataTransfer.files?.[0]; if (x) put(v, x); }}
+      className={`relative card p-2 text-xs cursor-pointer flex flex-col gap-1 ${over === v ? "!border-[var(--acc)] bg-[#1c2740]" : ""} ${v === "base" ? "ring-1 ring-[var(--acc)]/50" : ""}`}>
+      <input type="file" accept="image/png,image/webp,image/jpeg" className="hidden" onChange={(e) => { const x = e.target.files?.[0]; if (x) put(v, x); e.target.value = ""; }} />
+      <div className="h-24 rounded grid place-items-center overflow-hidden bg-[repeating-conic-gradient(#222_0_25%,#2c2c2c_0_50%)_50%/16px_16px]">
+        {f ? <img src={URL.createObjectURL(f)} alt={l} className="h-full w-full object-contain" /> : <span className="text-slate-500 text-center px-1">ドロップ<br />またはタップ</span>}</div>
+      <span className="truncate font-medium">{l.replace(/^(口|表情|ポーズ)：/, "")}{v === "base" && <Icon name="star" className="w-3 h-3 ml-1 text-amber-300 align-[-1px]" />}</span>
+      <span className={`text-[10px] ${f ? "text-emerald-300" : "text-slate-500"}`}>{f ? "選択済み" : v === "base" ? "必須" : "未選択"}</span>
+      {f && <button type="button" aria-label="外す" className="absolute top-1 right-1 rounded-full bg-black/60 w-6 h-6 grid place-items-center" onClick={(e) => { e.preventDefault(); setFiles((x) => { const n = { ...x }; delete n[v]; return n; }); }}><Icon name="x" className="w-3.5 h-3.5" /></button>}
+    </label>;
+  };
+  const groups: [string, string][] = [["base", "基本"], ["mouth_", "口（口パク）"], ["eyes_", "目"], ["expr_", "表情"], ["pose_", "ポーズ"]];
+  return <div className="space-y-3">
+    <div onDragOver={(e) => { e.preventDefault(); setOver("*"); }} onDragLeave={() => setOver("")} onDrop={(e) => { e.preventDefault(); setOver(""); dropMany(e.dataTransfer.files); }}
+      className={`card p-4 text-center border-dashed border-2 ${over === "*" ? "!border-[var(--acc)] bg-[#1c2740]" : ""}`}>
+      <p className="text-sm font-medium">ここに画像をまとめてドロップ（複数可）</p>
+      <p className="text-xs text-slate-400 mt-1">ファイル名から種類を自動で判定します（例: <code>基本.png</code> <code>笑顔.png</code> <code>口_あ.png</code> <code>pose_point.png</code>）。下の各枠に直接ドロップ・タップしても置けます。</p>
+      <label className="btn mt-2 cursor-pointer">ファイルを選ぶ<input type="file" multiple accept="image/png,image/webp,image/jpeg" className="hidden" onChange={(e) => { if (e.target.files) dropMany(e.target.files); e.target.value = ""; }} /></label>
+      {msg && <p role="status" className="text-xs text-emerald-300 mt-2">{msg}</p>}</div>
+    {pending.length > 0 && <div className="card p-3 space-y-2"><b className="text-sm">種類を選んでください</b>{pending.map((p, i) => <div key={i} className="flex flex-wrap items-center gap-2 text-sm min-w-0"><span className="truncate max-w-full basis-full sm:basis-auto sm:max-w-[45%]">{p.f.name}</span>
+      <select className="inp min-w-0 flex-1" value={p.label} onChange={(e) => setPending((ps) => ps.map((q, j) => (j === i ? { ...q, label: e.target.value } : q)))}><option value="">選択…</option>{LABELS.map(([v, l]) => <option key={v} value={v}>{l}{files[v] ? "（差し替え）" : ""}</option>)}</select>
+      <button type="button" className="btn" disabled={!p.label} onClick={() => { put(p.label, p.f); setPending((ps) => ps.filter((_, j) => j !== i)); }}>置く</button>
+      <button type="button" className="btn" onClick={() => setPending((ps) => ps.filter((_, j) => j !== i))}>取消</button></div>)}</div>}
+    {groups.map(([pre, title]) => <div key={pre}><h4 className="text-xs text-slate-400 mb-1">{title}</h4><div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 gap-2">{LABELS.filter(([v]) => (pre === "base" ? v === "base" : v.startsWith(pre))).map(([v, l]) => slot(v, l))}</div></div>)}
+  </div>;
+}
 
 type Row = { id: string; label: string | null; name: string; drive_file_id: string; kind: string; source?: string };
 export function OriginalsPanel({ characterId, rows }: { characterId: string; rows: Row[] }) {
@@ -127,8 +161,8 @@ export function OriginalsPanel({ characterId, rows }: { characterId: string; row
       <p className="text-xs text-slate-400 mt-1">ファイル名から種類を自動で判定します（例: <code>笑顔.png</code> <code>口_あ.png</code> <code>mouth_open.png</code> <code>pose_point.png</code>）。下の各枠に直接ドロップ・タップしても登録できます。同じ種類は差し替えになります。</p>
       <label className="btn mt-2 cursor-pointer">ファイルを選ぶ<input type="file" multiple accept="image/png,image/webp,image/jpeg" className="hidden" onChange={(e) => { if (e.target.files) dropMany(e.target.files); e.target.value = ""; }} /></label>
       {msg && <p role="status" className="text-xs text-emerald-300 mt-2">{msg}</p>}</div>
-    {pending.length > 0 && <div className="card p-3 space-y-2"><b className="text-sm">種類を選んでください</b>{pending.map((p, i) => <div key={i} className="flex flex-wrap items-center gap-2 text-sm"><span className="truncate max-w-[45%]">{p.f.name}</span>
-      <select className="inp !w-auto flex-1" value={p.label} onChange={(e) => setPending((ps) => ps.map((q, j) => (j === i ? { ...q, label: e.target.value } : q)))}><option value="">選択…</option>{LABELS.map(([v, l]) => <option key={v} value={v}>{l}{byLabel.has(v) ? "（差し替え）" : ""}</option>)}</select>
+    {pending.length > 0 && <div className="card p-3 space-y-2"><b className="text-sm">種類を選んでください</b>{pending.map((p, i) => <div key={i} className="flex flex-wrap items-center gap-2 text-sm min-w-0"><span className="truncate max-w-full basis-full sm:basis-auto sm:max-w-[45%]">{p.f.name}</span>
+      <select className="inp min-w-0 flex-1" value={p.label} onChange={(e) => setPending((ps) => ps.map((q, j) => (j === i ? { ...q, label: e.target.value } : q)))}><option value="">選択…</option>{LABELS.map(([v, l]) => <option key={v} value={v}>{l}{byLabel.has(v) ? "（差し替え）" : ""}</option>)}</select>
       <button type="button" className="btn" disabled={!p.label} onClick={() => { upload(p.f, p.label); setPending((ps) => ps.filter((_, j) => j !== i)); }}>登録</button>
       <button type="button" className="btn" onClick={() => setPending((ps) => ps.filter((_, j) => j !== i))}>取消</button></div>)}</div>}
     {groups.map(([pre, title]) => <div key={pre}><h4 className="text-xs text-slate-400 mb-1">{title}</h4><div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 gap-2">{LABELS.filter(([v]) => (pre === "base" ? v === "base" : v.startsWith(pre))).map(([v, l]) => slot(v, l))}</div></div>)}
