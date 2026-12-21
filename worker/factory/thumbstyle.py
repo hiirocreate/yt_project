@@ -189,10 +189,7 @@ def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, 
             by = y + h * 0.82                                                   # ベースラインをそろえる(強調語だけ大きくても行がそろう)
             if fxd.get("flat"): d.text((x, by), t, font=f, fill=fill + (255,), anchor="ls")          # 縁取りなし(影と霧は後で)
             else:
-                ow = int(sw * 1.9); dep = max(int(f.size * 0.06), 3)             # プロのサムネ風: 立体の押し出し + 二重フチ(外側は黒の太フチ)
-                for k in range(dep, 0, -1): d.text((x + k * 0.6, by + k), t, font=f, fill=(0, 0, 0, 200), anchor="ls", stroke_width=ow, stroke_fill=(0, 0, 0, 200))
-                d.text((x, by), t, font=f, fill=(10, 10, 14, 255), anchor="ls", stroke_width=ow, stroke_fill=(10, 10, 14, 255))
-                d.text((x, by), t, font=f, fill=fill + (255,), anchor="ls", stroke_width=sw, stroke_fill=line + (255,))
+                d.text((x, by), t, font=f, fill=fill + (255,), anchor="ls", stroke_width=max(int(sw * 0.8), 2), stroke_fill=line + (255,))   # 縁は1本だけ(二重フチ・段々の押し出しはしない)
             (dme if e else dmb).text((x, by), t, font=f, fill=255, anchor="ls")
             x += d.textlength(t, font=f)
         y += h
@@ -203,8 +200,9 @@ def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, 
     for r in hide: scribble(layer, r, title)                                    # 伏字: 一度書いた文字の上から、ペンでぐちゃぐちゃに塗りつぶす
     canvas.info["title_bbox"] = layer.getchannel("A").getbbox(); canvas.info["min_font"] = min((f.size for ln in lines for _, _, f in ln), default=0)
     if mood.get("glow"):                                                        # ホラー・感動: 文字のまわりに色の光
-        g = Image.new("RGBA", canvas.size, mood["glow"] + (0,)); g.putalpha(layer.getchannel("A").filter(ImageFilter.GaussianBlur(14)).point(lambda v: int(v * 0.8)))
+        g = Image.new("RGBA", canvas.size, mood["glow"] + (0,)); g.putalpha(layer.getchannel("A").filter(ImageFilter.GaussianBlur(22)).point(lambda v: int(v * 0.4)))   # 光は控えめに広く(縁取りに見えないように)
         canvas.alpha_composite(g)
+    if not fxd.get("flat"): canvas.alpha_composite(_shadows(layer.getchannel("A"), min((f.size for ln in lines for _, _, f in ln), default=60)))
     if fxd.get("flat") and canvas.getchannel("A").getextrema()[0] == 255:        # 背景の上に置く時だけ、背景の光と空気を文字に映す
         layer = integrate(canvas, layer, min((f.size for ln in lines for _, _, f in ln), default=60), title, rain=mood_name == "horror")
     if under is not None: canvas.alpha_composite(under)
@@ -263,7 +261,7 @@ FX = {   # fill/line/em_*: 色(グラデの時は代表色), grad: 塗りのグ�
              "grad": ((235, 40, 40), (110, 0, 4)), "em_grad": ((255, 255, 255), (200, 190, 190)), "drip": True},
     "toxic": {"flat": True, "fill": (120, 230, 60), "line": (10, 40, 10), "em_fill": (220, 255, 60), "em_line": (20, 50, 0), "glow": None, "base": "impact", "em": "impact",
               "grad": ((190, 255, 90), (60, 170, 30)), "em_grad": ((240, 255, 120), (140, 210, 0)), "drip": True, "grunge": 0.1, "mist": (30, 110, 20)},
-    "deep": {"fill": (20, 40, 90), "line_k": 0.7, "line": (150, 215, 255), "em_fill": (120, 220, 255), "em_line": (5, 20, 50), "glow": (30, 130, 255),
+    "deep": {"fill": (20, 40, 90), "line_k": 0.7, "line": (4, 12, 34), "em_fill": (120, 220, 255), "em_line": (4, 12, 34), "glow": None,
              "grad": ((60, 100, 170), (4, 10, 30)), "em_grad": ((220, 250, 255), (40, 150, 230)), "gloss": True},
 }
 FX_JA = {"default": "標準", "metal": "鈍い光沢の金属", "blood": "血の色で垂れる文字", "claw": "白文字に赤い爪痕", "grunge": "かすれた白＋赤", "gloss_claw": "光沢の黒文字＋赤縁＋爪痕", "gloss_black": "光沢の黒文字＋赤縁", "melt": "溶ける文字", "toxic": "毒・植物の緑", "deep": "海・空の青黒"}
@@ -338,7 +336,7 @@ def _flat(layer, mb, me, fx, mood, spans, seed, size) -> tuple[Image.Image, Imag
         if f.get("metal"): g = metal(m_, size, spans, f[key], seed + key)
         else: g = _grad_lines((W, H), sp, Image.composite(OFF, m_, dr), *f[key]).convert("RGBA")
         g.putalpha(m_); out.alpha_composite(g)
-    if f.get("edge"):                                                           # 細い縁(参考の KILLER SMILE / 赤い部屋 程度。太い縁取りにはしない)
+    if False and f.get("edge"):                                                 # 縁取りはしない(影で浮かせる)                                                           # 細い縁(参考の KILLER SMILE / 赤い部屋 程度。太い縁取りにはしない)
         full = Image.composite(ON, fb, fe); e = Image.new("RGBA", (W, H), f["edge"] + (255,)); e.putalpha(_dilate(full, max(size * 0.03, 2)))
         e.alpha_composite(out); out = e
     if f.get("grunge"): out = grunge(out, f["grunge"], seed)
@@ -348,8 +346,7 @@ def _flat(layer, mb, me, fx, mood, spans, seed, size) -> tuple[Image.Image, Imag
         area = _dilate(a, size * 0.5).filter(ImageFilter.GaussianBlur(size * 0.35))
         k = f.get("mist_k", 1.0); m = Image.composite(cloud.point(lambda v: min(255, max(0, (v - 60) * 2))), OFF, area).point(lambda v: min(255, int(v * 0.8 * k)))
         c = Image.new("RGBA", (W, H), f["mist"] + (0,)); c.putalpha(m); under.alpha_composite(c)
-    sh = Image.new("RGBA", (W, H), (0, 0, 0, 0)); sh.putalpha(_dilate(a, size * 0.04).filter(ImageFilter.GaussianBlur(size * 0.07)).point(lambda v: int(v * 0.85)))
-    under.alpha_composite(sh, (int(size * 0.03), int(size * 0.05)))              # やわらかい影(右下)
+    under.alpha_composite(_shadows(a, size))
     if f.get("claw"):
         bb = me.getbbox() or mb.getbbox()
         if bb: out, cu = _claw(out, bb, seed); under.alpha_composite(cu)
@@ -402,6 +399,13 @@ def integrate(canvas: Image.Image, layer: Image.Image, size: float, seed: str = 
         fog = Image.effect_noise((W // 20 + 1, H // 20 + 1), 70).resize((W, H), Image.BICUBIC).point(lambda v: max(0, int((v - 120) * 0.5)))
         fg = Image.new("RGBA", (W, H), (200, 200, 210, 0)); fg.putalpha(Image.composite(fog, OFF_(W, H), a)); out.alpha_composite(fg)
     return out
+
+def _shadows(a: Image.Image, size: float) -> Image.Image:
+    """縁取りの代わりに文字を浮かせる影: ①すぐ下のくっきりした接地影 ②広くぼんやりした暗がり(背景を少し沈めて読みやすく)。"""
+    W, H = a.size; out = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    amb = Image.new("RGBA", (W, H), (0, 0, 0, 0)); amb.putalpha(a.filter(ImageFilter.GaussianBlur(size * 0.22)).point(lambda v: int(min(255, v * 1.6) * 0.5))); out.alpha_composite(amb)
+    c = Image.new("RGBA", (W, H), (0, 0, 0, 0)); c.putalpha(a.filter(ImageFilter.GaussianBlur(max(size * 0.018, 1))).point(lambda v: int(v * 0.8)))
+    out.alpha_composite(c, (int(size * 0.012), int(size * 0.03))); return out
 
 def grunge(layer: Image.Image, amount: float, seed: str = "") -> Image.Image:
     """かすれ: 細かい欠け + 濃淡のまだら(印刷・ペンキの古びた感じ)。読みやすさは保つ程度に。"""
@@ -545,8 +549,8 @@ def draw_sub(canvas: Image.Image, sub: str, mood_name: str, box: tuple[int, int,
     else:
         for a, b in ((x0, cx - tw / 2 - gap), (cx + tw / 2 + gap, x1)):
             if b - a > size * 0.5: d.line([(a, cy), (b, cy)], fill=col + (255,), width=lw)
-    d.text((cx + sw * 0.6, cy + sw * 0.8), sub, font=f, anchor="mm", fill=(0, 0, 0, 190), stroke_width=int(sw * 1.6), stroke_fill=(0, 0, 0, 190))
-    d.text((cx, cy), sub, font=f, anchor="mm", fill=(255, 255, 255, 255), stroke_width=sw, stroke_fill=(10, 10, 14, 255))
+    tl = Image.new("RGBA", canvas.size, (0, 0, 0, 0)); ImageDraw.Draw(tl).text((cx, cy), sub, font=f, anchor="mm", fill=(255, 255, 255, 255))
+    canvas.alpha_composite(_shadows(tl.getchannel("A"), size)); layer.alpha_composite(tl)
     if mood.get("glow"):
         g = Image.new("RGBA", canvas.size, mood["glow"] + (0,)); g.putalpha(layer.getchannel("A").filter(ImageFilter.GaussianBlur(12)).point(lambda v: int(v * 0.7))); canvas.alpha_composite(g)
     if mood_name == "horror": layer = distress(layer, 0.15, 3)
