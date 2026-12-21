@@ -14,14 +14,14 @@ const GenrePicker = ({ genres, sel, setSel }: { genres: { id: string; name: stri
 /** 1画面でキャラクターを登録: 名前・使うチャンネル(ジャンル)・声・基本イラスト(・口を開けた差分)・権利確認 → 保存と同時にモデル化を開始。 */
 export function NewCharacter({ genres }: { genres: { id: string; name: string }[] }) {
   const r = useRouter(); const [name, setName] = useState(""); const [yomi, setYomi] = useState(""); const [sel, setSel] = useState<string[]>([]); const [per, setPer] = useState(""); const [speaker, setSpeaker] = useState(3); const [credit, setCredit] = useState("VOICEVOX:ずんだもん");
-  const [files, setFiles] = useState<Record<string, File>>({}); const base = files.base ?? null; const [ok, setOk] = useState(false); const [auto, setAuto] = useState(true);
+  const [tts, setTts] = useState<{ v?: string; s?: string }>({}); const [files, setFiles] = useState<Record<string, File>>({}); const base = files.base ?? null; const [ok, setOk] = useState(false); const [auto, setAuto] = useState(true);
   const [busy, setBusy] = useState(false); const [step, setStep] = useState(""); const [msg, setMsg] = useState("");
   async function submit(e: React.FormEvent) {
     e.preventDefault(); if (!base) return setMsg("基本イラストを選んでください"); if (!ok) return setMsg("権利の確認にチェックしてください"); setBusy(true); setMsg("");
     try {
       setStep("キャラクターを登録中…"); const c = await api("/api/characters", "POST", { name, genre_ids: sel }); if (!c.ok) throw new Error(c.data?.message ?? "登録できませんでした"); const id = c.data.id as string;
       const sb = supabaseBrowser(); const { data: ch } = await sb.from("characters").select("code,voice").eq("id", id).single();
-      await sb.from("characters").update({ personality: per, voice: { ...(ch?.voice ?? {}), speaker, credit, ...(yomi.trim() ? { reading: yomi.trim() } : {}) } }).eq("id", id);
+      await sb.from("characters").update({ personality: per, voice: { ...(ch?.voice ?? {}), speaker, credit, ...(yomi.trim() ? { reading: yomi.trim() } : {}), ...(tts.v ? { tts_voice: tts.v } : {}), ...(tts.s ? { tts_style: tts.s } : {}) } }).eq("id", id);
       const todo = [["base", base], ...Object.entries(files).filter(([k]) => k !== "base")].map(([k, f]) => [f, k]) as [File | null, string][]; let n = 0; const tot = todo.filter((x) => x[0]).length;
       for (const [f, label] of todo) { if (!f) continue; n++;
         setStep(`画像をアップロード中…（${n}/${tot}：${LABELS.find((q) => q[0] === label)?.[1] ?? label}）`); const u = await uploadToDrive(f, `06_Characters/${id}`);
@@ -37,7 +37,9 @@ export function NewCharacter({ genres }: { genres: { id: string; name: string }[
     <Field label="名前の読み（ひらがな・任意）" hint="漢字の名前を正しく読み上げるために使います。例: 紫苑 → しおん"><input className="inp" value={yomi} onChange={(e) => setYomi(e.target.value)} maxLength={60} placeholder="しおん" /></Field>
     <div><span className="lbl">使うチャンネル（ジャンル）。複数選べます</span><GenrePicker genres={genres} sel={sel} setSel={setSel} /></div>
     <div><span className="lbl">イラスト（基本イラストは必須・正面・口を閉じた状態。差分は任意・あとから追加も可）</span><LocalSlots files={files} setFiles={setFiles} /></div>
-    <VoicePicker value={speaker} onChange={(id, cr) => { setSpeaker(id); setCredit(cr); }} />
+    <div><span className="lbl">日本語の動画での声（VOICEVOX）</span><VoicePicker value={speaker} onChange={(id, cr) => { setSpeaker(id); setCredit(cr); }} /></div>
+    <div><span className="lbl">外国語チャンネルでの声（Gemini TTS）</span><p className="text-xs text-slate-500 mb-1">英語などの外国語の動画に出る時の声です。あとからキャラクター画面でも変えられます。</p>
+      <TtsVoicePicker voice={tts.v} style={tts.s} onChange={(v, st) => setTts({ v, s: st })} /></div>
     <Field label="口調・性格（台本に反映・任意）"><textarea className="inp" rows={2} value={per} onChange={(e) => setPer(e.target.value)} /></Field>
     <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={ok} onChange={(e) => setOk(e.target.checked)} /> 自作（ChatGPT生成）の画像で、既存キャラクター・著名人に似ておらず、商用利用できることを確認した</label>
     <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> 登録後すぐに自動でモデル化する</label>
