@@ -205,6 +205,8 @@ def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, 
     if mood.get("glow"):                                                        # ホラー・感動: 文字のまわりに色の光
         g = Image.new("RGBA", canvas.size, mood["glow"] + (0,)); g.putalpha(layer.getchannel("A").filter(ImageFilter.GaussianBlur(14)).point(lambda v: int(v * 0.8)))
         canvas.alpha_composite(g)
+    if fxd.get("flat") and canvas.getchannel("A").getextrema()[0] == 255:        # 背景の上に置く時だけ、背景の光と空気を文字に映す
+        layer = integrate(canvas, layer, min((f.size for ln in lines for _, _, f in ln), default=60), title, rain=mood_name == "horror")
     if under is not None: canvas.alpha_composite(under)
     canvas.alpha_composite(layer); return canvas
 
@@ -249,6 +251,8 @@ FX = {   # fill/line/em_*: 色(グラデの時は代表色), grad: 塗りのグ�
               "grad": ((222, 26, 30), (168, 4, 10)), "em_grad": ((222, 26, 30), (168, 4, 10)), "drip": True, "grunge": 0.06, "mist": (120, 0, 0)},
     "claw": {"flat": True, "fill": (250, 250, 250), "line": (0, 0, 0), "em_fill": (250, 250, 250), "em_line": (0, 0, 0), "glow": None, "base": "gothic", "em": "gothic", "mist_k": 1.4,
              "grad": ((255, 255, 255), (226, 226, 230)), "em_grad": ((255, 255, 255), (226, 226, 230)), "claw": True, "mist": (150, 0, 0)},
+    "metal": {"flat": True, "fill": (150, 152, 158), "line": (0, 0, 0), "em_fill": (170, 40, 36), "em_line": (0, 0, 0), "glow": None, "base": "gothic", "em": "gothic", "edge": (10, 10, 12),
+              "grad": ((150, 152, 158), (90, 92, 98)), "em_grad": ((170, 40, 36), (90, 16, 14)), "metal": True, "mist": (90, 0, 0)},
     "grunge": {"flat": True, "fill": (242, 238, 232), "line": (0, 0, 0), "em_fill": (220, 20, 26), "em_line": (0, 0, 0), "glow": None, "base": "tokumin", "em": "tokumin", "latin": "serif", "edge": (12, 8, 10),
                "grad": ((250, 248, 244), (214, 210, 204)), "em_grad": ((236, 30, 34), (170, 6, 12)), "grunge": 0.07, "mist": (140, 0, 20)},
     "gloss_claw": {"fill": (30, 30, 34), "base": "impact", "em": "impact", "line_k": 0.6, "line": (200, 0, 10), "em_fill": (200, 10, 20), "em_line": (20, 0, 0), "glow": (160, 0, 0),
@@ -262,7 +266,7 @@ FX = {   # fill/line/em_*: 色(グラデの時は代表色), grad: 塗りのグ�
     "deep": {"fill": (20, 40, 90), "line_k": 0.7, "line": (150, 215, 255), "em_fill": (120, 220, 255), "em_line": (5, 20, 50), "glow": (30, 130, 255),
              "grad": ((60, 100, 170), (4, 10, 30)), "em_grad": ((220, 250, 255), (40, 150, 230)), "gloss": True},
 }
-FX_JA = {"default": "標準", "blood": "血の色で垂れる文字", "claw": "白文字に赤い爪痕", "grunge": "かすれた白＋赤", "gloss_claw": "光沢の黒文字＋赤縁＋爪痕", "gloss_black": "光沢の黒文字＋赤縁", "melt": "溶ける文字", "toxic": "毒・植物の緑", "deep": "海・空の青黒"}
+FX_JA = {"default": "標準", "metal": "鈍い光沢の金属", "blood": "血の色で垂れる文字", "claw": "白文字に赤い爪痕", "grunge": "かすれた白＋赤", "gloss_claw": "光沢の黒文字＋赤縁＋爪痕", "gloss_black": "光沢の黒文字＋赤縁", "melt": "溶ける文字", "toxic": "毒・植物の緑", "deep": "海・空の青黒"}
 _FX_KW = {"toxic": ["毒", "植物", "草木", "菌", "キノコ", "きのこ", "カビ", "樹海", "森", "薬", "寄生", "胞子", "ウイルス", "poison", "toxic", "plant", "forest", "venom", "fung", "virus"],
           "deep": ["海", "深海", "空", "雨", "水", "湖", "川", "船", "潜水", "鮫", "サメ", "飛行機", "宇宙", "雲", "sea", "ocean", "sky", "water", "lake", "ship", "shark", "flight", "space"]}
 
@@ -273,7 +277,7 @@ def pick_fx(mood_name: str, text: str, seed: str = "", recent: list[str] | None 
     for k in ("toxic", "deep"):
         if any(w.lower() in low for w in _FX_KW[k]): return k
     if mood_name == "horror":
-        pool = [v for v in ("claw", "blood", "grunge", "gloss_black", "default") if v not in (recent or [])[:2]] or ["claw"]
+        pool = [v for v in ("claw", "blood", "grunge", "metal", "gloss_black", "default") if v not in (recent or [])[:2]] or ["claw"]
         return random.Random(f"fx:{seed}").choice(pool)
     return "default"
 
@@ -331,7 +335,9 @@ def _flat(layer, mb, me, fx, mood, spans, seed, size) -> tuple[Image.Image, Imag
     sp = [*spans[:-1], (spans[-1][0], spans[-1][0] + (spans[-1][1] - spans[-1][0]) / 1.3)] if spans else None
     for m_, key in ((fb, "grad"), (fe, "em_grad")):
         if not m_.getbbox(): continue
-        g = _grad_lines((W, H), sp, Image.composite(OFF, m_, dr), *f[key]).convert("RGBA"); g.putalpha(m_); out.alpha_composite(g)
+        if f.get("metal"): g = metal(m_, size, spans, f[key], seed + key)
+        else: g = _grad_lines((W, H), sp, Image.composite(OFF, m_, dr), *f[key]).convert("RGBA")
+        g.putalpha(m_); out.alpha_composite(g)
     if f.get("edge"):                                                           # 細い縁(参考の KILLER SMILE / 赤い部屋 程度。太い縁取りにはしない)
         full = Image.composite(ON, fb, fe); e = Image.new("RGBA", (W, H), f["edge"] + (255,)); e.putalpha(_dilate(full, max(size * 0.03, 2)))
         e.alpha_composite(out); out = e
@@ -348,6 +354,54 @@ def _flat(layer, mb, me, fx, mood, spans, seed, size) -> tuple[Image.Image, Imag
         bb = me.getbbox() or mb.getbbox()
         if bb: out, cu = _claw(out, bb, seed); under.alpha_composite(cu)
     return out, under
+
+def metal(mask: Image.Image, size: float, spans, colors, seed: str = "") -> Image.Image:
+    """鈍い光沢の金属: 行ごとの金属の帯(暗→明→暗) + 面取り(左上から光) + ヘアライン(横の細かい筋) + くすみ・汚れ + 角の小さな照り。"""
+    import numpy as np
+    W, H = mask.size; top, bot = np.array(colors[0], float), np.array(colors[1], float); rng = np.random.default_rng(int(hashlib.md5(seed.encode()).hexdigest()[:8], 16))
+    base = np.zeros((H, W, 3)); base[:] = bot
+    for t, b in (spans or [(0, H)]):
+        t, b = int(max(t, 0)), int(min(b, H)); bb = mask.crop((0, t, W, b)).getbbox()
+        if not bb: continue
+        y0, y1 = t + bb[1], t + bb[3]; u = np.clip((np.arange(t, b) - y0) / max(y1 - y0, 1), 0, 1)
+        k = np.interp(u, [0, 0.18, 0.42, 0.5, 0.78, 1], [0.35, 0.95, 0.75, 0.45, 0.6, 0.25])       # 金属の映り込み(上が明るく、中ほどで一度暗くなる)
+        base[t:b] = bot * 0.55 + (top * 1.25 - bot * 0.55) * k[:, None, None]
+    m = np.asarray(mask, float) / 255; r = max(size * 0.022, 1.5)                # 面取りは縁だけ(面は平らな金属板)
+    hgt = np.asarray(mask.filter(ImageFilter.GaussianBlur(r)), float) / 255                   # 面取り: なだらかな高さから光の当たり方を出す
+    gy, gx = np.gradient(hgt); shade = np.clip(-(gx + gy) * r * 2.6, -1, 1)
+    brush = np.asarray(Image.effect_noise((W // 24 + 1, H), 60).resize((W, H), Image.BICUBIC).filter(ImageFilter.GaussianBlur(0.6)), float)      # ヘアライン(横に引き伸ばしたノイズ)
+    brush = (brush - brush.mean()) / (brush.std() + 1e-6)
+    blot = np.asarray(Image.effect_noise((W // 14 + 1, H // 14 + 1), 80).resize((W, H), Image.BICUBIC), float); blot = (blot - blot.mean()) / (blot.std() + 1e-6)
+    col = base + shade[..., None] * 55 + brush[..., None] * 5 - np.clip(blot, 0, None)[..., None] * 9    # くすみ(まだらに暗く)
+    spec = np.clip((shade - 0.62) * 4, 0, 1) * (rng.random((H, W)) > 0.2); col += spec[..., None] * 60      # 角の小さな照り
+    col = col * 0.92 + np.array([18, 16, 14]) * 0.08                            # 少し黄ばんだ鈍さ(新品のピカピカにしない)
+    return Image.fromarray(np.clip(col, 0, 255).astype(np.uint8), "RGB").convert("RGBA")
+
+def integrate(canvas: Image.Image, layer: Image.Image, size: float, seed: str = "", rain: bool = True) -> Image.Image:
+    """臨場感: 背景の光を文字に映す。①いちばん明るい光源の方向を背景から探し、その側の縁を光の色で照らす(リムライト)
+    ②文字全体に背景の色を少しなじませる ③文字の手前に薄い雨・霧をかける(文字が場面の中にあるように)。"""
+    import numpy as np
+    W, H = layer.size; a = layer.getchannel("A"); bb = a.getbbox()
+    if not bb: return layer
+    bg = np.asarray(canvas.convert("RGB").resize((64, 36)), float); lum = bg.mean(axis=2)
+    if lum.std() < 6: return layer                                              # 背景が無地なら何もしない
+    thr = np.percentile(lum, 96); ys, xs = np.nonzero(lum >= thr); lx, ly = xs.mean() / 64 * W, ys.mean() / 36 * H
+    lc = tuple(int(v) for v in np.clip(bg[lum >= thr].mean(axis=0) * 1.25 + 30, 0, 255))      # 光の色
+    cx, cy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2; dx, dy = lx - cx, ly - cy; n = math.hypot(dx, dy) or 1; d = max(size * 0.025, 2)
+    sh = Image.new("L", (W, H), 0); sh.paste(a, (int(-dx / n * d), int(-dy / n * d)))           # 光の側の縁だけ = 文字 − 光の反対へずらした文字
+    rim = Image.composite(OFF_(W, H), a, sh).filter(ImageFilter.GaussianBlur(max(size * 0.006, 0.8))).point(lambda v: int(v * 0.85))
+    out = layer.copy()
+    avg = tuple(int(v) for v in bg.reshape(-1, 3).mean(axis=0)); tint = Image.new("RGBA", (W, H), avg + (0,)); tint.putalpha(a.point(lambda v: int(v * 0.12))); out.alpha_composite(tint)
+    rl = Image.new("RGBA", (W, H), lc + (0,)); rl.putalpha(rim); out.alpha_composite(rl)
+    if rain:                                                                    # 手前の雨(とても薄く、文字の上にだけ)
+        rnd = random.Random(seed); rr = Image.new("L", (W, H), 0); dr_ = ImageDraw.Draw(rr)
+        for _ in range(int((bb[2] - bb[0]) * (bb[3] - bb[1]) / (size * size) * 6)):
+            x = rnd.uniform(bb[0], bb[2]); y = rnd.uniform(bb[1], bb[3]); L = size * rnd.uniform(0.2, 0.5)
+            dr_.line([(x, y), (x - L * 0.12, y + L)], fill=rnd.randint(60, 130), width=1)
+        rr = Image.composite(rr, OFF_(W, H), a); rw = Image.new("RGBA", (W, H), (220, 225, 235, 0)); rw.putalpha(rr); out.alpha_composite(rw)
+        fog = Image.effect_noise((W // 20 + 1, H // 20 + 1), 70).resize((W, H), Image.BICUBIC).point(lambda v: max(0, int((v - 120) * 0.5)))
+        fg = Image.new("RGBA", (W, H), (200, 200, 210, 0)); fg.putalpha(Image.composite(fog, OFF_(W, H), a)); out.alpha_composite(fg)
+    return out
 
 def grunge(layer: Image.Image, amount: float, seed: str = "") -> Image.Image:
     """かすれ: 細かい欠け + 濃淡のまだら(印刷・ペンキの古びた感じ)。読みやすさは保つ程度に。"""
