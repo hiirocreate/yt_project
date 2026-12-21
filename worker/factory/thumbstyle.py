@@ -220,29 +220,27 @@ def censor_terms(genre: dict, thumb: dict | None = None) -> list[str]:
 def OFF_(w: int, h: int) -> Image.Image: return Image.new("L", (w, h), 0)
 
 def scribble(layer: Image.Image, rect, seed: str = ""):
-    """伏字: 太めの油性マーカーで塗りつぶしたように。横に3〜4往復の太い線(端は丸い)。重なった所は少し濃く、
-    線の縁はわずかにかすれる。字は完全に隠れ、少しはみ出す。"""
-    x0, y0, x1, y1, size = rect; rnd = random.Random(f"{seed}:{int(x0)}:{int(y0)}"); W, H = layer.size; ss = 3
-    w, h = x1 - x0, y1 - y0; over = size * 0.05; pen = h / 2.4                   # マーカーの太さ: 字の高さの約4割
-    mw, mh = int(w + over * 6 + pen), int(h + over * 6 + pen); ox, oy = x0 - over * 3 - pen / 2, y0 - over * 3 - pen / 2
-    acc = Image.new("L", (mw, mh), 0)
-    from PIL import ImageChops
-    for pas in range(2):                                                        # 一筆のジグザグを2回(2回目は少し斜め)。折り返しは自然に丸くなる
-        st = Image.new("L", (mw * ss, mh * ss), 0); d = ImageDraw.Draw(st); n = max(3, math.ceil(h / (pen * 0.55))) + 1
-        tilt = (rnd.uniform(-0.25, -0.1) if pas else rnd.uniform(-0.06, 0.06)) * h; pts = []
-        for k in range(n):
-            t = k / (n - 1); yy = y0 + pen * 0.3 + (h - pen * 0.6) * t + rnd.uniform(-0.04, 0.04) * h
-            xx = (x0 - over * rnd.uniform(0.1, 0.9)) if (k + pas) % 2 == 0 else (x1 + over * rnd.uniform(0.1, 0.9))
-            pts.append(((xx - ox) * ss, (yy + tilt * ((xx - x0) / max(w, 1) - 0.5) - oy) * ss))
-        lw = int(pen * ss * (1.0 if not pas else 0.8)); d.line(pts, fill=255, width=lw, joint="curve")
-        for q in (pts[0], pts[-1]): d.ellipse([q[0] - lw / 2, q[1] - lw / 2, q[0] + lw / 2, q[1] + lw / 2], fill=255)
-        acc = ImageChops.add(acc, st.resize((mw, mh), Image.LANCZOS).point(lambda v: int(v * (0.85 if not pas else 0.5))))
-    m = acc.point(lambda v: min(255, int(v * 1.4)))                             # 1本でもしっかり黒く(重なりはさらに濃く)
-    rough = Image.effect_noise((mw, mh), 80).point(lambda v: 0 if v < 60 else 255)  # 縁だけわずかにかすれる
-    rim = Image.composite(OFF_(mw, mh), m, m.point(lambda v: 255 if 30 < v < 200 else 0)); m = Image.composite(m, rim, rough)
-    ink = Image.new("RGBA", (mw, mh), (10, 10, 12, 0)); ink.putalpha(m)
-    sheen = Image.new("RGBA", (mw, mh), (70, 70, 78, 0)); sheen.putalpha(acc.point(lambda v: 45 if 140 < v < 210 else 0))   # 油性インクの薄いツヤ(1本だけの所)
-    ink.alpha_composite(sheen); layer.alpha_composite(ink, (int(ox), int(oy)))
+    """伏字: 太い油性マーカーで斜めにぐしゃぐしゃっと塗りつぶした形(実物のマーカーの塗りを素材にして使う)。
+    字は完全に隠れ、外側は塗りの端のかすれ・ストロークの先が少しはみ出す。向き・大きさは毎回少し変える。"""
+    x0, y0, x1, y1, size = rect; rnd = random.Random(f"{seed}:{int(x0)}:{int(y0)}"); w, h = x1 - x0, y1 - y0
+    tex = _marker_tex()
+    if tex is None: tex = Image.new("L", (100, 100), 255)
+    if rnd.random() < 0.5: tex = ImageOps.mirror(tex)
+    tex = tex.rotate(rnd.uniform(-12, 12), resample=Image.BICUBIC, expand=True)
+    k = 1.42; tw, th = int(max(w, h * 0.8) * k), int(h * k * 1.05)                # 塗りの中心(ベタの部分)が字を完全に覆う大きさ
+    m = tex.resize((max(tw, 8), max(th, 8)), Image.LANCZOS)
+    alpha = m.point(lambda v: 255 if v > 100 else int(v * 2.55))                 # ベタの部分は完全に不透明(字が透けない)
+    ink = Image.composite(Image.new("RGB", m.size, (8, 8, 10)), Image.new("RGB", m.size, (44, 44, 48)), m.point(lambda v: 255 if v > 205 else int(v * 0.9)))   # 線の重なりの濃淡(実物の筋)
+    ink = ink.convert("RGBA"); ink.putalpha(alpha)
+    layer.alpha_composite(ink, (int((x0 + x1) / 2 - m.width / 2), int((y0 + y1) / 2 - m.height / 2)))
+
+_MARKER = None
+def _marker_tex():
+    global _MARKER
+    if _MARKER is None:
+        f = Path(__file__).resolve().parent.parent / "assets" / "textures" / "marker.png"
+        _MARKER = Image.open(f).convert("L") if f.exists() else False
+    return _MARKER or None
 
 # ------------------------------------------------------------------ 文字の質感(内容に合わせて)
 FX = {   # fill/line/em_*: 色(グラデの時は代表色), grad: 塗りのグラデ(上→下), em_grad: 強調語のグラデ, gloss: 上側の光沢
@@ -357,7 +355,8 @@ def grunge(layer: Image.Image, amount: float, seed: str = "") -> Image.Image:
     holes = fine.point(lambda v: 0 if v > 255 - 26 * amount else 255)
     blot = Image.effect_noise((W // 10 + 1, H // 10 + 1), 90).resize((W, H), Image.BICUBIC)
     blot_h = blot.point(lambda v: 0 if v > 255 - 22 * amount else 255).filter(ImageFilter.GaussianBlur(1))
-    a = layer.getchannel("A"); a = Image.composite(a, Image.new("L", (W, H), 0), blot_h)        # 細かい点の穴は開けない(読みにくくなるので)。まだらな欠けと濃淡だけ
+    a = layer.getchannel("A")
+    if amount >= 0.1: a = Image.composite(a, Image.new("L", (W, H), 0), blot_h)        # 細かい点の穴は開けない(読みにくくなるので)。まだらな欠けと濃淡だけ
     out = layer.copy(); out.putalpha(a)
     shade = blot.point(lambda v: int(255 - (v / 255) * 90 * amount))            # 濃淡
     from PIL import ImageChops
@@ -431,25 +430,41 @@ def _gash(W: int, H: int, p0, p1, wmax: float, bend: float, ss: int = 3) -> Imag
         L.append(((bx + nx * w) * ss, (by + ny * w) * ss)); R.append(((bx - nx * w * 0.55) * ss, (by - ny * w * 0.55) * ss))
     d.polygon(L + R[::-1], fill=255); return m.resize((W, H), Image.LANCZOS)
 
+def _rip(W: int, H: int, p0, p1, wmax: float, bend: float, rnd: random.Random, ss: int = 3) -> Image.Image:
+    """裂け目の形: 両端が鋭く尖り、中央が太い。縁はギザギザに裂けている(片側は大きめの欠け、反対側は細かい)。"""
+    m = Image.new("L", (W * ss, H * ss), 0); d = ImageDraw.Draw(m); n = 90
+    dx, dy = p1[0] - p0[0], p1[1] - p0[1]; ln = math.hypot(dx, dy) or 1; nx, ny = -dy / ln, dx / ln; L, R = [], []
+    jl = [0.0] * (n + 1); jr = [0.0] * (n + 1); k = 0
+    while k <= n:                                                               # のこぎり状の欠け(間隔・大きさは不規則)
+        span = rnd.randint(3, 7); amp = rnd.uniform(0.15, 0.55)
+        for q in range(span):
+            if k + q <= n: jl[k + q] = amp * (q / span)
+        k += span
+    for k in range(n + 1): jr[k] = rnd.uniform(0, 0.18)
+    for i in range(n + 1):
+        t = i / n; w = wmax * math.sin(math.pi * t) ** 0.9; bx = p0[0] + dx * t + nx * bend * math.sin(math.pi * t); by = p0[1] + dy * t + ny * bend * math.sin(math.pi * t)
+        L.append(((bx + nx * w * (0.55 + jl[i])) * ss, (by + ny * w * (0.55 + jl[i])) * ss)); R.append(((bx - nx * w * (0.45 + jr[i])) * ss, (by - ny * w * (0.45 + jr[i])) * ss))
+    d.polygon(L + R[::-1], fill=255); return m.resize((W, H), Image.LANCZOS)
+
 def _claw(layer: Image.Image, bb, seed: str) -> tuple[Image.Image, Image.Image]:
-    """獣の爪痕(参考: 人面犬): 強調語の文字の中だけに、斜めの3本の裂け目。裂け目は文字の輪郭からはみ出さない。
-    裂け目の中は赤(芯は明るく、縁は暗い赤)。文字の外には何も描かない → 読みやすく、貼り付け感が出ない。"""
+    """獣の爪痕(参考: 人面犬): 強調語の最後の1文字を、上から下まで斜めの3本の裂け目が通る。
+    裂け目は両端が鋭く尖り、縁はギザギザ。中はベタの赤、縁に細い黒線。文字の輪郭の内側だけに描く。"""
     W, H = layer.size; rnd = random.Random(seed); hgt = bb[3] - bb[1]
     if bb[2] - bb[0] > hgt * 1.3: bb = (bb[2] - int(hgt * 1.05), bb[1], bb[2], bb[3])     # 強調語が長い時は最後の1文字だけ(参考: 人面「犬」)
-    cx, cy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
-    a = layer.getchannel("A"); inside = a.point(lambda v: 255 if v > 128 else 0).filter(ImageFilter.MinFilter(3))   # 文字の中(縁の少し内側)
-    box = Image.new("L", (W, H), 0); ImageDraw.Draw(box).rectangle([bb[0], bb[1], bb[2], bb[3]], fill=255); inside = Image.composite(inside, Image.new("L", (W, H), 0), box)
-    ang = math.radians(rnd.uniform(60, 68)); L = hgt * 1.45; wmax = max(hgt * 0.07, 3); gap = hgt * 0.14
-    ux, uy = math.cos(ang), math.sin(ang); px, py = -uy, ux; cut = Image.new("L", (W, H), 0)
-    for k in (-1, 0, 1):
-        ox, oy = cx + px * gap * k, cy + py * gap * k; l = L * (1 - abs(k) * 0.15)
+    cx, cy = (bb[0] + bb[2]) / 2 + hgt * 0.04, (bb[1] + bb[3]) / 2
+    a = layer.getchannel("A"); inside = a.point(lambda v: 255 if v > 128 else 0)
+    box = Image.new("L", (W, H), 0); ImageDraw.Draw(box).rectangle([bb[0] - hgt * 0.05, bb[1] - hgt * 0.05, bb[2] + hgt * 0.05, bb[3] + hgt * 0.05], fill=255)
+    inside = Image.composite(inside, Image.new("L", (W, H), 0), box)
+    ang = math.radians(rnd.uniform(60, 66)); ux, uy = math.cos(ang), math.sin(ang); px, py = -uy, ux
+    cut = Image.new("L", (W, H), 0); gap = hgt * 0.2
+    for k, (lk, wk) in zip((-1, 0, 1), ((0.8, 0.8), (1.0, 1.0), (0.72, 0.75))):
+        l = hgt * 1.45 * lk; ox, oy = cx + px * gap * k + ux * hgt * rnd.uniform(-0.06, 0.06), cy + py * gap * k + uy * hgt * rnd.uniform(-0.06, 0.06)
         p0 = (ox - ux * l / 2, oy - uy * l / 2); p1 = (ox + ux * l / 2, oy + uy * l / 2)
-        cut = Image.composite(Image.new("L", (W, H), 255), cut, _gash(W, H, p0, p1, wmax * (1 - abs(k) * 0.15), hgt * 0.05))
-    cut = Image.composite(cut, Image.new("L", (W, H), 0), inside)                # 文字の中だけ
-    red = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    rim = Image.new("RGBA", (W, H), (95, 0, 6, 255)); rim.putalpha(cut); red.alpha_composite(rim)
-    core = Image.new("RGBA", (W, H), (225, 24, 30, 255)); core.putalpha(cut.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(0.6))); red.alpha_composite(core)
-    out = layer.copy(); out.alpha_composite(red)
+        g = _rip(W, H, p0, p1, hgt * 0.1 * wk, hgt * rnd.uniform(0.02, 0.05), rnd); cut = Image.composite(Image.new("L", (W, H), 255), cut, g)
+    edge = Image.composite(_dilate(cut, max(hgt * 0.012, 1.5)), Image.new("L", (W, H), 0), inside)     # 縁の細い黒線(文字の中だけ)
+    fill = Image.composite(cut, Image.new("L", (W, H), 0), inside)
+    out = layer.copy(); e = Image.new("RGBA", (W, H), (12, 6, 6, 255)); e.putalpha(edge); out.alpha_composite(e)
+    r = _grad((W, H), bb, (205, 22, 24), (160, 10, 14)).convert("RGBA"); r.putalpha(fill); out.alpha_composite(r)
     return out, Image.new("RGBA", (W, H), (0, 0, 0, 0))
 
 def distress(layer: Image.Image, amount: float = 0.22, seed: int = 7) -> Image.Image:
