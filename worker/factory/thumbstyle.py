@@ -35,6 +35,10 @@ _KW = {"horror": ["ホラー", "怖", "心霊", "怪談", "都市伝説", "呪",
 
 def font(kind: str, size: int):
     from PIL import ImageFont
+    if kind == "gothic":                                                        # 太いゴシック(人面犬のような白い極太文字): Noto Sans CJK
+        for fp in ("/usr/share/fonts/opentype/noto/NotoSansCJK-Black.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc"):
+            if Path(fp).exists(): return ImageFont.truetype(fp, size, index=0)
+        kind = "impact"
     f = cards.ASSET_FONTS / FONTS.get(kind, FONTS["impact"])
     return ImageFont.truetype(str(f), size) if f.exists() else cards.font(size, "impact")
 
@@ -131,7 +135,7 @@ def layout(tokens: list[tuple[str, bool]], mood: dict, box_w: int, box_h: int, m
     return lines, lh
 
 def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, int, int, int], emphasis: str | None = None, align: str = "left", accent=None, max_lines: int = 3,
-               em_line: bool = False, fx: str = "default", censor: list[str] | None = None) -> Image.Image:
+               em_line: bool = False, fx: str = "default", censor: list[str] | None = None, valign: str = "center") -> Image.Image:
     """box(x0,y0,x1,y1)の中にタイトルを組む。ラベル(【悲報】)は上に色箱で。"""
     mood = MOODS.get(mood_name, MOODS["info"]); x0, y0, x1, y1 = box; bw, bh = x1 - x0, y1 - y0
     tags, body = split_title(title); em = pick_emphasis(body, emphasis)
@@ -156,7 +160,7 @@ def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, 
     for m in range(1, len(lines)):                                              # 少し小さくなるだけなら行数が少ない方(一行で読める方が強い)
         l2, h2 = layout(toks, mood, bw, int(y1 - y), max_lines=m)
         if len(l2) <= m and sum(h2) <= (y1 - y) and min((f.size for ln in l2 for _, _, f in ln), default=0) >= big * 0.74: lines, lh = l2, h2; break
-    y += max((y1 - y) - sum(lh), 0) / 2                                         # 上下の真ん中に(余白を偏らせない)
+    if valign != "top": y += max((y1 - y) - sum(lh), 0) / 2                     # 上下の真ん中に(横長のサムネは上寄せ: 参考サムネと同じ)
     mb, me = Image.new("L", canvas.size, 0), Image.new("L", canvas.size, 0); dmb, dme = ImageDraw.Draw(mb), ImageDraw.Draw(me)   # 文字の中身(塗り)の形: 質感(グラデ・光沢)を後から流し込む
     spans, hide = [], []; terms = [c.upper() if latin else c for c in (censor or []) if c]; yy = y
     for ln, h in zip(lines, lh):
@@ -232,11 +236,11 @@ def scribble(layer: Image.Image, rect, seed: str = ""):
 # ------------------------------------------------------------------ 文字の質感(内容に合わせて)
 FX = {   # fill/line/em_*: 色(グラデの時は代表色), grad: 塗りのグラデ(上→下), em_grad: 強調語のグラデ, gloss: 上側の光沢
     # flat: 太い縁取りをせず、やわらかい影 + 背景の霧で浮かせる(ホラーサムネの定番)。grunge: かすれ。mist: 文字の後ろの色の霧
-    "blood": {"flat": True, "fill": (205, 16, 22), "line": (60, 0, 0), "em_fill": (205, 16, 22), "em_line": (60, 0, 0), "glow": None, "base": "impact", "em": "impact",
-              "grad": ((222, 26, 30), (168, 4, 10)), "em_grad": ((222, 26, 30), (168, 4, 10)), "drip": True, "grunge": 0.3, "mist": (120, 0, 0)},
-    "claw": {"flat": True, "fill": (250, 250, 250), "line": (0, 0, 0), "em_fill": (250, 250, 250), "em_line": (0, 0, 0), "glow": None, "base": "impact", "em": "impact",
+    "blood": {"flat": True, "fill": (205, 16, 22), "line": (60, 0, 0), "em_fill": (205, 16, 22), "em_line": (60, 0, 0), "glow": None, "base": "mincho", "em": "mincho", "edge": (40, 0, 0), "bold": 0.03,
+              "grad": ((222, 26, 30), (168, 4, 10)), "em_grad": ((222, 26, 30), (168, 4, 10)), "drip": True, "grunge": 0.16, "mist": (120, 0, 0)},
+    "claw": {"flat": True, "fill": (250, 250, 250), "line": (0, 0, 0), "em_fill": (250, 250, 250), "em_line": (0, 0, 0), "glow": None, "base": "gothic", "em": "gothic", "mist_k": 1.4, "bold": 0.03,
              "grad": ((255, 255, 255), (226, 226, 230)), "em_grad": ((255, 255, 255), (226, 226, 230)), "claw": True, "mist": (150, 0, 0)},
-    "grunge": {"flat": True, "fill": (242, 238, 232), "line": (0, 0, 0), "em_fill": (220, 20, 26), "em_line": (0, 0, 0), "glow": None, "base": "mincho", "em": "mincho", "latin": "serif",
+    "grunge": {"flat": True, "fill": (242, 238, 232), "line": (0, 0, 0), "em_fill": (220, 20, 26), "em_line": (0, 0, 0), "glow": None, "base": "mincho", "em": "mincho", "latin": "serif", "edge": (12, 8, 10), "bold": 0.025,
                "grad": ((250, 248, 244), (214, 210, 204)), "em_grad": ((236, 30, 34), (170, 6, 12)), "grunge": 0.35, "mist": (140, 0, 20)},
     "gloss_claw": {"fill": (30, 30, 34), "base": "impact", "em": "impact", "line_k": 0.6, "line": (200, 0, 10), "em_fill": (200, 10, 20), "em_line": (20, 0, 0), "glow": (160, 0, 0),
                    "grad": ((95, 95, 105), (8, 8, 10)), "em_grad": ((255, 70, 70), (110, 0, 0)), "gloss": True, "claw": True},
@@ -302,6 +306,8 @@ def _flat(layer, mb, me, fx, mood, spans, seed, size) -> tuple[Image.Image, Imag
     """縁取りなしの質感(参考: 赤い部屋 / 人面犬 / KILLER SMILE 系):
     文字の形そのものにしずくを足す(同じ色・縁なし) → かすれ → 爪痕は文字を裂いて奥に赤 → 下にやわらかい黒い影と色の霧。"""
     f = FX[fx]; W, H = layer.size; ON, OFF = Image.new("L", (W, H), 255), Image.new("L", (W, H), 0); rnd = random.Random(seed)
+    if f.get("bold"):                                                           # 線を太らせる(参考の極太・太筆の重さに合わせる)
+        mb, me = _dilate(mb, size * f["bold"]), _dilate(me, size * f["bold"])
     fb, fe, dr = mb, me, OFF
     if f.get("drip") and spans:
         bd, ed = _drips(Image.composite(ON, mb, me), spans[-1], size, rnd, me); dr = Image.composite(ON, bd, ed)
@@ -316,12 +322,15 @@ def _flat(layer, mb, me, fx, mood, spans, seed, size) -> tuple[Image.Image, Imag
     for m_, key in ((fb, "grad"), (fe, "em_grad")):
         if not m_.getbbox(): continue
         g = _grad_lines((W, H), sp, Image.composite(OFF, m_, dr), *f[key]).convert("RGBA"); g.putalpha(m_); out.alpha_composite(g)
+    if f.get("edge"):                                                           # 細い縁(参考の KILLER SMILE / 赤い部屋 程度。太い縁取りにはしない)
+        full = Image.composite(ON, fb, fe); e = Image.new("RGBA", (W, H), f["edge"] + (255,)); e.putalpha(_dilate(full, max(size * 0.03, 2)))
+        e.alpha_composite(out); out = e
     if f.get("grunge"): out = grunge(out, f["grunge"], seed)
     under = Image.new("RGBA", (W, H), (0, 0, 0, 0)); a = out.getchannel("A")
     if f.get("mist"):                                                           # 文字の後ろの色の霧(まだらに)
         cloud = Image.effect_noise((W // 16 + 1, H // 16 + 1), 70).resize((W, H), Image.BICUBIC).filter(ImageFilter.GaussianBlur(size * 0.15))
         area = _dilate(a, size * 0.5).filter(ImageFilter.GaussianBlur(size * 0.35))
-        m = Image.composite(cloud.point(lambda v: min(255, max(0, (v - 70) * 2))), OFF, area).point(lambda v: int(v * 0.75))
+        k = f.get("mist_k", 1.0); m = Image.composite(cloud.point(lambda v: min(255, max(0, (v - 60) * 2))), OFF, area).point(lambda v: min(255, int(v * 0.8 * k)))
         c = Image.new("RGBA", (W, H), f["mist"] + (0,)); c.putalpha(m); under.alpha_composite(c)
     sh = Image.new("RGBA", (W, H), (0, 0, 0, 0)); sh.putalpha(_dilate(a, size * 0.04).filter(ImageFilter.GaussianBlur(size * 0.07)).point(lambda v: int(v * 0.85)))
     under.alpha_composite(sh, (int(size * 0.03), int(size * 0.05)))              # やわらかい影(右下)
@@ -357,14 +366,17 @@ def _drips(mask: Image.Image, span, size: float, rnd: random.Random, em: Image.I
     x, last = int(cols.min()), -10 ** 6
     while x <= cols.max():
         col = np.nonzero(a[t:b, x])[0]
-        if len(col) and x - last > size * 0.2 and rnd.random() < 0.32:
+        if len(col) and x - last > size * 0.13 and rnd.random() < 0.4:
             yb = t + int(col.max()); row = np.nonzero(a[max(yb - 3, 0)])[0]; near = row[np.abs(row - x) < size * 0.12]
             if len(near) >= 3:
                 d = ImageDraw.Draw(oe if ea[max(yb - 3, 0), x] else out)          # 強調語から垂れるしずくは強調語の色
-                w = float(min(max(near.max() - near.min(), size * 0.05), size * 0.13)); cx = (near.max() + near.min()) / 2
-                ln = size * rnd.uniform(0.15, 0.6); w2 = w * rnd.uniform(0.55, 0.8)
-                d.polygon([(cx - w / 2, yb - w * 0.6), (cx + w / 2, yb - w * 0.6), (cx + w2 / 2, yb + ln), (cx - w2 / 2, yb + ln)], fill=255)
-                r = w2 * rnd.uniform(0.6, 0.85); d.ellipse([cx - r, yb + ln - r, cx + r, yb + ln + r * 1.15], fill=255)
+                w = float(min(max((near.max() - near.min()) * 0.6, size * 0.035), size * 0.085)); cx = (near.max() + near.min()) / 2 + rnd.uniform(-w * 0.3, w * 0.3)
+                ln = size * (rnd.uniform(0.6, 1.15) if rnd.random() < 0.3 else rnd.uniform(0.15, 0.55))       # ときどき長く垂れる
+                L_, R_ = [], []
+                for i in range(25):                                             # 根元は太く、先へ細く(先端は小さな玉)
+                    t_ = i / 24; ww = w * (1 - 0.62 * t_ ** 0.7) / 2; yy_ = yb - w * 0.5 + (ln + w * 0.5) * t_
+                    L_.append((cx - ww, yy_)); R_.append((cx + ww, yy_))
+                d.polygon(L_ + R_[::-1], fill=255); r = w * 0.32; d.ellipse([cx - r, yb + ln - r, cx + r, yb + ln + r * 1.25], fill=255)
                 last = x
         x += max(int(size * 0.05), 2)
     return out, oe
@@ -586,13 +598,13 @@ def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image |
         for y in range(int(H * 0.5)): yy = H - 1 - y if flip else y; sd.line([(0, yy), (W, yy)], fill=(0, 0, 0, int(130 * (1 - y / (H * 0.5)) ** 1.4)))
     img.alpha_composite(sh)
     narrow = chars or art_chars
-    if land: box = (int(W * (0.44 if narrow else 0.06)), int(H * 0.08), int(W * 0.96), int(H * 0.92)) if flip else (int(W * 0.04), int(H * 0.08), int(W * (0.56 if narrow else 0.94)), int(H * 0.92))
+    if land: box = (int(W * (0.44 if narrow else 0.06)), int(H * 0.07), int(W * 0.96), int(H * 0.9)) if flip else (int(W * 0.035), int(H * 0.07), int(W * (0.57 if narrow else 0.94)), int(H * 0.9))
     else: box = (int(W * 0.05), int(H * 0.58), int(W * 0.95), int(H * 0.95)) if flip else (int(W * 0.05), int(H * 0.06), int(W * 0.95), int(H * 0.45))
     plain = float(__import__("numpy").asarray(img.convert("L").resize((64, 64))).std())         # 背景(キャラ込み・文字前)の変化の大きさ
     sub_h = int((box[3] - box[1]) * (0.2 if land else 0.22)) if (sub or "").strip() else 0
     tbox = (box[0], box[1], box[2], box[3] - sub_h)
     if variant in ("band", "box"):                                              # 文字を別の層に組んで、後ろに帯/箱を敷く
-        tl = draw_title(Image.new("RGBA", (W, H), (0, 0, 0, 0)), title, mood_name, tbox, emphasis, align="left" if land else "center", max_lines=3 if land else 4, fx=fx, censor=censor)
+        tl = draw_title(Image.new("RGBA", (W, H), (0, 0, 0, 0)), title, mood_name, tbox, emphasis, align="left" if land else "center", max_lines=3 if land else 4, fx=fx, censor=censor, valign="top" if land else "center")
         tb = tl.info.get("title_bbox"); out = img
         if tb:
             mood = MOODS.get(mood_name, MOODS["info"]); pad = int(min(W, H) * 0.035); bk = Image.new("RGBA", (W, H), (0, 0, 0, 0)); bd = ImageDraw.Draw(bk)
@@ -605,7 +617,7 @@ def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image |
             out.alpha_composite(bk)
         out.alpha_composite(tl); out.info["title_bbox"] = tl.info.get("title_bbox"); out.info["min_font"] = tl.info.get("min_font")
     else:
-        out = draw_title(img, title, mood_name, tbox, emphasis, align="left" if land else "center", max_lines=3 if land else 4, em_line=variant == "giant", fx=fx, censor=censor)
+        out = draw_title(img, title, mood_name, tbox, emphasis, align="left" if land else "center", max_lines=3 if land else 4, em_line=variant == "giant", fx=fx, censor=censor, valign="top" if land else "center")
     if sub_h:                                                                   # サブ見出しはタイトルのすぐ下(タイトルの幅にそろえる)
         tb = out.info.get("title_bbox") or tbox; sy = tb[3] + int(sub_h * (0.45 if variant in ("band", "box") else 0.12))
         sb = draw_sub(out, sub, mood_name, (tb[0] if land else box[0], sy, max(tb[2], tb[0] + int((box[2] - box[0]) * 0.6)) if land else box[2], sy + sub_h),
@@ -614,8 +626,8 @@ def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image |
     if art_chars and not chars:                                                 # AIイラストのキャラ位置(パターンに合わせて描かせている)
         rects = ([(0, int(H * 0.08), int(W * 0.5), H)] if flip else [(int(W * 0.5), int(H * 0.08), W, H)]) if land else ([(0, 0, W, int(H * 0.53))] if flip else [(0, int(H * 0.47), W, H)])
     out.info.update({"char_rects": rects if chars or art_chars else [], "plain_std": plain, "size": (W, H)})
-    fr = ImageDraw.Draw(out); bw = max(int(min(W, H) * 0.012), 5)                # 外枠(サムネらしい締まり)
-    fr.rectangle([bw // 2, bw // 2, W - bw // 2 - 1, H - bw // 2 - 1], outline=MOODS.get(mood_name, MOODS["info"])["em_fill"] + (255,), width=bw)
+    fr = ImageDraw.Draw(out); bw = max(int(min(W, H) * 0.012), 5)                # 外枠(サムネらしい締まり)。AIイラストの時は絵を広く見せるため枠なし
+    if not art: fr.rectangle([bw // 2, bw // 2, W - bw // 2 - 1, H - bw // 2 - 1], outline=MOODS.get(mood_name, MOODS["info"])["em_fill"] + (255,), width=bw)
     out.info["variant"] = variant; out.info["fx"] = fx if fx in FX else "default"
     res = out.convert("RGB"); res.info.update({k: out.info.get(k) for k in ("char_rects", "plain_std", "size", "title_bbox", "min_font", "variant", "fx")}); return res
 
