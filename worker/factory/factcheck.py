@@ -41,17 +41,27 @@ JSON: {{"claims":[{{"claim":"","verdict":"SUPPORTED|UNSUPPORTED|CONTRADICTED|OPI
     bad = [c for c in claims if c.get("verdict") == "CONTRADICTED"]
     unsup = [c for c in claims if c.get("verdict") == "UNSUPPORTED"]
     report = {"claims": claims, "unverified_numbers": unv, "best_source_rank": best_rank(sources), "unsupported": len(unsup), "contradicted": len(bad)}
-    if bad or verdict.get("fabricated_quote") or (strict and unv):
+    specific = [c["claim"] for c in unsup if SPECIFIC.search(c["claim"] or "")]   # 出典の無い「具体的な事実」(年・数・発見・判明など)はぼかさず削除/修正に回す
+    if bad or verdict.get("fabricated_quote") or (strict and unv) or (specific and not final):
         if not final:
-            report["issues"] = {"contradicted": [c.get("claim") for c in bad], "numbers": unv, "quote": bool(verdict.get("fabricated_quote"))}; return report
+            report["issues"] = {"contradicted": [c.get("claim") for c in bad], "numbers": unv, "quote": bool(verdict.get("fabricated_quote")), "unsupported": specific}; return report
         raise HoldForReview("台本に事実誤認または出典のない数値/引用の疑いがあります", report)
     report["needs_hedge"] = [c["claim"] for c in unsup]
     return report
 
-def hedge(llm, script: dict, claims: list[str]) -> dict:
-    """UNSUPPORTED の主張を断定しない表現へ書き換える（数値・固有名詞は増やさない）。"""
+SPECIFIC = re.compile(r"\d|年|月|日|発見|判明|証明|確認され|研究|調査|公式|逮捕|死亡|実在|本当は|正体は|found|proved|prove|confirm|reveal|discover|research|study|studies|official|arrest|died|actually|turned out", re.I)
+
+def hedge(llm, script: dict, claims: list[str], code: str = "ja") -> dict:
+    """UNSUPPORTED の主張を断定しない表現へ書き換える（数値・固有名詞は増やさない）。台本の言語で書く(英語の台本に日本語の決まり文句を足さない)。"""
     if not claims: return script
-    r, _ = llm.json(f"次の主張が含まれるシーンのナレーションだけ、「〜と言われています」「〜という説があります」等に直し、新しい事実を足さずに返してください。\n主張: {claims}\n台本scenes: {script['scenes']}\n出力JSON: {{\"scenes\": [...同じ構造...]}}", temperature=0.2, think="low")
+    if code == "ja":
+        ask = "次の主張が含まれる文だけを、文の中で自然に「〜と言われています」「〜という説があります」「〜という話もあります」などに言い換えてください(毎回同じ言い方にしない)。"
+    else:
+        from . import lang as L
+        ask = (f"Rewrite only the sentences that contain these claims so they are not stated as certain, in natural {L.llm_name(code)} "
+               "(e.g. 'reportedly', 'some say', 'according to the legend', 'the story goes'), woven into the sentence and varied. Never add Japanese words or Japanese punctuation.")
+    r, _ = llm.json(f"{ask} 新しい事実は足さない。それ以外の文はそのまま。\nclaims: {claims}\nscenes: {[{'narration': x.get('narration', ''), **({'lines': x['lines']} if x.get('lines') else {})} for x in script['scenes']]}\n"
+                    "出力JSON: {\"scenes\": [{\"narration\": \"\"}] (same number and order of scenes)}", temperature=0.2, think="low")
     return _merge(script, r)
 
 def _merge(script: dict, r) -> dict:
@@ -68,8 +78,9 @@ def repair(llm, script: dict, issues: dict) -> dict:
     r, _ = llm.json(f"""次の台本を、指摘された箇所だけ直してください。
 - 出典の無い数値 {issues.get('numbers')} は削除するか「多く」「かなり」などのぼかした表現にする(新しい数値は書かない)
 - 資料と食い違う主張 {issues.get('contradicted')} は削除するか「〜という説もある」に弱める
+- 資料で確認できない具体的な主張 {issues.get('unsupported') or []} は削除する(つなぎが不自然にならないよう前後の文を少しだけ整える。代わりの事実を作らない)
 - {'出所不明の引用(「」で誰かの発言とするもの)は地の文に言い換える' if issues.get('quote') else ''}
-それ以外の文・構成・長さ・on_screen 等の項目はそのまま。
+台本と同じ言語で書く(日本語以外の台本に日本語を混ぜない)。それ以外の文・構成・長さ・on_screen 等の項目はそのまま。
 台本scenes: {script['scenes']}
 出力JSON: {{"scenes": [...同じ構造...]}}""", temperature=0.2, think="low")
     return _merge(script, r)

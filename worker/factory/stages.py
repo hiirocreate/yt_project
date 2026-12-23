@@ -170,7 +170,9 @@ def h_script(ctx: Ctx, job: dict) -> dict:
     if report.get("issues"):                              # 疑いがあれば、その箇所だけ自動で直して再検査(直してもダメな時だけ保留)
         script = factcheck.repair(ctx.llm, script, report["issues"])
         report = factcheck.check(ctx.llm, script, got["material"], got["sources"], topic, g, final=True); report["auto_repaired"] = 1
-    if report.get("needs_hedge"): script = factcheck.hedge(ctx.llm, script, report["needs_hedge"])        # 断定を避ける表現へ
+    from . import lang as _L
+    if report.get("needs_hedge"): script = factcheck.hedge(ctx.llm, script, report["needs_hedge"], _L.of(g))        # 断定を避ける表現へ(台本の言語で)
+    script = scriptgen.clean_foreign(script, _L.of(g))                          # 外国語の台本に日本語の言い回し・句読点が混ざっていたら取り除く
     lap("事実確認")
     sim = scriptgen.check_similarity(db, g["id"], script, topic, str(p["id"]), db.setting("quality")["similarity_block"])
     ver = (db.one("select coalesce(max(version),0)+1 v from video_scripts where project_id=%s", [p["id"]]) or {"v": 1})["v"]

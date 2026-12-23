@@ -445,3 +445,20 @@ def test_youtube_tags_mix_keywords_and_trending_tags():
                            {"name": "ホラー", "themes": ["心霊"]}, [{"tags": ["ホラー", "怖い"]}, {"tags": ["怖い", "実話"]}, {"tags": ["実話"]}])
     assert tags[:2] == ["きさらぎ駅", "異界駅"] and "怖い" in tags and "実話" in tags and "ホラー" in tags and "shorts" in tags and len(tags) == len(set(t.lower() for t in tags))
     many = md.youtube_tags({"hashtags": [f"タグ{i}" * 4 for i in range(80)]}, {}, {}); assert sum(len(t) + 1 for t in many) <= 450
+
+
+def test_english_script_has_no_japanese_hedges_or_punctuation():
+    from factory import scriptgen as S, factcheck as F
+    s = {"hook": "Wait.", "scenes": [{"narration": "Riders claim it vanishedと言われています。", "visual": {"type": "video"}},
+                                     {"narration": "Is it real?という説があります。The answer is up to you.。"}]}
+    s = S.coerce_script(s)
+    assert s["scenes"][0]["visual"]["type"] == "stock"
+    out = S.clean_foreign(s, "en")
+    assert out["scenes"][0]["narration"] == "Riders claim it vanished"
+    assert out["scenes"][1]["narration"] == "Is it real? The answer is up to you."
+    assert S.clean_foreign({"scenes": [{"narration": "本当と言われています。"}]}, "ja")["scenes"][0]["narration"] == "本当と言われています。"
+    seen = {}
+    class L:
+        def json(self, p, **k): seen["p"] = p; return {"scenes": [{"narration": "a"}, {"narration": "b"}]}, "x"
+    F.hedge(L(), {"scenes": [{"narration": "x"}, {"narration": "y"}]}, ["c"], "en")
+    assert "Never add Japanese" in seen["p"] and "と言われています" not in seen["p"]

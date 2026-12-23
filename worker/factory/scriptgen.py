@@ -232,6 +232,8 @@ def coerce_script(s) -> dict:
         if not x.get("narration") and x.get("lines"): x["narration"] = "".join(l.get("text", "") for l in x["lines"])
         x.setdefault("narration", "")
         if "visual" in x and not isinstance(x["visual"], dict): x["visual"] = {"type": "stock", "query": _txt(x["visual"])}
+        if isinstance(x.get("visual"), dict) and x["visual"].get("type") not in ("ai", "stock", "motion"):        # 「video」「image」など想定外の種類は素材検索に
+            x["visual"] = {**x["visual"], "type": "stock", "query": _txt(x["visual"].get("query") or x["visual"].get("prompt") or x.get("narration", ""))[:80]}
         if "on_screen" in x and not isinstance(x["on_screen"], dict): x["on_screen"] = {"headline": _txt(x["on_screen"])} if _txt(x["on_screen"]) else {}
         if "importance" in x:
             try: x["importance"] = float(x["importance"])
@@ -246,6 +248,32 @@ def coerce_script(s) -> dict:
             for p in v["posts"] + v["chara"]:
                 for k in ("text", "poster", "speaker", "emotion"):
                     if k in p and not isinstance(p[k], str): p[k] = _txt(p[k])
+    return s
+
+_JA_HEDGE = re.compile(r"\s*(と言われています|と言われている|という説があります|という説もあります|という話もあります|とされています|らしいです)[。．]?")
+_JA_CHARS = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uff66-\uff9f]+")
+
+def _clean_text(t: str) -> str:
+    t = _JA_HEDGE.sub("", t or "")
+    t = t.replace("。", ". ").replace("、", ", ").replace("！", "! ").replace("？", "? ").replace("「", '"').replace("」", '"')
+    t = _JA_CHARS.sub("", t)
+    t = re.sub(r"\s+([.,!?])", r"\1", t); t = re.sub(r"([.!?])\s*\.+", r"\1", t)
+    t = re.sub(r"([.!?])(?=[A-Z\"])", r"\1 ", t)
+    return re.sub(r"\s{2,}", " ", t).strip()
+
+def clean_foreign(s: dict, code: str) -> dict:
+    """外国語の台本に日本語(決まり文句・句読点・かな漢字)が混ざっていたら取り除く。日本語の台本は何もしない。"""
+    if code == "ja": return s
+    for x in s.get("scenes") or []:
+        if x.get("narration"): x["narration"] = _clean_text(x["narration"])
+        for l in x.get("lines") or []:
+            if l.get("text"): l["text"] = _clean_text(l["text"])
+        os_ = x.get("on_screen") or {}
+        for k in ("headline", "sub", "label"):
+            if isinstance(os_.get(k), str): os_[k] = _clean_text(os_[k])
+    for k in ("hook", "caption"):
+        if isinstance(s.get(k), str): s[k] = _clean_text(s[k])
+    s["narration"] = " ".join(x.get("narration", "") for x in s.get("scenes") or [])
     return s
 
 def autofix(s: dict, topic: dict) -> list[str]:
