@@ -29,7 +29,8 @@ def generate(llm, db, topic: dict, genre: dict, target_sec: int, material: str, 
 【調査資料(これ以外の事実を足さない)】{(material or '')[:2500]}
 タイトルは YouTube の横長動画で実際にクリックされる言い方(40字以内、結論は伏せる。誇張・嘘は禁止){'。【悲報】【朗報】などで始める' if thread else ''}。
 出力JSON: {{"title":"","title_emphasis":"タイトルの中で一番目立たせたい語(タイトルに含まれる文字列そのまま)","thread_title":"","chapters":[{{"title":"章の見出し(15字以内)","point":"この章で扱う内容"}}]}}""", temperature=0.8)
-    chs = [c for c in (o.get("chapters") or []) if isinstance(c, dict) and c.get("title")][:n] or [{"title": topic["title"], "point": topic.get("angle", "")}]
+    o = o if isinstance(o, dict) else {}
+    chs = [{**c, "title": scriptgen._txt(c.get("title"))[:30], "point": scriptgen._txt(c.get("point"))} for c in (o.get("chapters") or []) if isinstance(c, dict) and c.get("title")][:n] or [{"title": topic["title"], "point": topic.get("angle", "")}]
     parts, chapters, prev, skipped = [], [], "", []
     for i, c in enumerate(chs):
         t = {**topic, "title": f"{topic['title']}({c['title']})", "angle": c.get("point") or topic.get("angle", "")}
@@ -37,12 +38,15 @@ def generate(llm, db, topic: dict, genre: dict, target_sec: int, material: str, 
               + (f"前の章の最後: {prev}" if prev else "最初の章なので、話題の提示から始める。") + ("この章が最後なので、動画全体の締めにする。" if i == len(chs) - 1 else "この章では動画全体を締めない。")
               + (f" {feedback}" if feedback else ""))
         try:
-            s = scriptgen.generate(llm, db, t, genre, per, material, sources, structure, tries=2, character=character, cast=cast, feedback=fb, relation=relation, polish=False)   # 章ごと: やり直しは最小限(時間切れ防止)
+            s = scriptgen.generate(llm, db, t, genre, per, material, sources, structure, tries=3, character=character, cast=cast, feedback=fb, relation=relation, polish=False)   # 章ごと: やり直しは最小限(時間切れ防止)
         except HoldForReview as e:                                   # 1章だけ品質条件を満たせない時は、その章を飛ばして続ける
             skipped.append(f"{c['title']}: {e.reason}"); continue
+        except Exception as e:                                       # AIの一時的な不調(JSON崩れ・枠切れ)も、その章だけ飛ばして続ける
+            if "quota" in str(e).lower(): raise
+            skipped.append(f"{c['title']}: {type(e).__name__}"); continue
         chapters.append({"title": c["title"], "scene": sum(len(p["scenes"]) for p in parts)}); parts.append(s)
         prev = "".join(x.get("narration", "") for x in s["scenes"][-2:])[-120:]
-    if len(parts) < min(3, len(chs)): raise HoldForReview("通常動画の章を十分に作れませんでした", {"skipped": skipped})
+    if len(parts) < min(3, len(chs)) or (len(parts) < 3 and sum(len(p["scenes"]) for p in parts) < 10): raise HoldForReview("通常動画の章を十分に作れませんでした", {"skipped": skipped})
     scenes = [sc for p in parts for sc in p["scenes"]]
     if thread:                                                      # まとめ風: レス番号を通しに、スレタイを1つに、ビュー番号も通しに
         tt = o.get("thread_title") or parts[0].get("thread_title") or topic["title"]; no = 0; vo = 0
@@ -54,7 +58,7 @@ def generate(llm, db, topic: dict, genre: dict, target_sec: int, material: str, 
                 for k in ("view", "chara_view"):
                     if k in os: os[k] = int(os[k]) + vo; vmax = max(vmax, os[k])
             vo = vmax + 1
-    out = {**parts[0], "title": (o.get("title") or parts[0]["title"])[:100], "title_emphasis": o.get("title_emphasis") if o.get("title") else parts[0].get("title_emphasis"), "scenes": scenes, "narration": "".join(x["narration"] for x in scenes),
+    out = {**parts[0], "title": (scriptgen._txt(o.get("title")) or parts[0]["title"])[:100], "title_emphasis": o.get("title_emphasis") if o.get("title") else parts[0].get("title_emphasis"), "scenes": scenes, "narration": "".join(x.get("narration", "") for x in scenes),
            "hashtags": list(dict.fromkeys(h for p in parts for h in (p.get("hashtags") or [])))[:8], "facts": [f for p in parts for f in (p.get("facts") or [])],
            "chapters": chapters, "format": "thread" if thread else parts[0].get("format")}
     if scenes: scenes[0]["chapters"] = chapters                   # 章の位置(概要欄のチャプター用)を台本に残す

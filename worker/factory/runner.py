@@ -50,7 +50,8 @@ def run(ctx: Ctx, kinds: list[str], max_jobs: int = 10, max_seconds: int = 3000,
                 until = quota_reset(ctx.now()); db.defer_job(job, f"AIの無料枠を今日は使い切りました。{until.astimezone(JST):%m/%d %H:%M}ごろ自動で再開します（{msg[:300]}）", until)
                 print(f"[WAIT] {job['kind']} {job.get('project_id')}: quota exhausted, resume at {until.isoformat()}", flush=True); done["failed"] += 1; continue
             db.fail_job(job, msg, getattr(e, "retryable", True)); done["failed"] += 1
-            print(f"[FAILED] {job['kind']} {job.get('project_id')} (attempt {job.get('attempts')}): {msg[:400]}", flush=True)             # Actionsのログで原因が分かるように
+            where = [f"{fr.filename.split('factory/')[-1]}:{fr.lineno} {fr.name}" for fr in traceback.extract_tb(e.__traceback__) if "factory/" in fr.filename][-3:]
+            print(f"[FAILED] {job['kind']} {job.get('project_id')} (attempt {job.get('attempts')}): {msg[:400]}  at {' > '.join(where)}", flush=True)             # Actionsのログで原因と場所が分かるように
             db.log_error(job["kind"], msg, job["project_id"], job["id"], {"trace": redact(traceback.format_exc()[-1500:])})
             if job["kind"] in ("character_model", "character_preview") and db.get("video_jobs", job["id"])["status"] == "FAILED":      # モデル化の失敗は無制限に再試行せず、管理画面に通知
                 vid = job["payload"].get("version_id")

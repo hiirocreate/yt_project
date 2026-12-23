@@ -6,14 +6,47 @@ from .errors import RateLimited, PermanentError, FactoryError
 
 GEMINI = "https://generativelanguage.googleapis.com/v1beta"
 
+def _close_json(t: str) -> str:
+    """途中で切れたJSONを閉じる: 開いている文字列・配列・オブジェクトを閉じ、最後の不完全な要素を落とす。"""
+    stack, out, ins, esc = [], [], False, False
+    for ch in t:
+        out.append(ch)
+        if ins:
+            if esc: esc = False
+            elif ch == "\\": esc = True
+            elif ch == '"': ins = False
+            continue
+        if ch == '"': ins = True
+        elif ch in "{[": stack.append("}" if ch == "{" else "]")
+        elif ch in "}]" and stack: stack.pop()
+    r = "".join(out)
+    if ins: r += '"'
+    r = re.sub(r",\s*$", "", r.rstrip())
+    r = re.sub(r'[,{]\s*"[^"]*"\s*:?\s*$', lambda m: "{" if m.group(0).lstrip().startswith("{") else "", r)   # 値の無いキーで終わっている
+    return r + "".join(reversed(stack))
+
 def extract_json(text: str):
-    t = text.strip()
+    """LLMの出力からJSONを取り出す。よくある崩れを順に直して読む:
+    コードブロック / 前後の説明文 / 文字列中の改行・制御文字 / 後ろに続く余計な文(Extra data) / 末尾のカンマ / コメント / 途中で切れた出力。"""
+    t = (text or "").strip().lstrip("\ufeff")
     m = re.search(r"```(?:json)?\s*(.*?)```", t, re.S)
     if m: t = m.group(1).strip()
-    try: return json.loads(t)
-    except json.JSONDecodeError:
-        s, e = min([i for i in (t.find("{"), t.find("[")) if i >= 0] or [0]), max(t.rfind("}"), t.rfind("]"))
-        return json.loads(t[s:e + 1])
+    dec = json.JSONDecoder(strict=False)
+    try: return dec.decode(t)
+    except json.JSONDecodeError: pass
+    starts = [i for i in (t.find("{"), t.find("[")) if i >= 0]
+    if not starts: raise json.JSONDecodeError("no JSON object", t, 0)
+    t = t[min(starts):]
+    try: return dec.raw_decode(t)[0]                                            # 後ろに余計な文がある
+    except json.JSONDecodeError: pass
+    u = re.sub(r"(?m)^\s*//.*$", "", t)                                       # コメント
+    u = re.sub(r",(\s*[}\]])", r"\1", u)                                      # 末尾のカンマ
+    u = re.sub(r"(?<=[}\]\"0-9el])\s*\n\s*(?=\")", ",\n", u)                   # 要素の間のカンマ抜け(改行で区切られている)
+    for cand in (u, _close_json(u)):
+        try: return dec.raw_decode(cand)[0]
+        except json.JSONDecodeError: continue
+    e = max(u.rfind("}"), u.rfind("]"))
+    return dec.decode(_close_json(u[:e + 1]) if e > 0 else u)
 
 _EXHAUSTED: set = set()          # (キーの末尾, モデル): 今日の枠を使い切ったもの(この実行中は使わない)
 
@@ -46,6 +79,7 @@ class GeminiText:
         body: dict = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": {"temperature": temperature}}
         if system: body["systemInstruction"] = {"parts": [{"text": system}]}
         if json_mode and not grounded: body["generationConfig"]["responseMimeType"] = "application/json"
+        body["generationConfig"].setdefault("maxOutputTokens", 16384)              # 長い台本が途中で切れないように
         if grounded: body["tools"] = [{"google_search": {}}]
         try: r = self.http.json("POST", f"{GEMINI}/models/{self.model}:generateContent", headers={"x-goog-api-key": self.key}, json=body, service="gemini")
         except PermanentError as e:                 # モデルの廃止・新規利用停止(404): このキーで使える Flash 系へ自動で切り替えて再送
@@ -94,6 +128,7 @@ class GroqText:
         while True:
             body = {"model": self.model, "messages": msgs, "temperature": temperature}
             if json_mode and not json_off: body["response_format"] = {"type": "json_object"}
+            body.setdefault("max_tokens", 8192)                                    # 長い台本が途中で切れないように
             try:
                 r = self.http.json("POST", "https://api.groq.com/openai/v1/chat/completions", headers={"Authorization": f"Bearer {self.key}"}, json=body, service="groq"); break
             except FactoryError as e:
@@ -131,9 +166,15 @@ class LLMRouter:
         raise RateLimited("; ".join(errs) or "no LLM providers configured")
 
     def json(self, prompt: str, **kw):
-        last = None
-        for _ in range(2):
+        """JSONを返す。壊れたJSONは自動で直して読む。直せなければ同じAIに1回だけ頼み直し、それでもだめなら別のAIで(同じAIの崩れを繰り返さない)。"""
+        last = None; order = list(self.providers); bad: dict = {}
+        for k in range(4):
             r = self.complete(prompt, json_mode=True, **kw)
             try: return extract_json(r["text"]), r
-            except Exception as e: last = e; prompt += "\n\n必ず有効なJSONのみを出力してください。"
+            except Exception as e:
+                last = e; name = r.get("provider"); bad[name] = bad.get(name, 0) + 1
+                prompt = prompt.split("\n\n【出力の注意】")[0] + "\n\n【出力の注意】JSONだけを出力してください。説明文・コードブロック・コメントは付けない。文字列の中の改行は \\n と書く。最後まで閉じる。"
+                if bad[name] >= 2 and len(self.providers) > 1:                    # このAIは2回続けて崩れた: 後回しにして別のAIへ
+                    self.providers = [p for p in self.providers if getattr(p, "name", None) != name] + [p for p in self.providers if getattr(p, "name", None) == name]
+        self.providers = order
         raise RateLimited(f"invalid JSON from LLM: {last}")

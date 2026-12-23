@@ -362,3 +362,47 @@ def test_growth_note_only_for_real_permission_problems():
     assert growth._perm_note(PermanentError('youtube-growth 403: {"reason": "commentsDisabled"}')) is None
     assert "追加の権限" in growth._perm_note(PermanentError('403: {"reason": "insufficientPermissions"}'))
     assert "有効" in growth._perm_note(PermanentError('403 accessNotConfigured: YouTube Analytics API has not been used in project'))
+
+def test_llm_json_repairs_broken_output():
+    """AIの出力JSONの崩れ(制御文字・後ろの説明文・末尾カンマ・カンマ抜け・途中切れ)を自動で直して読む。"""
+    from factory.llm import extract_json
+    assert extract_json('{"a": "x\ny"}') == {"a": "x\ny"}
+    assert extract_json('{"a":1} 以上です。{"b":2}') == {"a": 1}
+    assert extract_json('```json\n{"a":[1,2,],}\n```') == {"a": [1, 2]}
+    assert extract_json('前置き {"title":"t","scenes":[{"n":"a"},{"n":"b"') == {"title": "t", "scenes": [{"n": "a"}, {"n": "b"}]}
+    assert extract_json('{"a":"1"\n"b":"2"}') == {"a": "1", "b": "2"}
+
+def test_llm_json_switches_provider_after_repeated_broken_json():
+    from factory.llm import LLMRouter
+    class P:
+        def __init__(self, name, text): self.name, self.text, self.n = name, text, 0
+        def complete(self, prompt, **kw): self.n += 1; return {"text": self.text, "provider": self.name}
+    bad, good = P("bad", "すみません、出力できません"), P("good", '{"ok": true}')
+    r = LLMRouter([bad, good]); out, meta = r.json("x")
+    assert out == {"ok": True} and meta["provider"] == "good" and bad.n == 2
+
+def test_script_types_are_coerced_and_mechanical_issues_fixed():
+    """文字列の所に辞書・配列が来ても止まらない。画面表示なし・長すぎるタイトル・AI映像の多さはその場で直す。長さだけ少し外れた台本は保留にしない。"""
+    from factory import scriptgen as S
+    s = S.coerce_script({"title": {"text": "あ" * 70}, "hook": ["つかみ", "です"], "hashtags": "#a #b", "thumb": "x",
+                         "scenes": [{"narration": {"text": "一文目。"}, "lines": [{"speaker": "A", "text": {"content": "せりふ"}}], "visual": "night city", "importance": "高"},
+                                    "二つ目の場面。", {"lines": ["行だけ"], "on_screen": "見出し"}]})
+    assert s["hook"] == "つかみです" and s["hashtags"] == ["#a", "#b"] and s["thumb"] == {} and len(s["scenes"]) == 3
+    assert s["scenes"][0]["narration"] == "一文目。" and s["scenes"][0]["lines"][0]["text"] == "せりふ" and s["scenes"][0]["visual"]["query"] == "night city" and s["scenes"][0]["importance"] == 0.5
+    assert s["scenes"][2]["narration"] == "行だけ" and s["scenes"][2]["on_screen"]["headline"] == "見出し"
+    s2 = {"title": "い" * 70, "hook": "", "scenes": [{"narration": "x", "visual": {"type": "ai"}} for _ in range(5)]}
+    fixed = S.autofix(s2, {"title": "企画"}); assert len(s2["title"]) <= 60 and s2["scenes"][0]["on_screen"]["headline"] and sum(1 for x in s2["scenes"] if x["visual"]["type"] == "ai") == 3 and fixed
+    long_ok = {"scenes": [{"narration": "あ" * 30} for _ in range(6)]}
+    want = 30 * S.CHARS_PER_SEC
+    assert S.soft_ok([f"文字数が目標外(180字/目標{int(want)}字)"], long_ok, int(180 / S.CHARS_PER_SEC / 0.7)) and not S.soft_ok(["タイトルが不正"], long_ok, 30)
+
+def test_factcheck_accepts_list_verdict_and_keeps_layout():
+    from factory import factcheck
+    class L:
+        def json(self, prompt, **kw):
+            if "検証" in prompt: return [{"claim": {"text": "主張"}, "verdict": "supported"}, "文字列だけ"], {}
+            return {"scenes": [{"narration": "直した文", "on_screen": {"headline": "変えない"}}]}, {}
+    rep = factcheck.check(L(), {"narration": "x", "scenes": [{"narration": "x"}]}, "資料", [{"url": "u"}], {}, {"source_policy": {"requires_sources": True}})
+    assert rep["claims"][0]["claim"] == "主張" and rep["claims"][0]["verdict"] == "SUPPORTED" and rep["unsupported"] == 1
+    sc = {"scenes": [{"narration": "元の文", "on_screen": {"headline": "元"}}]}
+    out = factcheck.repair(L(), sc, {"numbers": ["3"]}); assert out["scenes"][0]["narration"] == "直した文" and out["scenes"][0]["on_screen"]["headline"] == "元"

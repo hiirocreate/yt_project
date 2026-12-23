@@ -186,6 +186,86 @@ def thread_to_scenes(s: dict, roles: list[str] | None = None) -> list[str]:
         if s.get(k): s[k] = strip_labels(s[k])
     s["scenes"] = scenes; s["format"] = "thread"; return errs
 
+def _txt(v) -> str:
+    """AIが文字列の所に辞書・配列・数値を入れてきても文字列にする。"""
+    if v is None: return ""
+    if isinstance(v, str): return v
+    if isinstance(v, (int, float)): return str(v)
+    if isinstance(v, dict):
+        for k in ("text", "content", "narration", "line", "value", "title", "body"):
+            if isinstance(v.get(k), (str, list, dict)): return _txt(v[k])
+        return "".join(_txt(x) for x in v.values() if isinstance(x, (str, list)))
+    if isinstance(v, (list, tuple)): return "".join(_txt(x) for x in v)
+    return str(v)
+
+def coerce_script(s) -> dict:
+    """台本JSONの型をそろえる(AIの出力の型崩れで処理が止まらないように)。中身は変えない。"""
+    if not isinstance(s, dict): s = {"scenes": s if isinstance(s, list) else []}
+    for k in ("title", "hook", "narration", "caption", "title_ja", "summary_ja", "title_emphasis", "bgm_mood", "thread_title", "format"):
+        if k in s and not isinstance(s[k], str): s[k] = _txt(s[k])
+    h = s.get("hashtags")
+    if isinstance(h, str): s["hashtags"] = [x for x in re.split(r"[\s,、]+", h) if x]
+    elif isinstance(h, list): s["hashtags"] = [_txt(x) for x in h if _txt(x)]
+    elif h is not None: s["hashtags"] = []
+    for k in ("thumb",):
+        if k in s and not isinstance(s[k], dict): s[k] = {}
+    if "facts" in s and not isinstance(s["facts"], list): s["facts"] = []
+    sc = s.get("scenes")
+    if isinstance(sc, dict): sc = [v for v in sc.values() if isinstance(v, dict)] or list(sc.values())
+    if not isinstance(sc, list): sc = []
+    out = []
+    for x in sc:
+        if isinstance(x, str): x = {"narration": x}
+        if not isinstance(x, dict): continue
+        for k in ("narration", "emotion", "speaker", "text", "hook", "bgm_mood", "title_emphasis"):
+            if k in x and not isinstance(x[k], str): x[k] = _txt(x[k])
+        if "lines" in x:
+            ls = x["lines"] if isinstance(x["lines"], list) else ([x["lines"]] if x["lines"] else [])
+            x["lines"] = [({"text": l} if isinstance(l, str) else {**l, "text": _txt(l.get("text") if "text" in l else l), **{k: _txt(l[k]) for k in ("speaker", "emotion") if k in l}}) for l in ls if isinstance(l, (str, dict))]
+        if not x.get("narration") and x.get("lines"): x["narration"] = "".join(l.get("text", "") for l in x["lines"])
+        x.setdefault("narration", "")
+        if "visual" in x and not isinstance(x["visual"], dict): x["visual"] = {"type": "stock", "query": _txt(x["visual"])}
+        if "on_screen" in x and not isinstance(x["on_screen"], dict): x["on_screen"] = {"headline": _txt(x["on_screen"])} if _txt(x["on_screen"]) else {}
+        if "importance" in x:
+            try: x["importance"] = float(x["importance"])
+            except (TypeError, ValueError): x["importance"] = 0.5
+        out.append(x)
+    s["scenes"] = out
+    if "views" in s:                                                            # まとめ風の素の形
+        vs = s["views"] if isinstance(s["views"], list) else []
+        s["views"] = [{**v, "posts": [p if isinstance(p, dict) else {"text": _txt(p)} for p in (v.get("posts") if isinstance(v.get("posts"), list) else [])],
+                       "chara": [c if isinstance(c, dict) else {"text": _txt(c)} for c in (v.get("chara") if isinstance(v.get("chara"), list) else [])]} for v in vs if isinstance(v, dict)]
+        for v in s["views"]:
+            for p in v["posts"] + v["chara"]:
+                for k in ("text", "poster", "speaker", "emotion"):
+                    if k in p and not isinstance(p[k], str): p[k] = _txt(p[k])
+    return s
+
+def autofix(s: dict, topic: dict) -> list[str]:
+    """機械的に直せる問題はAIに書き直させずにその場で直す。直した内容を返す。"""
+    fixed = []; sc = s.get("scenes") or []
+    t = (s.get("title") or "").strip()
+    if not t: s["title"] = (topic.get("title") or "")[:60]; fixed.append("タイトルを企画名で補完")
+    elif len(t) > 60: s["title"] = t[:58].rstrip("、。・ ") + "…"; fixed.append("タイトルを60字に短縮")
+    if sc and s.get("format") != "thread" and not any((x.get("on_screen") or {}).get("headline") for x in sc):
+        sc[0].setdefault("on_screen", {})["headline"] = (s.get("hook") or s["title"])[:24]; fixed.append("冒頭に画面表示を追加")
+    ai = [i for i, x in enumerate(sc) if (x.get("visual") or {}).get("type") == "ai"]
+    for i in ai[3:]: sc[i]["visual"]["type"] = "stock"; fixed.append("AI映像を3つまでに")
+    return fixed
+
+SOFT = ("文字数が目標外", "scenes数が不正")
+
+def soft_ok(errs: list[str], s: dict, target_sec: int, code: str = "ja") -> bool:
+    """最後の手段: 直しきれなかったのが「長さ」だけで、大きく外れていなければ採用する(保留にして止めない)。"""
+    if not errs or any(not e.startswith(SOFT) for e in errs): return False
+    sc = s.get("scenes") or []; thread = s.get("format") == "thread"
+    posts = [x for x in sc if (x.get("on_screen") or {}).get("post")] if thread else sc
+    if not ((5 <= len(posts) <= 50) if thread else (3 <= len(sc) <= 22)): return False
+    from . import lang as L
+    n = len("".join(x.get("narration", "") for x in sc if not thread or (x.get("on_screen") or {}).get("post")))
+    want = target_sec * ((THREAD_CHARS_PER_SEC if thread else CHARS_PER_SEC) if code == "ja" else L.cps(code))
+    return 0.55 * want <= n <= 1.6 * want
+
 def validate(s: dict, target_sec: int, code: str = "ja") -> list[str]:
     errs = []; sc = s.get("scenes") or []
     thread = s.get("format") == "thread"
@@ -269,7 +349,7 @@ def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material:
         hint = prompt_hint(db, genre["id"]) if genre.get("id") else ""
     except Exception: hint = ""
     if hint: material = (material or "") + "\n" + hint.replace("企画", "台本")
-    revise = base_fix; best = None; polished = not polish; errs_seen: list = []          # polish=False: テンポの書き直しをしない(長編の章ごとの生成を速く)
+    revise = base_fix; best = None; polished = not polish; errs_seen: list = []; last_soft = None          # polish=False: テンポの書き直しをしない(長編の章ごとの生成を速く)
     for _ in range(tries):
         thread = ((genre.get("style") or {}).get("format") == "thread")
         prompt = build_thread_prompt(topic, genre, target_sec, material, sources, revise, cast or ([{"role": "A", "name": character["name"], "personality": character.get("personality")}] if character else None), relation) if thread else build_prompt(topic, genre, structure, target_sec, material, sources, revise, character, cast, relation)
@@ -277,12 +357,14 @@ def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material:
         if isinstance(s, dict) and not s.get("scenes"):                     # 別のキーに入れてくることがある({"script":{"scenes":[...]}} など)
             inner = next((v for v in s.values() if isinstance(v, dict) and v.get("scenes")), None)
             if inner: s = {**s, **inner}
-        if not isinstance(s, dict): s = {"scenes": []}
+        s = coerce_script(s)                                                    # 型崩れ(文字列の所に辞書・配列)をそろえる
         roles = [m["role"] for m in cast] if cast else (["A"] if character else None)
         errs = thread_to_scenes(s, roles) if thread else (normalize_dialogue(s, [m["role"] for m in cast]) if cast else [])
+        s["_autofix"] = autofix(s, topic)                                       # 機械的に直せる所はその場で直す
         errs += validate(s, target_sec, L.of(genre))
+        if errs and soft_ok(errs, s, target_sec, L.of(genre)) and (last_soft is None or len(errs) < len(last_soft[1])): last_soft = (s, errs)
         if not errs:
-            s["structure"] = structure; s["narration"] = "".join(x["narration"] for x in s["scenes"]); s["_provider"] = meta["provider"]
+            s["structure"] = structure; s["narration"] = "".join(x.get("narration", "") for x in s["scenes"]); s["_provider"] = meta["provider"]
             tem = tempo_issues(s, speech_of(genre), L.of(genre)); s["tempo_issues"] = tem
             if best is None or len(tem) < len(best["tempo_issues"]): best = s
             if not tem or polished: return best                     # テンポの問題が無い/1回直した後は、良い方を採用(テンポだけで保留はしない)
@@ -291,6 +373,9 @@ def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material:
         errs_seen.append({"errors": errs, "provider": meta.get("provider"), "scenes": len(s.get("scenes") or []), "keys": sorted(s)[:12]})
         revise = (base_fix + " / " if base_fix else "") + "前回の問題を直してください: " + " / ".join(errs) + f"。出力JSONの形式を厳守し、scenesは{'8〜40レス' if thread else '6〜12個'}・合計およそ{int(target_sec * (THREAD_CHARS_PER_SEC if thread else CHARS_PER_SEC))}文字にする。"
     if best: return best
+    if last_soft:                                                               # 長さだけ少し外れた台本は採用(止めない)。尺は音声の速さ・最後の調整で吸収
+        s, e2 = last_soft; s["structure"] = structure; s["narration"] = "".join(x.get("narration", "") for x in s["scenes"]); s["_provider"] = s.get("_provider") or "?"
+        s["tempo_issues"] = tempo_issues(s, speech_of(genre), L.of(genre)); s["quality_notes"] = e2; return s
     raise HoldForReview("台本の品質条件を満たせませんでした", {"errors": errs, "tries": errs_seen})
 
 def check_similarity(db: Repo, genre_id: str, script: dict, topic: dict, project_id: str, limit: float) -> dict:

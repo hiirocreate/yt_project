@@ -2,6 +2,7 @@
 from __future__ import annotations
 import re, unicodedata
 from .errors import HoldForReview
+from . import scriptgen
 from .sources import RANKS, best_rank
 
 _NUM = re.compile(r"\d+(?:[.,]\d+)?|[〇一二三四五六七八九十百千万億兆]{2,}")
@@ -31,9 +32,13 @@ def check(llm, script: dict, material: str, sources: list[dict], topic: dict, ge
     if need and not sources: raise HoldForReview("情報源が確認できないため台本を保留しました", {"topic": topic.get("title")})
     unv = unverified_numbers(script, material, topic)
     verdict, _ = llm.json(f"""次の台本の事実主張を【資料】だけを根拠に検証してください。資料に無い主張は UNSUPPORTED、資料と食い違えば CONTRADICTED。
-【資料】\n{material or '（なし）'}\n【台本】\n{script.get('narration') or ''.join(x['narration'] for x in script['scenes'])}
+【資料】\n{material or '（なし）'}\n【台本】\n{script.get('narration') or ''.join(x.get('narration', '') for x in script['scenes'])}
 JSON: {{"claims":[{{"claim":"","verdict":"SUPPORTED|UNSUPPORTED|CONTRADICTED|OPINION","note":""}}],"fabricated_quote":false}}""", temperature=0.0)
-    claims = verdict.get("claims", []); bad = [c for c in claims if c.get("verdict") == "CONTRADICTED"]
+    if isinstance(verdict, list): verdict = {"claims": verdict}                  # 配列だけ返してくることがある
+    if not isinstance(verdict, dict): verdict = {}
+    claims = [c if isinstance(c, dict) else {"claim": str(c), "verdict": "UNSUPPORTED"} for c in (verdict.get("claims") or []) if c]
+    for c in claims: c["claim"] = scriptgen._txt(c.get("claim")); c["verdict"] = str(c.get("verdict") or "").upper().strip()
+    bad = [c for c in claims if c.get("verdict") == "CONTRADICTED"]
     unsup = [c for c in claims if c.get("verdict") == "UNSUPPORTED"]
     report = {"claims": claims, "unverified_numbers": unv, "best_source_rank": best_rank(sources), "unsupported": len(unsup), "contradicted": len(bad)}
     if bad or verdict.get("fabricated_quote") or (strict and unv):
@@ -47,8 +52,15 @@ def hedge(llm, script: dict, claims: list[str]) -> dict:
     """UNSUPPORTED の主張を断定しない表現へ書き換える（数値・固有名詞は増やさない）。"""
     if not claims: return script
     r, _ = llm.json(f"次の主張が含まれるシーンのナレーションだけ、「〜と言われています」「〜という説があります」等に直し、新しい事実を足さずに返してください。\n主張: {claims}\n台本scenes: {script['scenes']}\n出力JSON: {{\"scenes\": [...同じ構造...]}}", temperature=0.2)
-    if len(r.get("scenes", [])) == len(script["scenes"]):
-        script["scenes"] = r["scenes"]; script["narration"] = "".join(x["narration"] for x in script["scenes"])
+    return _merge(script, r)
+
+def _merge(script: dict, r) -> dict:
+    """直した台本を受け取る。形が崩れていたり場面の数が変わっていたら採用しない(元の台本のまま進める)。"""
+    r = scriptgen.coerce_script(r if isinstance(r, dict) else {"scenes": r if isinstance(r, list) else []})
+    if len(r.get("scenes") or []) == len(script["scenes"]) and all(x.get("narration") for x in r["scenes"]):
+        new = []
+        for old, x in zip(script["scenes"], r["scenes"]): new.append({**old, **{k: v for k, v in x.items() if k in ("narration", "lines")}})   # 文だけ差し替え(画面表示などは元のまま)
+        script["scenes"] = new; script["narration"] = "".join(x.get("narration", "") for x in new)
     return script
 
 def repair(llm, script: dict, issues: dict) -> dict:
@@ -60,6 +72,4 @@ def repair(llm, script: dict, issues: dict) -> dict:
 それ以外の文・構成・長さ・on_screen 等の項目はそのまま。
 台本scenes: {script['scenes']}
 出力JSON: {{"scenes": [...同じ構造...]}}""", temperature=0.2)
-    if len(r.get("scenes", [])) == len(script["scenes"]):
-        script["scenes"] = r["scenes"]; script["narration"] = "".join(x["narration"] for x in script["scenes"])
-    return script
+    return _merge(script, r)
