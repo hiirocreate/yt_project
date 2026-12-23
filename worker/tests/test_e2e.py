@@ -377,8 +377,10 @@ def test_cross_promo_between_youtube_and_tiktok(ctx):
 
 
 def test_publish_waits_while_video_is_being_remade(ctx):
-    """投稿待ちの動画を作り直している間は、古い動画を投稿しない。完成したら新しい動画で予約し直す。"""
-    db = ctx.db; ctx.drive.init_tree([]); stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9))))
+    """投稿待ちの動画を作り直している間は、古い動画を投稿しない。完成したら新しい動画で予約し直す(予約投稿モードで確認)。"""
+    db = ctx.db; ctx.drive.init_tree([])
+    for g in db.where("genres"): db.update("genres", g["id"], {"style": {**(g.get("style") or {}), "publish_mode": "schedule"}})
+    stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9))))
     for _ in range(12):
         db.q("update video_jobs set run_after=now() where status in ('PENDING','RETRYING')")
         if runner.run(ctx, ALL, max_jobs=30) == {"ok": 0, "failed": 0, "hold": 0}: break
@@ -423,7 +425,9 @@ def test_ai_quota_exhausted_job_waits_without_using_attempts(ctx):
 
 def test_tiktok_direct_post_from_admin_with_caption(ctx):
     """管理画面の「TikTokに直接投稿」: 説明文・公開範囲・同意つきで直接投稿し、投稿完了まで状態を追う。"""
-    db = ctx.db; ctx.drive.init_tree([]); FakeTT.directs = []; stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9))))
+    db = ctx.db; ctx.drive.init_tree([]); FakeTT.directs = []
+    for g in db.where("genres"): db.update("genres", g["id"], {"style": {**(g.get("style") or {}), "publish_mode": "schedule"}})     # 管理画面からの手動投稿を確認(自動のすぐ投稿はしない)
+    stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9))))
     for _ in range(12):
         db.q("update video_jobs set run_after=now() where status in ('PENDING','RETRYING')")
         if runner.run(ctx, ALL, max_jobs=30) == {"ok": 0, "failed": 0, "hold": 0}: break
