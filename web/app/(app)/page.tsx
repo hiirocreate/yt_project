@@ -13,7 +13,7 @@ export default async function Dashboard() {
     sb.from("genres").select("*").is("archived_at", null).order("created_at"),
     sb.from("video_projects").select("id,genre_id,status,title,created_at").eq("month", month),
     sb.from("publishing_jobs").select("id,platform,status,project_id,scheduled_at,video_projects(title)").not("status", "eq", "published").order("scheduled_at"),
-    sb.from("ai_budget").select("*").eq("month", month), sb.from("system_settings").select("key,value").in("key", ["ai_budget", "last_report"]),
+    sb.from("ai_budget").select("*").eq("month", month), sb.from("system_settings").select("key,value").in("key", ["ai_budget", "last_report", "automation"]),
     sb.from("video_jobs").select("id,kind,error,updated_at,project_id").eq("status", "FAILED").order("updated_at", { ascending: false }).limit(5),
     sb.from("video_projects").select("id,title,hold_reason,stage").eq("status", "hold"), sb.from("channels").select("id,platform,display_name,status").is("archived_at", null).in("status", ["expired", "disconnected"]),
   ]);
@@ -21,7 +21,15 @@ export default async function Dashboard() {
   const spent = (budget ?? []).reduce((a, b) => a + Number(b.spent_usd) + Number(b.reserved_usd), 0) + Number(cfg.billing_adjustment_usd ?? 0);
   const done = (gid: string) => (projects ?? []).filter((p) => p.genre_id === gid && ["ready", "published"].includes(p.status)).length;
   const total = (projects ?? []).filter((p) => ["ready", "published"].includes(p.status)).length; const attention = (holds?.length ?? 0) + (chans?.length ?? 0) + (pubs ?? []).filter((p) => p.status === "needs_human" || p.status === "tiktok_confirm_wait").length;
+  const autoCfg = (settings?.find((s) => s.key === "automation")?.value ?? {}) as { youtube_visibility?: string };
+  const { data: ytChans } = await sb.from("channels").select("id,display_name,api_audited").eq("platform", "youtube").is("archived_at", null);
+  const ytPrivate = (ytChans ?? []).length > 0 && ((autoCfg.youtube_visibility ?? "private") !== "public" || (ytChans ?? []).some((c) => !c.api_audited));
   return <div>
+    {ytPrivate && <div role="alert" className="card p-4 mb-5 border-red-600/70 bg-red-950/30"><div className="font-bold mb-1 flex items-center gap-1.5"><Icon name="warn" className="w-4 h-4 text-red-300" />YouTubeに「非公開」で投稿されています（誰にも表示されないため再生されません）</div>
+      <ul className="text-sm list-disc pl-5 space-y-0.5 text-slate-300">
+        {(autoCfg.youtube_visibility ?? "private") !== "public" && <li>設定 →「YouTubeの公開設定」が「{autoCfg.youtube_visibility === "unlisted" ? "限定公開" : "非公開"}」です。「公開」にしてください。</li>}
+        {(ytChans ?? []).filter((c) => !c.api_audited).map((c) => <li key={c.id}>{c.display_name}: 「API審査」が未チェックのため非公開に固定しています。Google の YouTube API 審査（監査）を通過したら、設定のチャンネル欄で「API審査」にチェックしてください。</li>)}
+      </ul><Link href="/settings" className="btn mt-2 inline-flex">設定を開く</Link></div>}
     <div className="flex items-center justify-between mb-4 gap-3"><h1 className="text-xl font-bold">ダッシュボード</h1><Link href="/create" className="btn btn-acc hidden sm:inline-flex items-center">＋ 動画を作る</Link></div>
     {attention > 0 && <div role="alert" className="card p-4 mb-5 border-amber-600/60"><div className="font-bold mb-2 flex items-center gap-1.5"><Icon name="warn" className="w-4 h-4 text-amber-300" />確認が必要なものが {attention} 件あります</div><HoldList holds={(holds ?? []) as any} /><ul className="space-y-2 text-sm mt-2">
       {chans?.map((c) => <li key={c.id}>{c.display_name}（{c.platform}）の接続が切れています → <Link className="underline" href="/settings">再接続</Link></li>)}

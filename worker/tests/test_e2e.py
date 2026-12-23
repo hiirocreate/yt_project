@@ -219,8 +219,10 @@ def test_auth_expired_marks_channel_and_needs_human(ctx):
 
 
 def test_publish_is_separate_trigger_and_per_platform(ctx):
-    """制作だけでは投稿されず、スケジューラが予約日時に投稿。YouTube投稿済みでもTikTokは別に投稿できる。"""
-    db = ctx.db; ctx.drive.init_tree([]); stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9))))
+    """予約投稿モード: 制作だけでは投稿されず、スケジューラが予約日時に投稿。YouTube投稿済みでもTikTokは別に投稿できる。"""
+    db = ctx.db; ctx.drive.init_tree([])
+    for g in db.where("genres"): db.update("genres", g["id"], {"style": {**(g.get("style") or {}), "publish_mode": "schedule"}})
+    stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9))))
     for _ in range(12):
         db.q("update video_jobs set run_after=now() where status in ('PENDING','RETRYING')")
         if runner.run(ctx, ALL, max_jobs=30) == {"ok": 0, "failed": 0, "hold": 0}: break
@@ -458,3 +460,44 @@ def test_tts_preview_job_makes_sample_and_character_style(ctx):
     assert ctx.db.setting("tts_samples")["Leda:en:x"]["file_id"] == res["file_id"] and FakeTTS.calls[-1][1] == "Leda" and "creepy" in FakeTTS.calls[-1][0]
     v = L.voice_for({"language": "en"}, {"tts_voice": "Leda", "tts_style": "shy girl"}, "surprise")
     assert v["style"].startswith("shy girl") and "surprised" in v["style"] and "tts_preview" in runner.HANDLERS
+
+
+def test_publish_now_mode_posts_as_soon_as_ready_within_daily_cap(ctx):
+    """すぐ投稿(既定): 完成したらその場で投稿キューへ。1日の上限を超えた分は翌日以降の投稿時刻に回す。"""
+    db = ctx.db; ctx.drive.init_tree([]); FakeYT.uploads.clear(); stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9))))
+    for _ in range(14):
+        db.q("update video_jobs set run_after=now() where status in ('PENDING','RETRYING')")
+        if runner.run(ctx, ALL, max_jobs=30) == {"ok": 0, "failed": 0, "hold": 0}: break
+    yt = db.one("select * from publishing_jobs where platform='youtube'"); assert yt["status"] == "published" and len(FakeYT.uploads) == 1
+    pid = db.insert("video_projects", {"genre_id": db.where("genres")[0]["id"], "month": "2026-12", "title": "x", "status": "ready", "idempotency_key": "cap-test"})["id"]
+    ch = db.one("select * from channels where platform='youtube'"); cap = int(db.setting("automation")["publish_per_day"])
+    for i in range(cap): db.insert("publishing_jobs", {"project_id": pid, "channel_id": ch["id"], "platform": "youtube", "status": "queued", "scheduled_at": ctx.now(), "idempotency_key": f"cap{i}"})
+    j = publishing.ensure_publishing_job(db, str(pid), ch); publishing.assign_slots(ctx); j = db.get("publishing_jobs", j["id"])
+    assert j["scheduled_at"] and j["scheduled_at"].astimezone(dt.timezone(dt.timedelta(hours=9))).date() > ctx.now().astimezone(dt.timezone(dt.timedelta(hours=9))).date()
+
+def test_trends_feed_planning(ctx):
+    """類似ジャンルで伸びている動画を調べ(1日あたり再生数順・自分のチャンネルは除く・1日キャッシュ)、企画に使う。伸びている需要に乗った案を優先。"""
+    from factory import trends, planner
+    import datetime as _dt
+    now = ctx.now()
+    class YT:
+        searched = []
+        def __init__(self, r): pass
+        def search_videos(self, q, after, d, region, lang, n): YT.searched.append((q, d, region)); return ["v1", "v2", "v3", "own"]
+        def videos(self, ids):
+            iso = lambda h: (now - _dt.timedelta(hours=h)).astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            mk = lambda i, views, h, sec, ch="c": {"id": i, "snippet": {"title": f"動画{i}", "channelTitle": ch, "channelId": ch, "publishedAt": iso(h)}, "statistics": {"viewCount": str(views)}, "contentDetails": {"duration": f"PT{sec}S"}}
+            return [mk("v1", 100000, 240, 50), mk("v2", 50000, 24, 40), mk("v3", 9000000, 24, 600), mk("own", 9999999, 24, 30, "OWN")]
+    db = ctx.db; g = db.where("genres")[0]; db.update("genres", g["id"], {"style": {**(g.get("style") or {}), "trend_queries": ["都市伝説", "怖い話"]}}); g = db.get("genres", g["id"])
+    ch = db.one("select * from channels where platform='youtube'"); db.update("channels", ch["id"], {"external_id": "OWN"})
+    ctx.youtube_factory = YT
+    items = trends.fetch(ctx, g, "short")
+    assert [x["title"] for x in items] == ["動画v2", "動画v1"] and 49000 <= items[0]["per_day"] <= 50000 and {q for q, _, _ in YT.searched} == {"都市伝説", "怖い話"}
+    n = len(YT.searched); trends.fetch(ctx, g, "short"); assert len(YT.searched) == n            # 1日キャッシュ
+    class L:
+        def json(self, prompt, **kw):
+            assert "伸びている動画" in prompt and "動画v2" in prompt and "丸写し" in prompt
+            return {"topics": [{"title": "普通の案", "angle": "a", "keywords": ["x"], "interest": 7, "search_demand": 7, "originality": 7, "feasibility": 7},
+                               {"title": "需要に乗った案", "angle": "b", "keywords": ["y"], "trend_ref": 1, "why_trending": "結末が怖い", "interest": 7, "search_demand": 7, "originality": 7, "feasibility": 7}]}, {}
+    t = planner.plan_topic(db, L(), g, trends=items)
+    assert t["title"] == "需要に乗った案" and t["trend"]["title"] == "動画v2" and t["trend"]["why"] == "結末が怖い" and "trend_ref" not in t

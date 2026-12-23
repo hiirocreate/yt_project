@@ -56,6 +56,20 @@ class YouTube:
         r = self.http.request(method, f"{self.API}/{path}", headers=h, service="youtube-growth", retries=2, **kw)
         return r.json() if r.content else {}
 
+    def search_videos(self, q: str, published_after: str, duration: str = "short", region: str = "JP", lang: str = "ja", n: int = 25) -> list[str]:
+        """キーワードで直近の動画を再生数順に探す(1回100ユニット)。動画IDを返す。"""
+        r = self._api("GET", "search", params={"part": "id", "q": q, "type": "video", "order": "viewCount", "publishedAfter": published_after, "videoDuration": duration,
+                                               "regionCode": region, "relevanceLanguage": lang, "maxResults": n})
+        return [it["id"]["videoId"] for it in r.get("items", []) if (it.get("id") or {}).get("videoId")]
+
+    def videos(self, ids: list[str]) -> list[dict]:
+        """動画の題名・チャンネル・再生数・公開日時・長さ・タグ(1回1ユニット/50件)。"""
+        out = []
+        for i in range(0, len(ids), 50):
+            r = self._api("GET", "videos", params={"part": "snippet,statistics,contentDetails", "id": ",".join(ids[i:i + 50]), "maxResults": 50})
+            out += r.get("items", [])
+        return out
+
     def comment_threads(self, video_id: str, max_pages: int = 3) -> list[dict]:
         """動画のコメント(スレッド)一覧。1回1unit。返信も含めて返す(自分が返信済みか判定するため)。"""
         out, tok = [], None

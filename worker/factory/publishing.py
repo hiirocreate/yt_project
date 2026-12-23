@@ -54,6 +54,13 @@ def h_drive_upload(ctx: Ctx, job: dict) -> dict:
         made.append(str(ensure_publishing_job(db, pid, ch)["id"]))
     assign_slots(ctx)
     set_project(db, pid, status="ready", stage=None)
+    if made:                                                                    # すぐ投稿の枠ならこの場で投稿キューへ(1時間ごとの定期実行を待たない)
+        try:
+            due = publish_due(ctx)
+            if due.get("queued"):
+                from .runner import dispatch_pending
+                dispatch_pending(ctx)
+        except Exception: pass
     return {"publishing_jobs": made, "targets": sorted(targets), "note": "" if chans else "接続済みの投稿先アカウントがありません（管理画面から接続してください）"}
 
 # ---------------------------------------------------------------- 投稿予約（スケジューラ）
@@ -81,7 +88,7 @@ def assign_slots(ctx: Ctx) -> int:
     from .stages import _has_col
     db = ctx.db; auto = db.setting("automation"); per_day = int(auto["publish_per_day"]); n = 0
     lf = _has_col(db, "video_projects", "format")
-    rows = db.q(f"""select j.id, j.platform, g.post_times, {"p.format, g.long_settings" if lf else "'short' as format, '{{}}'::jsonb as long_settings"} from publishing_jobs j
+    rows = db.q(f"""select j.id, j.platform, g.post_times, g.style, {"p.format, g.long_settings" if lf else "'short' as format, '{{}}'::jsonb as long_settings"} from publishing_jobs j
                    join video_projects p on p.id=j.project_id join genres g on g.id=p.genre_id where j.status='queued' and j.scheduled_at is null order by j.created_at""")
     taken: dict[tuple, set] = {}
     for r in rows:
@@ -91,7 +98,12 @@ def assign_slots(ctx: Ctx) -> int:
             if lf: q += " and (p.format <> 'short') = %s"
             taken[key] = {x["scheduled_at"] for x in db.q(q, [r["platform"], wide] if lf else [r["platform"]])}
         times = ((r.get("long_settings") or {}).get("post_times") or ["20:00"]) if wide else (r["post_times"] or ["18:00"])
-        slots = md.schedule_times(times, 1 if wide else per_day, taken[key], ctx.now().astimezone(JST))
+        cap = 1 if wide else per_day
+        if ((r.get("style") or {}).get("publish_mode") or "now") == "now":       # すぐ投稿(既定): 今日の上限内なら今すぐ。上限に達していたら翌日以降の投稿時刻へ
+            today = ctx.now().astimezone(JST).date()
+            if sum(1 for t in taken[key] if t.astimezone(JST).date() == today) < cap:
+                db.update("publishing_jobs", r["id"], {"scheduled_at": ctx.now()}); taken[key].add(ctx.now()); n += 1; continue
+        slots = md.schedule_times(times, cap, taken[key], ctx.now().astimezone(JST))
         if not slots: continue
         db.update("publishing_jobs", r["id"], {"scheduled_at": slots[0]}); taken[key].add(slots[0]); n += 1
     return n

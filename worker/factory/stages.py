@@ -120,7 +120,11 @@ def h_plan(ctx: Ctx, job: dict) -> dict:
     st0 = g.get("style") or {}; rng = random.Random(f"news:{job['id']}"); ratio = float(st0.get("news_ratio") or 0)
     news_mode = "theme" if fmt == "short" and ratio > 0 and rng.random() < ratio else "weave" if st0.get("news_weave") else None     # 時事ネタ: テーマにする回 / いつもの題材に一言絡める
     news = planner.recent_news(getattr(ctx, "grounded", None), g, ctx.now()) if news_mode else []
-    try: topic = planner.plan_topic(db, ctx.llm, g, news=news, news_mode=news_mode)
+    try:                                                    # 類似ジャンルでYouTubeで伸びている動画(1日キャッシュ)。取れなければいつも通り
+        from . import trends as TR
+        trend_items = TR.fetch(ctx, g, "long" if fmt == "long" else "short") if (g.get("style") or {}).get("use_trends", True) else []
+    except Exception: trend_items = []
+    try: topic = planner.plan_topic(db, ctx.llm, g, news=news, news_mode=news_mode, trends=trend_items)
     except ValueError: raise HoldForReview("重複しない企画を生成できませんでした。ジャンル設定(テーマ)を見直してください", {"genre": g["name"]})
     target = (random.Random(str(job["id"])).randint(int(ls["min_sec"]), int(max(ls["max_sec"], ls["min_sec"]))) if fmt == "long"         # 通常動画: 8分以上
               else random.Random(str(job["id"])).randint(db.setting("video")["min_sec"], db.setting("video")["max_sec"]))

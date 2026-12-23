@@ -12,6 +12,7 @@ export default async function Growth() {
     sb.from("yt_comments").select("id,video_id,author,text,status,reply_text,skip_reason,handled_at").neq("status", "new").order("handled_at", { ascending: false }).limit(40),
     sb.from("system_settings").select("value").eq("key", "growth_insights").maybeSingle(),
     sb.from("genres").select("id,name"), sb.from("channels").select("display_name,growth_note").eq("platform", "youtube").not("growth_note", "is", null)]);
+  const { data: trendRows } = await sb.from("system_settings").select("key,value").like("key", "trends:%");
   const latest = new Map<string, any>(); for (const s of stats ?? []) if (!latest.has(s.video_id)) latest.set(s.video_id, s);
   const vids = [...latest.values()].sort((a, b) => b.views - a.views);
   const gname = Object.fromEntries((genres ?? []).map((g) => [g.id, g.name])); const insight = (ins?.value ?? {}) as Record<string, any>;
@@ -21,6 +22,11 @@ export default async function Growth() {
     <Section title="動画ごとの成績"><div className="card divide-y divide-white/5 text-sm">{vids.length === 0 && <p className="p-3 text-slate-400">まだデータがありません（投稿後、翌日以降に表示されます）。</p>}
       {vids.slice(0, 50).map((v) => <a key={v.video_id} href={`https://www.youtube.com/shorts/${v.video_id}`} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-2 p-2.5 hover:bg-white/5">
         <span className="truncate">{v.video_projects?.title ?? v.video_id}</span><span className="shrink-0 text-xs text-slate-300 tabular-nums inline-flex items-center gap-1"><Icon name="film" className="w-3.5 h-3.5" />{v.views.toLocaleString()}<Icon name="like" className="w-3.5 h-3.5 ml-1" />{v.likes}<Icon name="comment" className="w-3.5 h-3.5 ml-1" />{v.comments}{v.avg_view_pct != null ? ` 視聴率${Math.round(v.avg_view_pct)}%` : ""}{v.subs_gained ? ` 登録+${v.subs_gained}` : ""}</span></a>)}</div></Section>
+    <Section title="類似ジャンルで今伸びている動画（企画に自動で反映・1日1回更新）"><div className="space-y-2">{(trendRows ?? []).length === 0 && <p className="card p-3 text-sm text-slate-400">次の企画のときに自動で調べます（YouTubeの連携が必要）。</p>}
+      {(trendRows ?? []).map((r) => { const v = (r.value ?? {}) as { at?: string; items?: any[]; error?: string; queries?: string[] }; const [, gid, fmt] = r.key.split(":");
+        return <div key={r.key} className="card p-3 text-sm space-y-1 min-w-0"><b>{gname[gid] ?? "ジャンル"}</b>（{fmt === "long" ? "横長" : "ショート"}・{v.at ? fmtDate(v.at) : "未取得"}{v.queries?.length ? `・検索: ${v.queries.join(" / ")}` : ""}）
+          {v.error && <p className="text-xs text-amber-300">取得できませんでした: {v.error}</p>}
+          <ol className="list-decimal pl-5 space-y-0.5">{(v.items ?? []).slice(0, 8).map((x, i) => <li key={i} className="min-w-0"><a className="underline break-all" href={x.url} target="_blank" rel="noreferrer">{x.title}</a> <span className="text-xs text-slate-400 tabular-nums">{Number(x.per_day).toLocaleString()}回/日・{x.channel}</span></li>)}</ol></div>; })}</div></Section>
     <Section title="伸びた傾向（企画・台本に自動で反映）"><div className="space-y-2">{Object.keys(insight).length === 0 && <p className="card p-3 text-sm text-slate-400">動画が3本以上たまると表示されます。</p>}
       {Object.entries(insight).map(([gid, g]) => <div key={gid} className="card p-3 text-sm space-y-1"><b>{gname[gid] ?? "ジャンル"}</b>（{g.videos}本{g.avg_view_pct != null ? `・平均視聴率${g.avg_view_pct}%` : ""}）
         <p className="text-emerald-300">伸びた: {(g.top_titles ?? []).slice(0, 3).join(" ／ ")}</p>{g.low_titles?.length > 0 && <p className="text-slate-400">伸びなかった: {g.low_titles.slice(0, 3).join(" ／ ")}</p>}

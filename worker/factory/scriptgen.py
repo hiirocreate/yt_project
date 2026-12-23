@@ -39,13 +39,20 @@ def choose_structure(db: Repo, genre_id: str, rnd: random.Random | None = None) 
     except Exception: pass
     return rnd.choice(pool)
 
+def trend_note(topic: dict) -> str:
+    """伸びている類似動画の需要に乗った企画の時: 何が刺さっているかを台本にも伝える(丸写しは禁止)。"""
+    tr = (topic or {}).get("trend")
+    if not tr: return ""
+    return (f"\n【伸びている需要】類似ジャンルで今伸びている動画「{tr.get('title')}」({tr.get('per_day', 0):,}回/日)と同じ需要に応える回。"
+            f"刺さっている理由: {tr.get('why') or '—'}。その理由(つかみの強さ・感情の動き・オチの型)を自分の内容で再現する。言い回し・構成・固有名の流用は禁止。")
+
 def news_note(topic: dict) -> str:
     """時事ネタの指示(企画でニュースが選ばれた時だけ)。"""
     nw = (topic or {}).get("news")
-    if not nw: return ""
+    if not nw: return trend_note(topic)
     base = f"ニュース「{nw.get('headline')}」({nw.get('date')}・要点: {nw.get('summary')})"
-    if nw.get("mode") == "theme": return f"\n【時事ネタ】この動画は{base}を題材にする。いつの話か分かるように「先日」「{nw.get('date')}に」などと示し、報道されている範囲を超えて断定しない。個人を揶揄しない。"
-    return f"\n【時事ネタ(一言だけ)】最近の{base}に、冒頭か締めで自然に一言だけ触れる(本題の邪魔をしない・こじつけない・報道の範囲を超えて断定しない)。"
+    if nw.get("mode") == "theme": return trend_note(topic) + f"\n【時事ネタ】この動画は{base}を題材にする。いつの話か分かるように「先日」「{nw.get('date')}に」などと示し、報道されている範囲を超えて断定しない。個人を揶揄しない。"
+    return trend_note(topic) + f"\n【時事ネタ(一言だけ)】最近の{base}に、冒頭か締めで自然に一言だけ触れる(本題の邪魔をしない・こじつけない・報道の範囲を超えて断定しない)。"
 
 def build_prompt(topic: dict, genre: dict, structure: str, target_sec: int, material: str, sources: list[dict], revise: str = "", character: dict | None = None, cast: list[dict] | None = None, relation: dict | None = None) -> str:
     from . import lang as L
