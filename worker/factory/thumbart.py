@@ -74,8 +74,8 @@ def prompt(p: dict, mood: str, thumb: dict, n_chars: int, land: bool, names: lis
                          expr=EXPR_EN.get(t.get("expr"), "expressive"), pose=t.get("pose") or "a dynamic pose that fits the topic (pointing, leaning in, or reacting)",
                          second=second, scene=t.get("scene") or f"a detailed, dramatic scene that shows the topic \"{topic}\" at a glance",
                          topic=topic, look=MOOD_LOOK.get(mood, MOOD_LOOK["info"]), compose=COMPOSE.get(mood, COMPOSE["_"]),
-                         side=("left half" if flip else "right half") if land else ("upper half" if flip else "lower half"),
-                         free=("right half" if flip else "left half") if land else ("lower 45%" if flip else "upper 45%")) + (("\n" + SHOTS[shot]) if SHOTS.get(shot) else "")
+                         side=("left half" if flip else "right half") if land else ("upper 60%" if flip else "lower 63%"),
+                         free=("right half" if flip else "left half") if land else ("lower 35%" if flip else "upper 34%")) + (("\n" + SHOTS[shot]) if SHOTS.get(shot) else "")
 
 def _ok_image(im: Image.Image) -> bool:
     st = ImageStat.Stat(im.convert("L").resize((64, 64))); return st.stddev[0] >= 18 and 15 <= st.mean[0] <= 245
@@ -121,7 +121,7 @@ def make(ctx, genre: dict, p: dict, mood: str, thumb: dict | None, refs: list[Im
                     r = http.json("POST", vision.API.format(model=model), params={"key": key}, service="gemini-image", timeout=180,
                                   json={"contents": [{"parts": [*_parts(refs), {"text": text + ("" if not attempt else "\nIMPORTANT: match the reference character exactly, keep the whole face inside the frame, and draw no text at all.")}]}],
                                         "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": "16:9" if land else "9:16"}}})
-                except Exception: continue
+                except Exception as e: meta.setdefault("errors", []).append(f"{model}: {str(e)[:160]}"); continue        # 作れなかった理由を記録
                 for part in r.get("candidates", [{}])[0].get("content", {}).get("parts", []):
                     d = part.get("inlineData") or part.get("inline_data")
                     if d and d.get("data"):
@@ -240,7 +240,7 @@ def make_full(ctx, genre: dict, p: dict, mood: str, thumb: dict | None, refs: li
                     r = http.json("POST", vision.API.format(model=model), params={"key": key}, service="gemini-image", timeout=240,
                                   json={"contents": [{"parts": [*_parts(refs), {"text": pr + ("" if not attempt else f"\nIMPORTANT: the text must read exactly \"{text}\"" + (f" and \"{sub}\"" if sub else "") + ", character by character.")}]}],
                                         "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": "16:9" if land else "9:16"}}})
-                except Exception: continue
+                except Exception as e: meta.setdefault("errors", []).append(f"{model}: {str(e)[:160]}"); continue        # 作れなかった理由を記録
                 for part in r.get("candidates", [{}])[0].get("content", {}).get("parts", []):
                     d = part.get("inlineData") or part.get("inline_data")
                     if d and d.get("data"):
@@ -259,4 +259,39 @@ def make_full(ctx, genre: dict, p: dict, mood: str, thumb: dict | None, refs: li
         from .thumbstyle import _cover
         dest.parent.mkdir(parents=True, exist_ok=True); _cover(im, size).save(dest, quality=93)
         meta.update({"ai_full": True, "tries": attempt + 1}); meta.pop("rejected", None); return dest, meta
+    return None, meta
+
+
+# ------------------------------------------------------------------ 予備: 無料の画像生成で背景絵だけ作る(Gemini の画像生成が使えない時)
+FREE_BG = ("{scene}. {look}. Cinematic wide establishing shot, rich detail, dramatic lighting, depth, atmospheric, high quality anime background art, "
+           "the {free} of the frame is simpler and darker for big title text. No people, no characters, no text, no letters, no watermark.")
+
+def free_background(ctx, p: dict, mood: str, thumb: dict | None, size: tuple[int, int], dest: Path, variant: str = "classic") -> tuple[Path | None, dict]:
+    """Pollinations(無料・キー不要。キーがあれば制限なし)で場面の背景絵を作る。キャラは登録画像を上に重ねるので描かせない。
+    無料は「45秒に1枚」の制限があるので、断られたら1回だけ待ってから再試行する。"""
+    import os, time, urllib.parse
+    from .http import Http
+    meta: dict = {"free_bg": False}
+    if (ctx.db.setting("ai_image") or {}).get("free_fallback") is False: return None, meta
+    t = thumb or {}; land = size[0] >= size[1]; topic = (p.get("topic") or {}).get("theme") or p.get("title") or ""
+    flip = variant == "flip"
+    prompt = FREE_BG.format(scene=t.get("scene") or f"a scene that shows the story of \"{topic}\" at a glance", look=MOOD_LOOK.get(mood, MOOD_LOOK["info"]),
+                            free=("right half" if flip else "left half") if land else ("bottom" if flip else "top third"))
+    w, h = (1280, 720) if land else (720, 1280)
+    url = "https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt[:900]) + f"?width={w}&height={h}&nologo=true&model=flux&seed={abs(hash(p.get('id'))) % 100000}"
+    key = os.environ.get("POLLINATIONS_API_KEY", ""); headers = {"Authorization": f"Bearer {key}"} if key else {}
+    http = Http()
+    for attempt in range(2):
+        try:
+            r = http.request("GET", url, headers=headers, service="pollinations", timeout=150, retries=1, ok=(200, 402, 429))
+            if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/"):
+                im = Image.open(io.BytesIO(r.content)).convert("RGB")
+                if not _ok_image(im): meta["rejected"] = "画像が単調"; return None, meta
+                from .thumbstyle import _cover
+                dest.parent.mkdir(parents=True, exist_ok=True); _cover(im, size).save(dest, quality=92); meta.update({"free_bg": True, "provider": "pollinations"}); return dest, meta
+            meta.setdefault("errors", []).append(f"pollinations {r.status_code}: {r.text[:160]}")
+            if r.status_code in (402, 429) and attempt == 0: time.sleep(48); continue      # 無料の間隔制限: 待って1回だけ再試行
+            return None, meta
+        except Exception as e:
+            meta.setdefault("errors", []).append(f"pollinations: {str(e)[:160]}"); return None, meta
     return None, meta

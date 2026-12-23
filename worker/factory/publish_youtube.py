@@ -23,7 +23,7 @@ class YouTube:
     def upload(self, path: Path, meta: dict, contains_ai: bool, visibility: str = "private", publish_at: str | None = None, on_progress=None) -> dict:
         status = {"privacyStatus": visibility, "selfDeclaredMadeForKids": False, "containsSyntheticMedia": bool(contains_ai)}
         if publish_at and visibility == "private": status["publishAt"] = publish_at          # 予約公開(private→指定時刻にpublic)
-        body = {"snippet": {"title": meta["title"][:100], "description": meta["description"][:5000], "tags": [t.lstrip("#") for t in meta.get("hashtags", [])][:15], "categoryId": "22", "defaultLanguage": meta.get("language") or "ja", "defaultAudioLanguage": meta.get("language") or "ja"}, "status": status}
+        body = {"snippet": {"title": meta["title"][:100], "description": meta["description"][:5000], "tags": (meta.get("tags") or [t.lstrip("#") for t in meta.get("hashtags", [])])[:30], "categoryId": "22", "defaultLanguage": meta.get("language") or "ja", "defaultAudioLanguage": meta.get("language") or "ja"}, "status": status}
         size = path.stat().st_size
         init = self.http.request("POST", UPLOAD, params={"uploadType": "resumable", "part": "snippet,status"}, json=body, service="youtube",
                                  headers={"Authorization": f"Bearer {self._token()}", "X-Upload-Content-Type": "video/mp4", "X-Upload-Content-Length": str(size)})

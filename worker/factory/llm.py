@@ -48,6 +48,16 @@ def extract_json(text: str):
     e = max(u.rfind("}"), u.rfind("]"))
     return dec.decode(_close_json(u[:e + 1]) if e > 0 else u)
 
+def thinking_config(model: str, think: str | None) -> dict | None:
+    """考える量(速さと質の釣り合い)。low: 確認・修正など(速い) / medium: 台本・企画(既定) / high: 使わない。
+    Gemini 3 系は thinkingLevel、2.5 系は thinkingBudget。分からないモデルには付けない(既定のまま)。"""
+    if not think: return None
+    m = re.search(r"gemini-(\d+(?:\.\d+)?)", model or "")
+    v = float(m.group(1)) if m else 0
+    if v >= 3: return {"thinkingLevel": think}
+    if 2.5 <= v < 3: return {"thinkingBudget": {"minimal": 0 if "lite" in model else 512, "low": 1024, "medium": 4096, "high": 12288}.get(think, 1024)}
+    return None
+
 _EXHAUSTED: set = set()          # (キーの末尾, モデル): 今日の枠を使い切ったもの(この実行中は使わない)
 
 class GeminiText:
@@ -75,8 +85,10 @@ class GeminiText:
         if not alt: return False
         self.model = alt[0]; self.name = f"gemini:{self.model}"; return True
 
-    def _complete(self, prompt: str, system: str = "", json_mode: bool = False, grounded: bool = False, temperature: float = 0.8) -> dict:
+    def _complete(self, prompt: str, system: str = "", json_mode: bool = False, grounded: bool = False, temperature: float = 0.8, think: str | None = None) -> dict:
         body: dict = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": {"temperature": temperature}}
+        tc = thinking_config(self.model, think)
+        if tc: body["generationConfig"]["thinkingConfig"] = tc
         if system: body["systemInstruction"] = {"parts": [{"text": system}]}
         if json_mode and not grounded: body["generationConfig"]["responseMimeType"] = "application/json"
         body["generationConfig"].setdefault("maxOutputTokens", 16384)              # 長い台本が途中で切れないように
@@ -121,7 +133,7 @@ class GroqText:
     def __init__(self, key: str, model: str, http: Http | None = None):
         self.key, self.http = key, http or Http(); self.models = list(dict.fromkeys([model, *GROQ_FALLBACK])); self.model = self.models[0]; self.name = f"groq:{self.model}"
 
-    def complete(self, prompt: str, system: str = "", json_mode: bool = False, grounded: bool = False, temperature: float = 0.8) -> dict:
+    def complete(self, prompt: str, system: str = "", json_mode: bool = False, grounded: bool = False, temperature: float = 0.8, think: str | None = None) -> dict:
         if grounded: raise PermanentError("groq has no grounding")
         msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
         shrinks = 0; json_off = False

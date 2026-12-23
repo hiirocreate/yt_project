@@ -144,7 +144,10 @@ def h_plan(ctx: Ctx, job: dict) -> dict:
 # ---------------------------------------------------------------- script
 def h_script(ctx: Ctx, job: dict) -> dict:
     db = ctx.db; p = db.get("video_projects", job["project_id"]); g = genre_for(db, p); topic = p["topic"]
-    got = sources.gather(topic, ctx.grounded, ctx.wiki, getattr(ctx, "web", None))
+    import time as _t
+    t0 = _t.time(); marks: list = []
+    def lap(name: str): marks.append(f"{name} {_t.time() - t0:.0f}s"); print(f"[script] {p['id']} {name}: {_t.time() - t0:.0f}s", flush=True)
+    got = sources.gather(topic, ctx.grounded, ctx.wiki, getattr(ctx, "web", None)); lap(f"資料集め({len(got.get('sources') or [])}件)")
     if (topic or {}).get("news"):                             # 時事ネタ: 確認したニュースを資料と出典に足す
         nw = topic["news"]; got["material"] = f"【ニュース({nw.get('date')})】{nw.get('headline')}: {nw.get('summary')}\n\n" + (got.get("material") or "")
         got["sources"] = [*got.get("sources", []), *[{"url": s["url"], "title": s.get("title", ""), "rank": sources.rank_of(s["url"])} for s in nw.get("sources") or [] if s.get("url") not in {x["url"] for x in got.get("sources", [])}]]
@@ -161,17 +164,19 @@ def h_script(ctx: Ctx, job: dict) -> dict:
     script = gen(ctx.llm, db, topic, g, target, got["material"], got["sources"], structure, character=chrow, feedback=feedback,
                                 cast=[{"role": m["role"], "name": m["name"], "personality": m["row"].get("personality")} for m in cast] if len(cast) >= 2 else None,
                                 relation={k: (g.get("style") or {}).get(k) for k in ("cast_relation", "cast_call_ab", "cast_call_ba")})
+    lap(f"台本{'(編集者チェック ' + str((script.get('review') or {}).get('score')) + '点)' if script.get('review') else ''}")
     fmode = factcheck.mode_of(g)
     report = factcheck.check(ctx.llm, script, got["material"], got["sources"], topic, g, final=fmode == "strict")
-    for i in range(2):                                    # 疑いがあれば、その箇所だけ自動で直して再検査(2回直してもダメな時だけ保留)
-        if not report.get("issues"): break
+    if report.get("issues"):                              # 疑いがあれば、その箇所だけ自動で直して再検査(直してもダメな時だけ保留)
         script = factcheck.repair(ctx.llm, script, report["issues"])
-        report = factcheck.check(ctx.llm, script, got["material"], got["sources"], topic, g, final=i == 1); report["auto_repaired"] = i + 1
+        report = factcheck.check(ctx.llm, script, got["material"], got["sources"], topic, g, final=True); report["auto_repaired"] = 1
     if report.get("needs_hedge"): script = factcheck.hedge(ctx.llm, script, report["needs_hedge"])        # 断定を避ける表現へ
+    lap("事実確認")
     sim = scriptgen.check_similarity(db, g["id"], script, topic, str(p["id"]), db.setting("quality")["similarity_block"])
     ver = (db.one("select coalesce(max(version),0)+1 v from video_scripts where project_id=%s", [p["id"]]) or {"v": 1})["v"]
     if script.get("bgm_mood") and script.get("scenes"): script["scenes"][0]["bgm_mood"] = script["bgm_mood"]       # 台本が選んだBGMの雰囲気を保存
     if script.get("title_emphasis") and script.get("scenes"): script["scenes"][0]["title_emphasis"] = script["title_emphasis"]     # サムネ・タイトル画面で目立たせる語
+    script = scriptgen.ensure_thumb_text(ctx.llm, script, g)                       # サムネの一言を必ず用意(長い題名をそのまま載せると文字が小さくなる)
     if script.get("thumb") and script.get("scenes"): script["scenes"][0]["thumb"] = script["thumb"]                              # サムネの表情(内容に合わせて台本が選ぶ)
     db.insert("video_scripts", {"project_id": p["id"], "version": ver, "title": script["title"], "hook": script.get("hook"), "narration": script["narration"], "scenes": script["scenes"],
                                 "captions": script.get("caption"), "hashtags": script.get("hashtags", []), "facts": report, "sources": got["sources"], "similarity": sim, "structure": structure})
@@ -593,7 +598,7 @@ def _render(ctx: Ctx, job: dict) -> dict:
     fx = TS.pick_fx(mood, " ".join([ttl, str(tmeta.get("text") or ""), str((p.get("topic") or {}).get("theme") or ""), str(tmeta.get("scene") or "")]), f"{pid}:{p['version']}",
                     [r.get("fx") for r in recent if r.get("fx")], tmeta.get("fx"))                       # 文字の質感(毒・植物=緑、海・空=青黒、ホラーは光沢黒+爪痕/溶ける文字…)
     shot = thumbart.pick_shot(f"{pid}:{p['version']}", [((r.get("ai_art") or {}).get("shot")) for r in recent if (r.get("ai_art") or {}).get("shot")], tmeta.get("shot"))
-    tt = str(tmeta.get("text") or "").strip(); short = tt if 2 <= len(tt) <= 40 else ""                       # サムネは短い一言(+小見出し)。無ければタイトル
+    tt = str(tmeta.get("text") or "").strip(); short = tt if 2 <= len(tt) <= 40 else TS.short_text(ttl)            # サムネは短い一言(+小見出し)。無ければ題名を短くする
     refs_ = cast_imgs[:2] if two else (cast_imgs[:1] or [chimg]); names_ = [m.get("name") for m in (p.get("cast_members") or []) if m.get("name")][: 2 if two else 1]
     full = None; full_meta: dict = {}
     if short:                                                   # 最上位の画像AIに文字まで含めて描かせる(文字を読み取って一字一句確認。違えば従来の合成)
@@ -601,14 +606,18 @@ def _render(ctx: Ctx, job: dict) -> dict:
                                              em=tmeta.get("em"), fx=fx, names=names_, long=is_long(p), variant=variant, shot=shot, censor=TS.censor_terms(g, tmeta))
     art, art_meta = (None, {"skipped": "文字入りの完成サムネを使用"}) if full else thumbart.make(ctx, g, p, mood, tmeta, refs_, tsize, work / "thumb_art.jpg",
                                                                                          names=names_, long=is_long(p), variant=variant, shot=shot)
-    if is_long(p) and not art and not full:                 # 通常動画: キャラ絵が作れない時はテーマのAIイラスト(タイトル画面とサムネに同じ絵)
+    fbg = None; fbg_meta: dict = {}
+    if not art and not full:                                # 予備: 無料の画像生成で場面の背景絵だけ作り、登録キャラを上に重ねる
+        fbg, fbg_meta = thumbart.free_background(ctx, p, mood, tmeta, tsize, work / "thumb_bg.jpg", variant)
+        art_meta = {**art_meta, "free_bg": fbg_meta}
+    if is_long(p) and not art and not full and not fbg:     # 通常動画: キャラ絵が作れない時はテーマのAIイラスト(タイトル画面とサムネに同じ絵)
         from . import longform
         ill = longform.illustration(ctx, g, (p["topic"] or {}).get("theme") or ttl, work / "illustration.jpg")
     title_png = None
     if ttl and style.get("title_intro", True) and full:     # 冒頭のタイトル画面: 完成サムネ(文字入り)をそのまま
         _Im.open(full).convert("RGB").resize((cards.W, cards.H)).save(work / "title.png"); title_png = work / "title.png"
     elif ttl and style.get("title_intro", True):            # 冒頭のタイトル画面(SEは冒頭のドン)
-        tb = art or ill
+        tb = art or ill or fbg
         TS.compose((cards.W, cards.H), ttl, mood, bg=_Im.open(tb) if tb else None, char=None if art else chimg, emphasis=emph, art=bool(tb), art_chars=bool(art), variant=(variant if art else "classic"), fx=fx, censor=TS.censor_terms(g, tmeta),
                    palette=style.get("thread_bg") or style.get("bg"), seed=pid).save(work / "title.png"); title_png = work / "title.png"
     lap("合成開始")
@@ -626,7 +635,7 @@ def _render(ctx: Ctx, job: dict) -> dict:
         timg, thumb_qc = TS.compose_checked(tsize, short or ttl, mood, chars=None, bg=_Im.open(art), emphasis=(tmeta.get("em") if short else emph), seed=pid, art=True, art_chars=True,
                                             sub=(str(tmeta.get("sub") or "")[:30] if short else None), variant=variant, fx=fx, censor=TS.censor_terms(g, tmeta))
     else:
-        tbg = None if ill else _thumb_asset(ctx, mood, pid, work, g.get("slug") or "")                   # 登録したサムネ素材(背景画像)があれば使う
+        tbg = fbg or (None if ill else _thumb_asset(ctx, mood, pid, work, g.get("slug") or ""))           # 無料の背景絵 / 登録したサムネ素材(背景画像)があれば使う
         timg, thumb_qc = TS.compose_checked(tsize, short or ttl, mood, chars=thumb_chars, bg=_Im.open(tbg) if tbg else bgimg, emphasis=(tmeta.get("em") if short else emph), seed=pid,
                                             art=bool(ill or tbg), sub=(str(tmeta.get("sub") or "")[:30] if short else None), variant=variant, fx=fx, censor=TS.censor_terms(g, tmeta))
     thumb_qc["ai_art"] = art_meta; thumb_qc["ai_full_meta"] = full_meta

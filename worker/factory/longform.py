@@ -31,21 +31,25 @@ def generate(llm, db, topic: dict, genre: dict, target_sec: int, material: str, 
 出力JSON: {{"title":"","title_emphasis":"タイトルの中で一番目立たせたい語(タイトルに含まれる文字列そのまま)","thread_title":"","chapters":[{{"title":"章の見出し(15字以内)","point":"この章で扱う内容"}}]}}""", temperature=0.8)
     o = o if isinstance(o, dict) else {}
     chs = [{**c, "title": scriptgen._txt(c.get("title"))[:30], "point": scriptgen._txt(c.get("point"))} for c in (o.get("chapters") or []) if isinstance(c, dict) and c.get("title")][:n] or [{"title": topic["title"], "point": topic.get("angle", "")}]
-    parts, chapters, prev, skipped = [], [], "", []
-    for i, c in enumerate(chs):
+    outline = " / ".join(f"第{i + 1}章「{c['title']}」" for i, c in enumerate(chs))
+    def one(i: int, c: dict):
         t = {**topic, "title": f"{topic['title']}({c['title']})", "angle": c.get("point") or topic.get("angle", "")}
-        fb = (f"これは全{len(chs)}章の動画の第{i + 1}章「{c['title']}」です。この章の内容だけを書く。前の章の続きとして自然につなげ、前の章と同じ話はしない。"
-              + (f"前の章の最後: {prev}" if prev else "最初の章なので、話題の提示から始める。") + ("この章が最後なので、動画全体の締めにする。" if i == len(chs) - 1 else "この章では動画全体を締めない。")
+        fb = (f"これは全{len(chs)}章の動画の第{i + 1}章「{c['title']}」です。全体の章立て: {outline}。この章の内容だけを書き、他の章の話はしない。"
+              + ("最初の章なので、話題の提示から始める。" if i == 0 else f"前の章「{chs[i - 1]['title']}」からの続きとして、つなぎの一言から自然に入る。")
+              + ("この章が最後なので、動画全体の締めにする。" if i == len(chs) - 1 else "この章では動画全体を締めない。")
               + (f" {feedback}" if feedback else ""))
-        try:
-            s = scriptgen.generate(llm, db, t, genre, per, material, sources, structure, tries=3, character=character, cast=cast, feedback=fb, relation=relation, polish=False)   # 章ごと: やり直しは最小限(時間切れ防止)
+        return scriptgen.generate(llm, db, t, genre, per, material, sources, structure, tries=3, character=character, cast=cast, feedback=fb, relation=relation, polish=False)
+    from concurrent.futures import ThreadPoolExecutor                   # 章は同時に3つずつ作る(1章ずつ待たない)
+    with ThreadPoolExecutor(max_workers=3) as ex: futs = [ex.submit(one, i, c) for i, c in enumerate(chs)]
+    parts, chapters, skipped = [], [], []
+    for c, fu in zip(chs, futs):
+        try: s = fu.result()
         except HoldForReview as e:                                   # 1章だけ品質条件を満たせない時は、その章を飛ばして続ける
             skipped.append(f"{c['title']}: {e.reason}"); continue
         except Exception as e:                                       # AIの一時的な不調(JSON崩れ・枠切れ)も、その章だけ飛ばして続ける
             if "quota" in str(e).lower(): raise
             skipped.append(f"{c['title']}: {type(e).__name__}"); continue
         chapters.append({"title": c["title"], "scene": sum(len(p["scenes"]) for p in parts)}); parts.append(s)
-        prev = "".join(x.get("narration", "") for x in s["scenes"][-2:])[-120:]
     if len(parts) < min(3, len(chs)) or (len(parts) < 3 and sum(len(p["scenes"]) for p in parts) < 10): raise HoldForReview("通常動画の章を十分に作れませんでした", {"skipped": skipped})
     scenes = [sc for p in parts for sc in p["scenes"]]
     if thread:                                                      # まとめ風: レス番号を通しに、スレタイを1つに、ビュー番号も通しに

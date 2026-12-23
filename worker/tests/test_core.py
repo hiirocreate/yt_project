@@ -406,3 +406,42 @@ def test_factcheck_accepts_list_verdict_and_keeps_layout():
     assert rep["claims"][0]["claim"] == "主張" and rep["claims"][0]["verdict"] == "SUPPORTED" and rep["unsupported"] == 1
     sc = {"scenes": [{"narration": "元の文", "on_screen": {"headline": "元"}}]}
     out = factcheck.repair(L(), sc, {"numbers": ["3"]}); assert out["scenes"][0]["narration"] == "直した文" and out["scenes"][0]["on_screen"]["headline"] == "元"
+
+
+def test_thinking_level_by_model():
+    from factory.llm import thinking_config
+    assert thinking_config("gemini-3.6-flash", "low") == {"thinkingLevel": "low"} and thinking_config("gemini-2.5-flash", "low") == {"thinkingBudget": 1024}
+    assert thinking_config("llama-3.3-70b", "low") is None and thinking_config("gemini-3.6-flash", None) is None
+
+def test_editor_review_revises_only_when_low_score_and_still_valid():
+    from factory import scriptgen as S
+    base = {"title": "t", "hook": "h", "scenes": [{"narration": "あ" * 40, "on_screen": {"headline": "x"}} for _ in range(6)]}
+    class L:
+        def __init__(self, r): self.r = r
+        def json(self, prompt, **kw): assert kw.get("think") == "medium" and "採点基準" in prompt; return self.r, {}
+    good = S.review(L({"score": 9, "problems": []}), dict(base), {}, {"name": "g"}, "資料", 36, [])
+    assert good["scenes"][0]["narration"] == "あ" * 40 and good["review"]["score"] == 9
+    fixed = S.review(L({"score": 5, "problems": ["つかみが弱い"], "hook": "まさか", "scenes": [{"narration": "い" * 40} for _ in range(6)]}), dict(base), {}, {"name": "g"}, "資料", 36, [])
+    assert fixed["scenes"][0]["narration"] == "い" * 40 and fixed["scenes"][0]["on_screen"]["headline"] == "x" and fixed["hook"] == "まさか" and fixed["review"]["revised"]
+    broken = S.review(L({"score": 3, "scenes": [{"narration": "う"}]}), dict(base), {}, {"name": "g"}, "資料", 36, [])
+    assert broken["scenes"][0]["narration"] == "あ" * 40                         # 形が崩れた直しは使わない
+
+def test_thumbnail_text_is_short_and_big():
+    """サムネの一言: AIが付け忘れても作る(だめなら題名から短く)。長い題名は短い一言にして大きく載せる。文字の大きさの基準は一覧で読める大きさ。"""
+    from factory import scriptgen as S, thumbstyle as TS
+    class Bad:
+        def json(self, *a, **k): raise RuntimeError("x")
+    s = S.ensure_thumb_text(Bad(), {"title": "【衝撃】都市伝説「きさらぎ駅」の真相がヤバすぎた件"}, {"language": "ja"})
+    assert s["thumb"]["text"] == "きさらぎ駅"
+    class Good:
+        def json(self, *a, **k): return {"text": "存在しない駅", "sub": "きさらぎ駅", "em": "駅"}, {}
+    assert S.ensure_thumb_text(Good(), {"title": "長い題名です長い題名です長い題名です"}, {})["thumb"] == {"text": "存在しない駅", "sub": "きさらぎ駅", "em": "駅"}
+    im, rep = TS.compose_checked((1080, 1920), "【衝撃】都市伝説「きさらぎ駅」の真相がヤバすぎた件について解説", "horror", art_chars=True, emphasis="駅", seed="a")
+    assert rep["text"] == "きさらぎ駅" and im.info["min_font"] >= 1080 * 0.11 and rep["passed"] is not None
+
+def test_youtube_tags_mix_keywords_and_trending_tags():
+    from factory import metadata as md
+    tags = md.youtube_tags({"hashtags": ["#都市伝説", "#怖い話"], "title_emphasis": "駅", "thumb": {"text": "存在しない駅"}}, {"keywords": ["きさらぎ駅", "異界駅"], "theme": "怪談"},
+                           {"name": "ホラー", "themes": ["心霊"]}, [{"tags": ["ホラー", "怖い"]}, {"tags": ["怖い", "実話"]}, {"tags": ["実話"]}])
+    assert tags[:2] == ["きさらぎ駅", "異界駅"] and "怖い" in tags and "実話" in tags and "ホラー" in tags and "shorts" in tags and len(tags) == len(set(t.lower() for t in tags))
+    many = md.youtube_tags({"hashtags": [f"タグ{i}" * 4 for i in range(80)]}, {}, {}); assert sum(len(t) + 1 for t in many) <= 450

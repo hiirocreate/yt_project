@@ -1,6 +1,6 @@
 """台本生成（タイトル/フック/ナレーション/シーン/字幕/映像プロンプト/BGM/出典/ファクト）。構成はテーマに応じて選び、直近と同一構成を避ける。"""
 from __future__ import annotations
-import random, re
+import json, random, re
 from .db import Repo
 from .similarity import max_similarity
 from .errors import HoldForReview
@@ -360,7 +360,7 @@ def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material:
     for _ in range(tries):
         thread = ((genre.get("style") or {}).get("format") == "thread")
         prompt = build_thread_prompt(topic, genre, target_sec, material, sources, revise, cast or ([{"role": "A", "name": character["name"], "personality": character.get("personality")}] if character else None), relation) if thread else build_prompt(topic, genre, structure, target_sec, material, sources, revise, character, cast, relation)
-        s, meta = llm.json(prompt, temperature=(0.9 if thread else 0.85) if best is None and not errs_seen else 0.6)
+        s, meta = llm.json(prompt, think="medium", temperature=(0.9 if thread else 0.85) if best is None and not errs_seen else 0.6)
         if isinstance(s, dict) and not s.get("scenes"):                     # 別のキーに入れてくることがある({"script":{"scenes":[...]}} など)
             inner = next((v for v in s.values() if isinstance(v, dict) and v.get("scenes")), None)
             if inner: s = {**s, **inner}
@@ -374,7 +374,9 @@ def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material:
             s["structure"] = structure; s["narration"] = "".join(x.get("narration", "") for x in s["scenes"]); s["_provider"] = meta["provider"]
             tem = tempo_issues(s, speech_of(genre), L.of(genre)); s["tempo_issues"] = tem
             if best is None or len(tem) < len(best["tempo_issues"]): best = s
-            if not tem or polished: return best                     # テンポの問題が無い/1回直した後は、良い方を採用(テンポだけで保留はしない)
+            if not thread:                                          # 編集者チェック(1回だけ): つかみ・資料との整合・重複・流れ・オチ・日本語を採点し、基準未満の所だけ直す
+                return review(llm, best, topic, genre, material, target_sec, tem) if not polished else best
+            if not tem or polished: return best                     # まとめ風: テンポの問題が無い/1回直した後は、良い方を採用(テンポだけで保留はしない)
             polished = True; revise = (base_fix + " / " if base_fix else "") + "内容はそのままで、テンポを良くして書き直してください: " + " / ".join(tem); continue
         if best: return best
         errs_seen.append({"errors": errs, "provider": meta.get("provider"), "scenes": len(s.get("scenes") or []), "keys": sorted(s)[:12]})
@@ -384,6 +386,64 @@ def generate(llm, db: Repo, topic: dict, genre: dict, target_sec: int, material:
         s, e2 = last_soft; s["structure"] = structure; s["narration"] = "".join(x.get("narration", "") for x in s["scenes"]); s["_provider"] = s.get("_provider") or "?"
         s["tempo_issues"] = tempo_issues(s, speech_of(genre), L.of(genre)); s["quality_notes"] = e2; return s
     raise HoldForReview("台本の品質条件を満たせませんでした", {"errors": errs, "tries": errs_seen})
+
+REVIEW = """あなたは再生数の多いショート動画チャンネルの台本編集者です。次の台本を厳しく採点し、基準に届かない所だけ直してください。
+【採点基準(各項目を満たさない所が問題)】
+1. つかみ: hook と1つ目の場面で、続きを見ずにいられない疑問・意外性が1.5秒以内に出る。本題とずれていない
+2. 正確さ: 【資料】に無い事実・数値・固有名詞を足していない。資料と食い違う所・言い過ぎの断定が無い
+3. 密度: どの場面も新しい情報か感情の動きがある。同じ話の言い換え・水増し・前置きが無い
+4. 流れ: 場面のつながり(なぜ→だから→ところが)が自然で、話が飛ばない
+5. オチ: 最後に意外な結論・納得・余韻のどれかがある(説教・「いかがでしたか」は無し)
+6. 日本語: 不自然な言い回し・誤字・読み間違えやすい語・長すぎる文が無い。話し言葉として自然
+{tempo}
+【資料】
+{material}
+【台本】
+{script}
+出力JSON: {{"score":1〜10の整数(8以上なら直さなくてよい),"problems":["具体的な問題(15字程度)"],"hook":"直した後のhook","scenes":[{{"narration":"直した後の文"{lines}}}]}}
+scenesは元と同じ数・同じ順番で、全部の場面を書く(直さない場面はそのまま)。事実は【資料】の範囲だけ。文字数は元と大きく変えない(±10%)。"""
+
+def review(llm, s: dict, topic: dict, genre: dict, material: str, target_sec: int, tempo: list[str]) -> dict:
+    """編集者チェック。直した台本が形・長さの条件を満たす時だけ採用し、だめなら元の台本のまま(止めない)。"""
+    from . import lang as L
+    has_lines = any(x.get("lines") for x in s["scenes"])
+    body = [{"i": i, "narration": x.get("narration", ""), **({"lines": x.get("lines")} if x.get("lines") else {})} for i, x in enumerate(s["scenes"])]
+    try:
+        r, meta = llm.json(REVIEW.format(tempo=("【機械で見つけたテンポの問題】" + " / ".join(tempo)) if tempo else "", material=(material or "（資料なし）")[:4000],
+                                         script=json.dumps({"title": s.get("title"), "hook": s.get("hook"), "scenes": body}, ensure_ascii=False),
+                                         lines=',"lines":[{"speaker":"A|B","text":"","emotion":""}]' if has_lines else ""), temperature=0.4, think="medium")
+    except Exception as e:
+        s["review"] = {"error": type(e).__name__}; return s
+    r = r if isinstance(r, dict) else {}
+    try: score = int(r.get("score") or 0)
+    except (TypeError, ValueError): score = 0
+    s["review"] = {"score": score, "problems": [_txt(x)[:60] for x in (r.get("problems") or [])][:8]}
+    if score >= 8 or not r.get("scenes"): return s
+    fixed = coerce_script({"scenes": r["scenes"]})["scenes"]
+    if len(fixed) != len(s["scenes"]) or not all(x.get("narration") for x in fixed): return s
+    cand = {**s, "scenes": [{**o, "narration": n["narration"], **({"lines": n["lines"]} if has_lines and n.get("lines") else {})} for o, n in zip(s["scenes"], fixed)]}
+    if _txt(r.get("hook")).strip(): cand["hook"] = _txt(r["hook"]).strip()[:30]
+    if validate(cand, target_sec, L.of(genre)): return s                         # 直したら条件を外れた: 元のまま
+    cand["narration"] = "".join(x.get("narration", "") for x in cand["scenes"]); cand["tempo_issues"] = tempo_issues(cand, speech_of(genre), L.of(genre))
+    cand["review"] = {**s["review"], "revised": True}; return cand
+
+def ensure_thumb_text(llm, s: dict, genre: dict) -> dict:
+    """サムネに大きく載せる短い一言が無ければ作る(台本のAIが付け忘れることがある)。だめなら題名から機械的に短くする。"""
+    th = s.get("thumb") if isinstance(s.get("thumb"), dict) else {}; t = _txt(th.get("text")).strip()
+    from . import lang as L
+    ja = L.of(genre) == "ja"
+    if t and (len(t) <= 14 if ja else len(t.split()) <= 5): s["thumb"] = th; return s
+    try:
+        r, _ = llm.json(f"""次の動画のサムネイルに大きく載せる文字を作ってください。題名の丸写しではなく、一番気になる点を一撃で。{'日本語は4〜9字' if ja else '2〜4語(動画の言語で)'}。
+題名: {s.get('title')}\nつかみ: {s.get('hook')}
+出力JSON: {{"text":"","sub":"小見出し(任意・短く)","em":"textの中で色を変えて強調する語(textの一部)"}}""", temperature=0.7, think="low")
+        r = r if isinstance(r, dict) else {}
+        if _txt(r.get("text")).strip(): th = {**th, "text": _txt(r["text"]).strip()[:20], "sub": _txt(r.get("sub")).strip()[:20], "em": _txt(r.get("em")).strip()[:12]}
+    except Exception: pass
+    if not _txt(th.get("text")).strip():
+        from .thumbstyle import short_text
+        th["text"] = short_text(s.get("title") or "")
+    s["thumb"] = th; return s
 
 def check_similarity(db: Repo, genre_id: str, script: dict, topic: dict, project_id: str, limit: float) -> dict:
     from .planner import _past

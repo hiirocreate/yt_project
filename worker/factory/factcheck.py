@@ -33,7 +33,7 @@ def check(llm, script: dict, material: str, sources: list[dict], topic: dict, ge
     unv = unverified_numbers(script, material, topic)
     verdict, _ = llm.json(f"""次の台本の事実主張を【資料】だけを根拠に検証してください。資料に無い主張は UNSUPPORTED、資料と食い違えば CONTRADICTED。
 【資料】\n{material or '（なし）'}\n【台本】\n{script.get('narration') or ''.join(x.get('narration', '') for x in script['scenes'])}
-JSON: {{"claims":[{{"claim":"","verdict":"SUPPORTED|UNSUPPORTED|CONTRADICTED|OPINION","note":""}}],"fabricated_quote":false}}""", temperature=0.0)
+JSON: {{"claims":[{{"claim":"","verdict":"SUPPORTED|UNSUPPORTED|CONTRADICTED|OPINION","note":""}}],"fabricated_quote":false}}""", temperature=0.0, think="low")
     if isinstance(verdict, list): verdict = {"claims": verdict}                  # 配列だけ返してくることがある
     if not isinstance(verdict, dict): verdict = {}
     claims = [c if isinstance(c, dict) else {"claim": str(c), "verdict": "UNSUPPORTED"} for c in (verdict.get("claims") or []) if c]
@@ -51,7 +51,7 @@ JSON: {{"claims":[{{"claim":"","verdict":"SUPPORTED|UNSUPPORTED|CONTRADICTED|OPI
 def hedge(llm, script: dict, claims: list[str]) -> dict:
     """UNSUPPORTED の主張を断定しない表現へ書き換える（数値・固有名詞は増やさない）。"""
     if not claims: return script
-    r, _ = llm.json(f"次の主張が含まれるシーンのナレーションだけ、「〜と言われています」「〜という説があります」等に直し、新しい事実を足さずに返してください。\n主張: {claims}\n台本scenes: {script['scenes']}\n出力JSON: {{\"scenes\": [...同じ構造...]}}", temperature=0.2)
+    r, _ = llm.json(f"次の主張が含まれるシーンのナレーションだけ、「〜と言われています」「〜という説があります」等に直し、新しい事実を足さずに返してください。\n主張: {claims}\n台本scenes: {script['scenes']}\n出力JSON: {{\"scenes\": [...同じ構造...]}}", temperature=0.2, think="low")
     return _merge(script, r)
 
 def _merge(script: dict, r) -> dict:
@@ -71,5 +71,5 @@ def repair(llm, script: dict, issues: dict) -> dict:
 - {'出所不明の引用(「」で誰かの発言とするもの)は地の文に言い換える' if issues.get('quote') else ''}
 それ以外の文・構成・長さ・on_screen 等の項目はそのまま。
 台本scenes: {script['scenes']}
-出力JSON: {{"scenes": [...同じ構造...]}}""", temperature=0.2)
+出力JSON: {{"scenes": [...同じ構造...]}}""", temperature=0.2, think="low")
     return _merge(script, r)

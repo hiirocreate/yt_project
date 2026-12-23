@@ -245,10 +245,11 @@ def draw_title(canvas: Image.Image, title: str, mood_name: str, box: tuple[int, 
         d.text((tx + pad, y + tf.size * 0.72), tg, font=tf, fill=(255, 255, 255, 255), anchor="lm"); y += tf.size * 1.75
     toks = _latin_tokens(body, em) if latin else _tokens(body, em)
     lead = fxd.get("lead", 1.14) if not latin else min(fxd.get("lead", 1.14), 1.0)          # 参考は行間を詰める(英語の大文字は特に)
-    lines, lh = layout(toks, mood, bw, int(y1 - y), max_lines=max_lines, em_line=em_line, lead=lead)
+    start = max(220, int(min(canvas.size) * 0.36))                             # 文字はできるだけ大きく(縦長1080幅なら最大約390px)
+    lines, lh = layout(toks, mood, bw, int(y1 - y), max_lines=max_lines, em_line=em_line, lead=lead, start=start)
     big = 10 ** 6 if em_line else min((f.size for ln in lines for _, _, f in ln), default=0)                # 本文(強調語以外)の大きさで比べる
     for m in range(1, len(lines)):                                              # 少し小さくなるだけなら行数が少ない方(一行で読める方が強い)
-        l2, h2 = layout(toks, mood, bw, int(y1 - y), max_lines=m, lead=lead)
+        l2, h2 = layout(toks, mood, bw, int(y1 - y), max_lines=m, lead=lead, start=start)
         if len(l2) <= m and sum(h2) <= (y1 - y) and min((f.size for ln in l2 for _, _, f in ln), default=0) >= big * 0.74: lines, lh = l2, h2; break
     if valign != "top": y += max((y1 - y) - sum(lh), 0) / 2                     # 上下の真ん中に(横長のサムネは上寄せ: 参考サムネと同じ)
     mb, me = Image.new("L", canvas.size, 0), Image.new("L", canvas.size, 0); dmb, dme = ImageDraw.Draw(mb), ImageDraw.Draw(me)   # 文字の中身(塗り)の形: 質感(グラデ・光沢)を後から流し込む
@@ -831,7 +832,7 @@ def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image |
     if chars:
         sts = [sticker(c, max(int(H * 0.012), 6)) for c in chars]
         if land: area = (m, int(H * 0.04), int(W * 0.5), H) if flip else (int(W * 0.5), int(H * 0.04), W - m, H)
-        else: area = (m, int(H * 0.04), W - m, int(H * 0.56)) if flip else (m, int(H * 0.46), W - m, H)
+        else: area = (m, int(H * 0.04), W - m, int(H * 0.62)) if flip else (m, int(H * 0.36), W - m, H)      # 縦長: 文字のすぐ下からキャラ(間を空けない)
         aw, ah = area[2] - area[0], area[3] - area[1]; H0 = H; H = area[3] if (flip and not land) else H        # 縦長の反転: キャラは上半分(下端を文字の上に)
         if len(sts) == 1:
             st = _fit_char(sts[0], int(aw * 0.95), ah, bust=True); x = (area[0] + area[2] - st.width) // 2
@@ -852,7 +853,7 @@ def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image |
     img.alpha_composite(sh)
     narrow = chars or art_chars
     if land: box = (int(W * (0.42 if narrow else 0.06)), int(H * 0.07), int(W * 0.975), int(H * 0.9)) if flip else (int(W * 0.025), int(H * 0.07), int(W * (0.565 if narrow else 0.94)), int(H * 0.9))
-    else: box = (int(W * 0.05), int(H * 0.58), int(W * 0.95), int(H * 0.95)) if flip else (int(W * 0.05), int(H * 0.06), int(W * 0.95), int(H * 0.45))
+    else: box = (int(W * 0.04), int(H * 0.64), int(W * 0.96), int(H * 0.96)) if flip else (int(W * 0.04), int(H * 0.04), int(W * 0.96), int(H * 0.34))
     plain = float(__import__("numpy").asarray(img.convert("L").resize((64, 64))).std())         # 背景(キャラ込み・文字前)の変化の大きさ
     sub_h = int((box[3] - box[1]) * (0.2 if land else 0.22)) if (sub or "").strip() else 0
     tbox = (box[0], box[1], box[2], box[3] - sub_h)
@@ -879,7 +880,7 @@ def compose(size: tuple[int, int], title: str, mood_name: str, bg: Image.Image |
                       style="label" if variant in ("band", "box", "flip") else "lines", fx=fx)
         if sb and out.info.get("title_bbox"): t0 = out.info["title_bbox"]; out.info["title_bbox"] = (min(t0[0], sb[0]), min(t0[1], sb[1]), max(t0[2], sb[2]), max(t0[3], sb[3]))
     if art_chars and not chars:                                                 # AIイラストのキャラ位置(パターンに合わせて描かせている)
-        rects = ([(0, int(H * 0.08), int(W * 0.5), H)] if flip else [(int(W * 0.5), int(H * 0.08), W, H)]) if land else ([(0, 0, W, int(H * 0.53))] if flip else [(0, int(H * 0.47), W, H)])
+        rects = ([(0, int(H * 0.08), int(W * 0.5), H)] if flip else [(int(W * 0.5), int(H * 0.08), W, H)]) if land else ([(0, 0, W, int(H * 0.6))] if flip else [(0, int(H * 0.37), W, H)])
     out.info.update({"char_rects": rects if chars or art_chars else [], "plain_std": plain, "size": (W, H)})
     fr = ImageDraw.Draw(out); bw = max(int(min(W, H) * 0.012), 5)                # 外枠(サムネらしい締まり)。AIイラストの時は絵を広く見せるため枠なし
     if not art: fr.rectangle([bw // 2, bw // 2, W - bw // 2 - 1, H - bw // 2 - 1], outline=MOODS.get(mood_name, MOODS["info"])["em_fill"] + (255,), width=bw)
@@ -900,7 +901,7 @@ def check_thumb(img: Image.Image) -> dict:
     rects = i.get("char_rects") or []
     cut = [r for r in rects if r[0] < 0 or r[2] > W or r[1] < 0]
     checks.append(("キャラが見切れていない", not cut))
-    mf = i.get("min_font") or 0; checks.append(("文字の大きさ", mf >= (H * 0.075 if W >= H else W * 0.06)))
+    mf = i.get("min_font") or 0; checks.append(("文字の大きさ", mf >= (H * 0.13 if W >= H else W * 0.11)))    # 一覧の小さな表示でも読める大きさ(横長94px・縦長119px以上)
     tb = i.get("title_bbox"); bad = False
     if tb:
         for r in rects:
@@ -913,13 +914,29 @@ def check_thumb(img: Image.Image) -> dict:
     score = sum(1 for _, ok in checks if ok) + min(mf / max(H, 1) * 5, 1)
     return {"passed": all(ok for _, ok in checks), "score": round(score, 2), "checks": [{"name": n, "passed": ok} for n, ok in checks]}
 
+def short_text(title: str, limit: int = 12) -> str:
+    """サムネに載せる短い一言(AIが作らなかった時の予備): 【】ラベルを外し、「」の中→最初の語句のかたまり、の順で limit 字以内に。"""
+    tags, body = split_title(title or ""); body = body.strip()
+    if len(body) <= limit: return body
+    m = re.search(r"「([^」]{2,%d})」" % limit, body)
+    if m: return m.group(1)
+    from .subtitles import phrases
+    out = ""
+    for ph in (phrases(body) or [body]):
+        if len(out + ph) > limit: break
+        out += ph
+    return (out or body[:limit]).rstrip("、。・ のがはをにでと")
+
 def compose_checked(size, title: str, mood_name: str, chars=None, tries: int = 4, **kw) -> tuple[Image.Image, dict]:
     """品質確認つき: 合格するまで配置を変えて作り直し(2人→1人、背景の模様、強調語なし)、一番良いものを返す。"""
     chars = [c for c in (chars if isinstance(chars, (list, tuple)) else [chars]) if c is not None]; seed = kw.pop("seed", "") or "s"
-    plans = [(chars, seed, kw.get("emphasis")), (chars[:1], seed, kw.get("emphasis")), (chars[:1], seed + "b", kw.get("emphasis")), (chars, seed + "c", None)][:tries]
+    plans = [(chars, seed, kw.get("emphasis"), title), (chars[:1], seed, kw.get("emphasis"), title), (chars[:1], seed + "b", kw.get("emphasis"), title), (chars, seed + "c", None, title)][:tries]
+    st = short_text(title)
+    if st != title and len(split_title(title)[1]) > 14: plans.insert(0, (chars[:1] or chars, seed + "s", kw.get("emphasis") if kw.get("emphasis") and kw["emphasis"] in st else None, st))   # 長い題名は最初から短い一言で大きく
+    elif st != title: plans.append((chars[:1], seed + "s", kw.get("emphasis") if kw.get("emphasis") and kw["emphasis"] in st else None, st))     # 文字が小さくなる長い文は、短い一言にして大きく
     best = None
-    for k, (ch, sd, em) in enumerate(plans):
-        im = compose(size, title, mood_name, char=ch or None, seed=sd, **{**kw, "emphasis": em}); rep = check_thumb(im); rep["try"] = k + 1; rep["variant"] = im.info.get("variant"); rep["fx"] = im.info.get("fx")
+    for k, (ch, sd, em, tt) in enumerate(plans):
+        im = compose(size, tt, mood_name, char=ch or None, seed=sd, **{**kw, "emphasis": em}); rep = check_thumb(im); rep["try"] = k + 1; rep["variant"] = im.info.get("variant"); rep["fx"] = im.info.get("fx"); rep["text"] = tt
         if best is None or rep["score"] > best[1]["score"] + 0.5: best = (im, rep)        # 文字の大きさの差だけなら最初の案(強調語つき)を優先
         if rep["passed"]: break
     return best

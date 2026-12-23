@@ -62,28 +62,29 @@ def clean_markdown(md: str) -> str:
     return "\n".join(lines)
 
 def gather(topic: dict, grounded_llm=None, wiki: Wikipedia | None = None, web: Firecrawl | None = None) -> dict:
-    """戻り値: {material: str, sources: [{url,title,rank,license?}]}。取得不能なら sources=[]（呼び出し側で保留）。"""
+    """戻り値: {material: str, sources: [{url,title,rank,license?}]}。取得不能なら sources=[]（呼び出し側で保留）。
+    3つの調べ先(検索つきAI・Web・Wikipedia)は同時に問い合わせる(順番に待たない)。"""
+    from concurrent.futures import ThreadPoolExecutor
+    def g_grounded():
+        r = grounded_llm.complete(f"次のテーマについて、日本語で事実のみを箇条書きで調べて要約してください。数値・固有名詞は出典に基づくものだけ。不明な点は「不明」と書く。\nテーマ: {topic['title']}\n切り口: {topic.get('angle', '')}", grounded=True, temperature=0.2)
+        return [r["text"]], [{"url": s["url"], "title": s["title"], "rank": rank_of(s["url"])} for s in r["sources"]]
+    def g_web():
+        q = " ".join([topic["title"], *(topic.get("keywords") or [])[:3]])
+        found = sorted(web.search(q), key=lambda s: RANKS.index(s["rank"])); budget = 5000; mat, src = [], []      # 公的機関・学術・報道を優先。無料LLMの入力上限に収まる量
+        for s in found:
+            if budget <= 0: break
+            body = s["text"][:min(3500, budget)]; budget -= len(body)
+            mat.append(f"【出典: {s['title']} ({s['url']})】\n{body}"); src.append({"url": s["url"], "title": s["title"], "rank": s["rank"]})
+        return mat, src
+    def g_wiki():
+        w = wiki.lookup(topic.get("keywords", [topic["title"]])[0] if topic.get("keywords") else topic["title"]) or wiki.lookup(topic["title"])
+        return ([w["text"]], [{"url": w["url"], "title": w["title"], "rank": "other", "license": w["license"]}]) if w and w["text"] else ([], [])
+    jobs = [f for f, on in ((g_grounded, grounded_llm), (g_web, web and getattr(web, "key", None)), (g_wiki, wiki)) if on]
     material, sources = [], []
-    if grounded_llm:
-        try:
-            r = grounded_llm.complete(f"次のテーマについて、日本語で事実のみを箇条書きで調べて要約してください。数値・固有名詞は出典に基づくものだけ。不明な点は「不明」と書く。\nテーマ: {topic['title']}\n切り口: {topic.get('angle', '')}", grounded=True, temperature=0.2)
-            material.append(r["text"])
-            for s in r["sources"]: sources.append({"url": s["url"], "title": s["title"], "rank": rank_of(s["url"])})
-        except Exception: pass
-    if web and web.key:
-        try:
-            q = " ".join([topic["title"], *(topic.get("keywords") or [])[:3]])
-            found = sorted(web.search(q), key=lambda s: RANKS.index(s["rank"]))       # 公的機関・学術・報道を優先
-            budget = 5000                                   # 無料LLMの入力上限に収まる量
-            for s in found:
-                if budget <= 0: break
-                body = s["text"][:min(3500, budget)]; budget -= len(body)
-                material.append(f"【出典: {s['title']} ({s['url']})】\n{body}"); sources.append({"url": s["url"], "title": s["title"], "rank": s["rank"]})
-        except Exception: pass
-    if wiki:
-        try:
-            w = wiki.lookup(topic.get("keywords", [topic["title"]])[0] if topic.get("keywords") else topic["title"]) or wiki.lookup(topic["title"])
-            if w and w["text"]: material.append(w["text"]); sources.append({"url": w["url"], "title": w["title"], "rank": "other", "license": w["license"]})
-        except Exception: pass
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        futs = [ex.submit(f) for f in jobs]
+        for fu in futs:
+            try: m, s_ = fu.result(timeout=150); material += m; sources += s_
+            except Exception: pass
     sources.sort(key=lambda s: RANKS.index(s["rank"]))
     return {"material": "\n\n".join(material), "sources": sources}

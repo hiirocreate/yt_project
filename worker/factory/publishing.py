@@ -180,6 +180,12 @@ def h_publish_youtube(ctx: Ctx, job: dict) -> dict:
     from . import lang as L
     code = L.of(db.get("genres", p["genre_id"])); yl = {"en-gb": "en-GB", "pt": "pt-BR"}.get(code, code)
     meta = {**meta, "description": growth.enrich_description(db, ch, p, meta["description"]), "language": yl}          # 関連動画・シリーズへの導線 / 動画の言語
+    try:                                                                        # 検索用タグ(企画のキーワード・テーマ・伸びている類似動画の共通タグ など)
+        g_ = db.get("genres", p["genre_id"]); sc_ = _latest_script(db, str(p["id"])) or {}; sc0 = ((sc_.get("scenes") or [{}])[0] or {})
+        tr_ = (db.setting(f"trends:{p['genre_id']}:{'long' if is_long(p) else 'short'}") or {}).get("items") or []
+        meta["tags"] = md.youtube_tags({"hashtags": sc_.get("hashtags") or meta.get("hashtags") or [], "title_emphasis": sc0.get("title_emphasis"), "thumb": sc0.get("thumb") or {}},
+                                       p.get("topic") or {}, g_, tr_, short=not is_long(p))
+    except Exception: meta["tags"] = [t.lstrip("#") for t in meta.get("hashtags") or []]
     if (ch.get("promo_text") or "").strip(): meta["description"] = (meta["description"] + "\n\n" + ch["promo_text"].strip())[:5000]   # 自分の別チャンネルの紹介
     try:
         res = yt.upload(video, meta, bool(p["contains_ai"]), vis, publish_at, on_progress=lambda f: progress(db, pj["id"], 10 + int(f * 85)))

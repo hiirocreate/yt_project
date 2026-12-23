@@ -39,3 +39,26 @@ def schedule_times(post_times: list[str], per_day: int, taken: set[dt.datetime],
             h, m = map(int, hhmm.split(":")); t = dt.datetime(day.year, day.month, day.day, h, m, tzinfo=JST)
             if t > now + dt.timedelta(minutes=15) and t not in taken and n < per_day: out.append(t); n += 1
     return out
+
+
+def youtube_tags(script: dict, topic: dict, genre: dict, trend_items: list[dict] | None = None, short: bool = True, limit_chars: int = 450) -> list[str]:
+    """YouTubeの検索用タグ(説明欄のハッシュタグとは別)。企画のキーワード・テーマ・台本のハッシュタグ・強調語・
+    類似ジャンルで伸びている動画に共通するタグ(2本以上で使われているもの)・ジャンルのテーマ。合計500字の上限内に収める。"""
+    from collections import Counter
+    def clean(t) -> str:
+        t = str(t or "").strip().lstrip("#＃").replace(",", " ").replace("<", "").replace(">", "")
+        return " ".join(t.split())[:30]
+    th = (script.get("thumb") or {}) if isinstance(script.get("thumb"), dict) else {}
+    cands = [*(topic.get("keywords") or []), topic.get("theme"), *(script.get("hashtags") or []), script.get("title_emphasis"), th.get("text"), th.get("sub")]
+    common = Counter(clean(t).lower() for x in (trend_items or []) for t in set(x.get("tags") or []) if clean(t))
+    cands += [t for t, n in common.most_common(12) if n >= 2]
+    cands += [*(genre.get("themes") or []), genre.get("name")]
+    if short: cands += ["shorts", "ショート"]
+    out, seen, total = [], set(), 0
+    for t in cands:
+        c = clean(t)
+        if not c or c.lower() in seen: continue
+        cost = len(c) + (2 if " " in c else 0) + 1
+        if total + cost > limit_chars: break
+        out.append(c); seen.add(c.lower()); total += cost
+    return out[:30]

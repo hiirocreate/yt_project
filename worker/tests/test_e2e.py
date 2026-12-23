@@ -96,7 +96,7 @@ class FakeYT:
     def __init__(self, refresh): pass
     def upload(self, path, meta, ai, vis, publish_at, on_progress=None):
         if on_progress: on_progress(0.5)
-        FakeYT.uploads.append((meta["title"], ai, vis)); return {"id": "yt123", "url": "https://www.youtube.com/shorts/yt123"}
+        FakeYT.uploads.append((meta["title"], ai, vis)); FakeYT.last_meta = meta; return {"id": "yt123", "url": "https://www.youtube.com/shorts/yt123"}
     thumb_fail = 0
     def set_thumbnail(self, vid, p):
         FakeYT.calls.append(("thumb", vid)); assert p.stat().st_size <= 2 * 1024 * 1024
@@ -473,6 +473,7 @@ def test_publish_now_mode_posts_as_soon_as_ready_within_daily_cap(ctx):
         db.q("update video_jobs set run_after=now() where status in ('PENDING','RETRYING')")
         if runner.run(ctx, ALL, max_jobs=30) == {"ok": 0, "failed": 0, "hold": 0}: break
     yt = db.one("select * from publishing_jobs where platform='youtube'"); assert yt["status"] == "published" and len(FakeYT.uploads) == 1
+    tags = FakeYT.last_meta["tags"]; assert "shorts" in tags and len(tags) >= 4 and sum(len(t) + 1 for t in tags) <= 500     # 検索用タグを付けて投稿
     pid = db.insert("video_projects", {"genre_id": db.where("genres")[0]["id"], "month": "2026-12", "title": "x", "status": "ready", "idempotency_key": "cap-test"})["id"]
     ch = db.one("select * from channels where platform='youtube'"); cap = int(db.setting("automation")["publish_per_day"])
     for i in range(cap): db.insert("publishing_jobs", {"project_id": pid, "channel_id": ch["id"], "platform": "youtube", "status": "queued", "scheduled_at": ctx.now(), "idempotency_key": f"cap{i}"})

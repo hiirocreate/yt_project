@@ -350,3 +350,22 @@ def test_ai_full_thumbnail_text_is_read_back_and_checked(monkeypatch, tmp_path):
     assert Image.open(out).size == (1280, 720)
     assert thumbart.check_text(["一家", "害事件"], "一家殺害事件", None, ["殺"])[0] and not thumbart.check_text(["一家殺害事件"], "一家殺害事件", None, ["殺"])[0]
     assert not thumbart.check_text(["存在しない駅", "おまけの文字いっぱい"], "存在しない駅", None, [])[0]
+
+def test_free_background_waits_once_on_free_limit(monkeypatch, tmp_path):
+    """Gemini で画像が作れない時の予備: 無料の画像生成で背景絵。無料の間隔制限で断られたら1回だけ待って再試行。理由は記録。"""
+    from factory import thumbart
+    import factory.http as FH, io, numpy as np, time
+    buf = io.BytesIO(); Image.fromarray((np.indices((720, 1280))[1] % 160 * 1.5).astype(np.uint8)).convert("RGB").save(buf, "JPEG")
+    calls = []
+    class R:
+        def __init__(self, code, body, ct): self.status_code, self.content, self.headers, self.text = code, body, {"content-type": ct}, body.decode("latin1")[:50]
+    class H:
+        def request(self, m, url, **kw):
+            calls.append(url); return R(402, b'{"error":"FREE_LIMIT"}', "application/json") if len(calls) == 1 else R(200, buf.getvalue(), "image/jpeg")
+    monkeypatch.setattr(FH, "Http", H); monkeypatch.setattr(time, "sleep", lambda s: None)
+    class DB:
+        def setting(self, k): return {}
+    class Ctx: db = DB()
+    out, meta = thumbart.free_background(Ctx(), {"id": "p1", "topic": {"theme": "きさらぎ駅"}}, "horror", {"scene": "a deserted station at night"}, (1080, 1920), tmp_path / "bg.jpg")
+    assert out and meta["free_bg"] and len(calls) == 2 and "deserted%20station" in calls[0] and "No%20people" in calls[0] and Image.open(out).size == (1080, 1920)
+    assert "402" in meta["errors"][0]
