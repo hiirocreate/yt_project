@@ -4,7 +4,8 @@ from __future__ import annotations
 import hashlib, shutil
 from pathlib import Path
 from .http import Http
-from .errors import DriveFull, PermanentError
+import time
+from .errors import AuthExpired, DriveFull, PermanentError
 
 API = "https://www.googleapis.com/drive/v3"
 UPLOAD = "https://www.googleapis.com/upload/drive/v3/files"
@@ -28,18 +29,29 @@ def _q(s: str) -> str: return s.replace("\\", "\\\\").replace("'", "\\'")
 class Drive:
     def __init__(self, client_id: str, client_secret: str, refresh_token: str, root_id: str, http: Http | None = None):
         self.cid, self.secret, self.refresh, self.root, self.http = client_id, client_secret, refresh_token, root_id, http or Http()
-        self._tok: str | None = None; self._cache: dict[tuple[str, str], str] = {}
+        self._tok: str | None = None; self._exp = 0.0; self._cache: dict[tuple[str, str], str] = {}
 
     # ---- auth ----
     def _token(self, force: bool = False) -> str:
-        if self._tok and not force: return self._tok
-        r = self.http.json("POST", "https://oauth2.googleapis.com/token", data={"client_id": self.cid, "client_secret": self.secret, "refresh_token": self.refresh, "grant_type": "refresh_token"}, service="drive-auth")
-        self._tok = r["access_token"]; return self._tok
+        if self._tok and not force and time.time() < self._exp: return self._tok      # アクセストークンは約1時間で切れる → 期限前に取り直す
+        cands = [t for t in (self.refresh if isinstance(self.refresh, (list, tuple)) else [self.refresh]) if t]   # 再接続した最新のトークン → 環境変数の古いトークンの順に試す
+        err: Exception | None = None
+        for t in cands:
+            try:
+                r = self.http.json("POST", "https://oauth2.googleapis.com/token", data={"client_id": self.cid, "client_secret": self.secret, "refresh_token": t, "grant_type": "refresh_token"}, service="drive-auth")
+                self._tok = r["access_token"]; self._exp = time.time() + int(r.get("expires_in") or 3600) - 300; return self._tok
+            except PermanentError as e: err = e
+        if err is None or "invalid_grant" in str(err) or not cands: raise AuthExpired("Googleドライブ")
+        raise err
 
     def _h(self) -> dict: return {"Authorization": f"Bearer {self._token()}"}
     def _req(self, method: str, url: str, **kw):
-        kw.setdefault("service", "drive"); kw["headers"] = {**self._h(), **kw.get("headers", {})}
-        return self.http.request(method, url, **kw)
+        kw.setdefault("service", "drive"); extra = kw.get("headers", {})
+        kw["headers"] = {**self._h(), **extra}
+        try: return self.http.request(method, url, **kw)
+        except AuthExpired:                               # 長い処理の途中でアクセストークンが切れた → 取り直して1回だけやり直す(本当に切れている時だけ認証切れにする)
+            self._token(force=True); kw["headers"] = {**self._h(), **extra}
+            return self.http.request(method, url, **kw)
 
     # ---- folders ----
     def child(self, parent: str, name: str, mime: str | None = None) -> dict | None:

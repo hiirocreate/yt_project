@@ -35,6 +35,15 @@ def resume_project(db: Repo, pid: str) -> dict | None:
     return db.enqueue(STAGE_KIND[stage], pid, {"resumed": True}, idem=f"{STAGE_KIND[stage]}:{pid}:v{p['version']}:r{uuid.uuid4().hex[:6]}")
 
 # ---------------------------------------------------------------- plan
+def month_cap(db: Repo, g: dict) -> int:
+    """そのジャンルで月に作るショートの上限 = 月の投稿数(目標) + 予備(既定5本)。ここまで作ったら、その月はもう自動では作らない。"""
+    t = int(g.get("monthly_target") or 0)
+    return t + int(db.setting("automation").get("monthly_buffer", 5)) if t > 0 else 0     # 目標0本(止めているジャンル)は予備も作らない
+
+def made_this_month(db: Repo, gid, m: str) -> int:
+    only_short = " and format='short'" if _has_col(db, "video_projects", "format") else ""
+    return db.one("select count(*) c from video_projects where genre_id=%s and month=%s and status not in ('cancelled','failed')" + only_short, [gid, m])["c"]
+
 def plan_daily(db: Repo, now: dt.datetime | None = None) -> list[dict]:
     """月間目標に対して、今日作るべき本数分の plan ジョブを投入（目標は「以上」: 残日数で均等割り+切り上げ）。"""
     from .config import JST
@@ -44,8 +53,8 @@ def plan_daily(db: Repo, now: dt.datetime | None = None) -> list[dict]:
     days_left = (dt.date(now.year + (now.month == 12), now.month % 12 + 1, 1) - now.date()).days
     lf = _has_col(db, "video_projects", "format"); only_short = " and format='short'" if lf else ""
     for g in db.q("select * from genres where enabled and archived_at is null"):
-        made = db.one("select count(*) c from video_projects where genre_id=%s and month=%s and status not in ('cancelled','failed')" + only_short, [g["id"], m])["c"]
-        per_day = max(math.ceil(max(g["monthly_target"] - made, 0) / max(days_left, 1)), 0)
+        made = made_this_month(db, g["id"], m)
+        per_day = max(math.ceil(max(month_cap(db, g) - made, 0) / max(days_left, 1)), 0)      # 投稿数+予備5本に届いたら、その月はもう作らない
         for i in range(per_day):
             j = db.enqueue("plan", None, {"genre_id": str(g["id"])}, idem=f"plan:{g['id']}:{now.date()}:{i}")
             if j: out.append(j)
@@ -116,6 +125,8 @@ def h_plan(ctx: Ctx, job: dict) -> dict:
         from .longform import genre_view, settings as lset
         ls = lset(g); g = genre_view(g)
     if db.setting("automation").get("paused"): raise HoldForReview("自動処理が一時停止中です")
+    if not pre and fmt == "short" and made_this_month(db, g["id"], ctx.now().astimezone(__import__("factory.config", fromlist=["JST"]).JST).strftime("%Y-%m")) >= month_cap(db, g):
+        return {"skipped": "今月の上限(投稿数+予備)に達したので作りません"}        # 自動の予約が重なっても上限を超えない(手動の「異例で作る」は別)
     budget.ensure_month(db); ctx.drive.ensure_space(300 * 1024 * 1024, cfg["min_free_gb"])    # 容量不足なら新規制作を停止
     st0 = g.get("style") or {}; rng = random.Random(f"news:{job['id']}"); ratio = float(st0.get("news_ratio") or 0)
     news_mode = "theme" if fmt == "short" and ratio > 0 and rng.random() < ratio else "weave" if st0.get("news_weave") else None     # 時事ネタ: テーマにする回 / いつもの題材に一言絡める

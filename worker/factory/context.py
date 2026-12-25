@@ -56,12 +56,14 @@ def build(env: Env | None = None) -> Ctx:
         from .asr import transcribe
         _model = WhisperModel("small", device="cpu", compute_type="int8"); asr = lambda wav: transcribe(wav, model=_model)   # noqa: E731
     except Exception: asr = None
-    refresh, root = env.google_refresh_token, env.drive_root_id
-    if not (refresh and root):                       # 管理画面のOAuth接続で保存された(暗号化)認証情報とルートフォルダを使用
-        row = db.one("select value from system_settings where key='drive_auth'"); cfg = db.one("select value from system_settings where key='drive'")
-        if row and not refresh and env.token_key:
-            from .crypto import decrypt_json; refresh = decrypt_json(row["value"]["token_enc"], env.token_key)["refresh_token"]
-        if cfg and not root: root = cfg["value"].get("root_id", "")
+    refresh, root = [], env.drive_root_id                # 管理画面で再接続した(暗号化)トークンを優先し、環境変数のトークンは予備にする
+    row = db.one("select value from system_settings where key='drive_auth'"); cfg = db.one("select value from system_settings where key='drive'")
+    if row and env.token_key:
+        try:
+            from .crypto import decrypt_json; refresh.append(decrypt_json(row["value"]["token_enc"], env.token_key)["refresh_token"])
+        except Exception: pass
+    if env.google_refresh_token and env.google_refresh_token not in refresh: refresh.append(env.google_refresh_token)
+    if cfg and not root: root = cfg["value"].get("root_id", "")
     return Ctx(db=db, env=env, drive=Drive(env.google_client_id, env.google_client_secret, refresh, root, http), llm=llm, grounded=grounded,
                omni=Omni(env.gemini_paid_key, db, http) if env.gemini_paid_key else None, pexels=(Pixabay(env.pixabay_key, http) if env.pixabay_key and not env.pexels_key else Pexels(env.pexels_key, http)), voicevox=Voicevox(env.voicevox_url, http), wiki=Wikipedia(http), web=Firecrawl(env.firecrawl_key, http) if env.firecrawl_key else None,
                youtube_factory=yt, tiktok_factory=tt, work=work, fontsdir=str(Path(__file__).resolve().parent.parent / "assets" / "fonts"), asr=asr)

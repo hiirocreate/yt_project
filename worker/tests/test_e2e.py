@@ -506,3 +506,10 @@ def test_trends_feed_planning(ctx):
                                {"title": "需要に乗った案", "angle": "b", "keywords": ["y"], "trend_ref": 1, "why_trending": "結末が怖い", "interest": 7, "search_demand": 7, "originality": 7, "feasibility": 7}]}, {}
     t = planner.plan_topic(db, L(), g, trends=items)
     assert t["title"] == "需要に乗った案" and t["trend"]["title"] == "動画v2" and t["trend"]["why"] == "結末が怖い" and "trend_ref" not in t
+
+
+def test_monthly_cap_is_target_plus_five_and_auto_plans_stop(ctx):
+    db = ctx.db; g = db.where("genres", slug="genre-a")[0]
+    assert stages.month_cap(db, g) == 6 and stages.month_cap(db, db.where("genres", slug="genre-b")[0]) == 0
+    for _ in range(6): db.insert("video_projects", {"genre_id": g["id"], "month": "2026-12", "status": "ready", "stage": "ready"})
+    assert stages.plan_daily(db, dt.datetime(2026, 12, 1, 8, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))) == []

@@ -462,3 +462,25 @@ def test_english_script_has_no_japanese_hedges_or_punctuation():
         def json(self, p, **k): seen["p"] = p; return {"scenes": [{"narration": "a"}, {"narration": "b"}]}, "x"
     F.hedge(L(), {"scenes": [{"narration": "x"}, {"narration": "y"}]}, ["c"], "en")
     assert "Never add Japanese" in seen["p"] and "と言われています" not in seen["p"]
+
+
+def test_drive_prefers_reconnected_token_and_refreshes_after_401():
+    from factory.drive import Drive
+    from factory.errors import AuthExpired, PermanentError
+    calls = []
+    class H:
+        def json(self, m, url, data=None, **k):
+            calls.append(data["refresh_token"])
+            if data["refresh_token"] == "old": raise PermanentError('drive-auth 400: {"error": "invalid_grant"}')
+            return {"access_token": f"tok{len(calls)}", "expires_in": 3600}
+        n = 0
+        def request(self, m, url, headers=None, **k):
+            H.n += 1
+            if H.n == 1: raise AuthExpired("drive")              # 1回目: アクセストークン切れ
+            class R: status_code = 200; headers_ = headers
+            return R()
+    d = Drive("c", "s", ["old", "new"], "root", H())
+    r = d._req("GET", "https://x")
+    assert calls == ["old", "new", "old", "new"] and r.headers_["Authorization"] == "Bearer tok4"
+    try: Drive("c", "s", ["old"], "root", H())._token(); assert False
+    except AuthExpired: pass

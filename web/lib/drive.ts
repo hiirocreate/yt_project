@@ -7,18 +7,22 @@ let cache: { token: string; exp: number } | null = null;
 /** Driveの認証(管理画面のOAuth接続で保存した暗号化refresh token)からアクセストークンを取得。 */
 export async function driveToken(): Promise<string> {
   if (cache && cache.exp > Date.now() + 60_000) return cache.token;
-  let refresh = process.env.GOOGLE_REFRESH_TOKEN ?? "";
-  if (!refresh) {
-    const { data } = await supabaseAdmin().from("system_settings").select("value").eq("key", "drive_auth").maybeSingle();
-    if (!data) throw new Error("Googleドライブが未接続です（設定 → Google接続）");
-    refresh = decryptJson<{ refresh_token: string }>((data.value as { token_enc: string }).token_enc).refresh_token;
+  // 設定画面で再接続した最新のトークンを優先し、ダメなら環境変数の古いトークンも試す(古い方が先に使われて「認証切れ」が続くのを防ぐ)
+  const cands: string[] = [];
+  const { data } = await supabaseAdmin().from("system_settings").select("value").eq("key", "drive_auth").maybeSingle();
+  if (data) { try { cands.push(decryptJson<{ refresh_token: string }>((data.value as { token_enc: string }).token_enc).refresh_token); } catch { /* 復号できない古い保存値は無視 */ } }
+  const envTok = process.env.GOOGLE_REFRESH_TOKEN ?? ""; if (envTok && !cands.includes(envTok)) cands.push(envTok);
+  if (!cands.length) throw new Error("Googleドライブが未接続です（設定 → Google接続）");
+  let r: Response | null = null; let err: { error?: string } = {};
+  for (const refresh of cands) {
+    r = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: process.env.GOOGLE_CLIENT_ID!, client_secret: process.env.GOOGLE_CLIENT_SECRET!, refresh_token: refresh, grant_type: "refresh_token" }) });
+    if (r.ok) break;
+    err = (await r.json().catch(() => ({}))) as { error?: string };
   }
-  const r = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ client_id: process.env.GOOGLE_CLIENT_ID!, client_secret: process.env.GOOGLE_CLIENT_SECRET!, refresh_token: refresh, grant_type: "refresh_token" }) });
-  if (!r.ok) {
-    const e = (await r.json().catch(() => ({}))) as { error?: string; error_description?: string };
-    if (e.error === "invalid_grant") throw new Error("Googleの認証が切れています。Google Cloudの「OAuth同意画面(Google Auth Platform → 対象)」が「テスト」のままだと7日で切れるので、「本番環境」に変更してから、設定で再接続してください");
-    throw new Error(`Googleに一時的に接続できませんでした（${e.error ?? r.status}）。少し待ってからもう一度お試しください`);
+  if (!r || !r.ok) {
+    if (err.error === "invalid_grant") throw new Error("Googleの認証が切れています。Google Cloudの「OAuth同意画面(Google Auth Platform → 対象)」が「テスト」のままだと7日で切れるので、「本番環境」に変更してから、設定で再接続してください");
+    throw new Error(`Googleに一時的に接続できませんでした（${err.error ?? r?.status}）。少し待ってからもう一度お試しください`);
   }
   const j = (await r.json()) as { access_token: string; expires_in: number }; cache = { token: j.access_token, exp: Date.now() + j.expires_in * 1000 }; return j.access_token;
 }
